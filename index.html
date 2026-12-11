@@ -107,14 +107,15 @@
         touch-action: none;
       }
 
-      /* Compact floating top-right Pause & Tools overlay buttons */
+      /* Top-right action row. main.ts sizes it from the canvas HUD scale (--hud-*) so it never shrinks
+         away on big or ultrawide screens; the fallbacks are the 1280x720 values. */
       #hud-top-actions {
         position: fixed;
-        top: calc(19px + max(env(safe-area-inset-top, 0px), var(--safe-top)));
-        right: calc(12px + max(env(safe-area-inset-right, 0px), var(--safe-right)));
+        top: var(--hud-top, calc(20px + max(env(safe-area-inset-top, 0px), var(--safe-top))));
+        right: var(--hud-right, calc(12px + max(env(safe-area-inset-right, 0px), var(--safe-right))));
         display: none;
         align-items: center;
-        gap: 6px;
+        gap: var(--hud-gap, 6px);
         z-index: 16;
         pointer-events: none;
       }
@@ -125,57 +126,42 @@
 
       .hud-chip-btn {
         pointer-events: auto;
-        background: rgba(14, 16, 26, 0.88);
-        border: 2px solid var(--hud-border);
+        width: var(--hud-w, 64px);
+        height: var(--hud-h, 40px);
+        padding: 0;
+        border: 0 solid transparent;
+        border-width: var(--hud-frame, 10px);
+        border-image: var(--btn-iron);
+        border-image-width: var(--hud-frame, 10px);
+        background: #232738;
+        background-clip: padding-box;
         color: var(--text-primary);
         font-family: var(--pixel-stack);
-        font-size: 16px;
+        font-size: calc(var(--hud-px, 3px) * 8);
         line-height: 1;
-        min-width: 34px;
-        height: 28px;
-        padding: 0 8px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         cursor: pointer;
-        box-shadow: 0 2px 0 #070910;
+        image-rendering: pixelated;
+        filter: drop-shadow(0 var(--hud-px, 3px) 0 #070910);
       }
 
-      .hud-chip-btn:hover {
-        border-color: var(--accent-amber);
-        color: var(--accent-amber-bright);
+      @media (hover: hover) {
+        .hud-chip-btn:hover {
+          background-color: #313750;
+          color: var(--accent-amber-bright);
+        }
       }
 
       .hud-chip-btn:active {
+        border-image: var(--btn-iron-down);
+        border-image-width: var(--hud-frame, 10px);
         transform: translateY(1px);
       }
 
       .hud-chip-btn.is-tools {
         color: var(--accent-amber-bright);
-        border-color: #5b5248;
-      }
-
-      #viewport.is-portrait #hud-top-actions {
-        top: calc(13px + max(env(safe-area-inset-top, 0px), var(--safe-top)));
-        right: calc(7px + max(env(safe-area-inset-right, 0px), var(--safe-right)));
-        gap: 4px;
-      }
-
-      #viewport.is-portrait .hud-chip-btn {
-        height: 26px;
-        min-width: 32px;
-        padding: 0 7px;
-      }
-
-      /* Audio chip: taller invisible hit area keeps the slim chip thumb-friendly */
-      .hud-chip-btn.is-audio {
-        position: relative;
-      }
-
-      .hud-chip-btn.is-audio::after {
-        content: '';
-        position: absolute;
-        inset: -12px -3px;
       }
 
       .hud-chip-btn.is-audio.is-off {

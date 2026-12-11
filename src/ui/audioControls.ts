@@ -11,14 +11,15 @@ export interface AudioControlRow {
   update(settings: AudioSettings): void;
 }
 
-/** Meter segments per volume bar; each of the three tap levels lights another third. */
-const PIP_COUNT = 9;
+/** Meter segments per volume bar: one per 10%. */
+const PIP_COUNT = 10;
 
 function levelButton(action: string, label: string): string {
   return `
     <button type="button" class="audio-btn" data-audio="${action}">
       <span class="audio-label">${label}</span>
       <span class="audio-pips" aria-hidden="true">${'<i></i>'.repeat(PIP_COUNT)}</span>
+      <span class="audio-value" aria-hidden="true"></span>
     </button>`;
 }
 
@@ -56,7 +57,9 @@ export function createAudioControlRow(callbacks: AudioControlCallbacks): AudioCo
     const lit = Math.ceil(level * PIP_COUNT - 0.01);
     btn.querySelectorAll('i').forEach((pip, i) => pip.classList.toggle('is-lit', i < lit));
     btn.classList.toggle('is-off', level <= 0);
-    btn.setAttribute('aria-label', `${name} volume ${level <= 0 ? 'off' : `${Math.round(level * 100)}%`}`);
+    const value = level <= 0 ? 'off' : `${Math.round(level * 100)}%`;
+    btn.querySelector('.audio-value')!.textContent = value;
+    btn.setAttribute('aria-label', `${name} volume ${value}`);
   };
 
   return {

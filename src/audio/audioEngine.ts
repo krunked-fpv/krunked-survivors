@@ -10,6 +10,7 @@ import { MAX_MUSIC_VOICES, MusicPlayer } from './musicPlayer.ts';
 import {
   loadAudioSettings,
   nextAudioLevel,
+  nextMusicLevel,
   saveAudioSettings,
   type AudioSettings,
   type AudioSettingsStorage,
@@ -333,7 +334,7 @@ export function createAudioEngine(deps: AudioEngineDeps): AudioEngine {
     setPageHidden,
     getSettings: () => settings,
     toggleMuted: () => applySettings({ muted: !settings.muted }),
-    cycleMusic: () => applySettings({ music: nextAudioLevel(settings.music) }),
+    cycleMusic: () => applySettings({ music: nextMusicLevel(settings.music) }),
     cycleSfx: () => applySettings({ sfx: nextAudioLevel(settings.sfx) }),
     onSettingsChange: (listener) => {
       listeners.push(listener);

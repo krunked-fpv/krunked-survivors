@@ -7,8 +7,8 @@ export interface MusicMix {
 }
 
 export const MODE_MIX: Readonly<Record<GameMode, MusicMix>> = {
-  title: { gain: 0.62, cutoffHz: 3600 },
-  playing: { gain: 1, cutoffHz: 16000 },
+  title: { gain: 0.62, cutoffHz: 2600 },
+  playing: { gain: 1, cutoffHz: 5200 },
   paused: { gain: 0.22, cutoffHz: 750 },
   level_up: { gain: 0.4, cutoffHz: 1300 },
   chest: { gain: 0.26, cutoffHz: 1500 },

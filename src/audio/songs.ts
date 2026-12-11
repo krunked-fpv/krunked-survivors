@@ -1,11 +1,14 @@
 /**
  * Original procedural scores for the three biomes. Pure data: each song compiles
  * to per-sixteenth note tables (base + boss intensity layer) consumed by `MusicPlayer`.
+ *
+ * House style is slow, dark synth: half-time drums, a low bass pulse, held minor pads that breathe on
+ * the beat, and a lead that never hurries. Nothing in a base layer plays above A4.
  */
 import type { BiomeId } from '../sim/biomes.ts';
 import { STEPS_PER_BAR, chordTones, noteToMidi, parseMelody } from './theory.ts';
 
-export type MelodicInstrument = 'bass' | 'harpsi' | 'bell' | 'organ' | 'lead' | 'stab' | 'drone';
+export type MelodicInstrument = 'bass' | 'pad' | 'pulse' | 'toll' | 'lead' | 'stab' | 'drone';
 export type DrumId = 'kick' | 'snare' | 'hat' | 'tom' | 'crash';
 export type InstrumentId = MelodicInstrument | DrumId;
 
@@ -31,6 +34,9 @@ export interface SongDef {
 const DRUM_MIDI = 60;
 const DRUM_VEL: Readonly<Record<string, number>> = { X: 1, x: 0.68, o: 0.36 };
 const BASS_FLOOR = 33;
+const PAD_FLOOR = 43;
+const PULSE_FLOOR = 45;
+const TOLL_FLOOR = 55;
 /** 16-bar progression played as two contrasting passes. */
 const FORM_BARS = 16;
 const SONG_BARS = FORM_BARS * 2;
@@ -81,17 +87,24 @@ class SongBuilder {
     }
   }
 
-  pad(bar: number, floor: number, count: number, vel: number): void {
-    for (const midi of chordTones(this.chord(bar), floor, count)) {
-      this.add('base', bar, 0, 'organ', midi, STEPS_PER_BAR, vel);
+  /** Holds the bar's triad. */
+  pad(bar: number, vel: number): void {
+    for (const midi of chordTones(this.chord(bar), PAD_FLOOR, 3)) {
+      this.add('base', bar, 0, 'pad', midi, STEPS_PER_BAR, vel);
     }
   }
 
-  melody(source: string, startBar: number, fromBar: number, toBar: number, inst: MelodicInstrument, vel: number, transpose = 0): void {
+  /** One distant low bell on the chord root. */
+  toll(bar: number, step: number, vel: number): void {
+    const [root = TOLL_FLOOR] = chordTones(this.chord(bar), TOLL_FLOOR, 1);
+    this.add('base', bar, step, 'toll', root, 8, vel);
+  }
+
+  melody(source: string, startBar: number, fromBar: number, toBar: number, inst: MelodicInstrument, vel: number): void {
     for (const n of parseMelody(source)) {
       const bar = Math.floor(n.step / STEPS_PER_BAR);
       if (bar < fromBar || bar >= toBar) continue;
-      this.add('base', startBar + bar, n.step % STEPS_PER_BAR, inst, n.midi + transpose, n.len, vel);
+      this.add('base', startBar + bar, n.step % STEPS_PER_BAR, inst, n.midi, n.len, vel);
     }
   }
 
@@ -116,101 +129,96 @@ class SongBuilder {
 const isFill = (bar: number): boolean => bar % 8 === 7;
 
 // ---------------------------------------------------------------------------
-// Stage 1 — D minor, 132 BPM: driving bass, running harpsichord, bell/lead theme
+// Stage 1 — D minor, 132 BPM: syncopated bass under a slow, sighing lead
 // ---------------------------------------------------------------------------
 const ASHWOOD_THEME = `
-  D5:6 F5:2 E5:4 A4:4 | F5:2 E5:2 D5:4 C#5:2 D5:2 E5:4 | F5:6 D5:2 Bb4:4 D5:4 | E5:6 G5:2 E5:4 C5:4 |
-  Bb5:4 A5:2 G5:2 D5:8 | A5:4 F5:4 D5:4 F5:4 | G5:4 Eb5:4 Bb4:4 Eb5:4 | E5:4 C#5:4 E5:2 G5:2 A5:4 |
-  F5:12 G5:4 | A5:8 F5:4 C5:4 | Bb5:6 A5:2 G5:4 Bb5:4 | A5:12 F5:4 |
-  G5:6 Bb5:2 G5:4 Eb5:4 | F5:6 D5:2 F5:4 Bb5:4 | Bb5:4 G5:4 E5:4 G5:4 | A5:6 G5:2 E5:4 C#5:4`;
+  -:16 | D4:16 | -:16 | F4:8 E4:8 | -:16 | D4:16 | -:16 | D4:8 Bb3:8 |
+  A3:16 | -:16 | F4:16 | E4:8 D4:8 | Eb4:16 | -:8 G4:8 | E4:16 | C4:8 A3:8`;
 
 function buildAshwood(): SongDef {
-  const b = new SongBuilder('Dm Dm Bb C Gm Dm Eb A7 Bb F Gm Dm Eb Bb Em7b5 A7');
+  const b = new SongBuilder('Dm Dm Dm Dm Bb Bb Gm Gm Dm Dm Dm Dm Eb Eb Am Am');
   for (let bar = 0; bar < SONG_BARS; bar += 1) {
     const second = bar >= FORM_BARS;
     const breakdown = second && bar < FORM_BARS + 4;
-    b.bass(bar, breakdown ? 'R.....O.R.....5.' : 'R.RR..O.R.RR.5O.', 0.95, 1.4);
-    b.arp(bar, 'harpsi', second ? '0213243120314232' : '0212321202124232', 62, breakdown ? 0.55 : 0.7, 2);
-    if (bar % FORM_BARS >= 8) b.pad(bar, 57, 3, 0.4);
-    b.drum(bar, 'hat', breakdown ? '..x...x...x...x.' : 'o.X.o.X.o.X.o.Xo');
-    if (!breakdown) {
-      b.drum(bar, 'kick', bar % 2 === 0 ? 'X...x...X...x.x.' : 'X...x..oX...x...');
-      b.drum(bar, 'snare', isFill(bar) ? '....X..o....XxXx' : '....X.......X..o');
+    b.pad(bar, 0.85);
+    b.bass(bar, breakdown ? 'R.....R.R.....R.' : 'R..R..R...R.R...', 0.9, 2);
+    b.arp(bar, 'pulse', second ? '0..1..2...1..2..' : '0...1...2...1...', PULSE_FLOOR, breakdown ? 0.5 : 0.7, 2);
+    if (bar % 4 === 2) b.toll(bar, 8, 0.7);
+    b.drum(bar, 'hat', '..o...o...o...o.');
+    if (breakdown) {
+      b.drum(bar, 'kick', 'x...............');
+    } else {
+      b.drum(bar, 'kick', bar % 2 === 0 ? 'X.....x...x.....' : 'X.....x.........');
+      b.drum(bar, 'snare', isFill(bar) ? '........X.....o.' : '........X.......');
     }
-    if (bar % 8 === 0) b.drum(bar, 'crash', 'x');
+    if (bar % FORM_BARS === 0) b.drum(bar, 'crash', 'o');
     b.bossOstinato(bar, bar % 4 === 3 ? '0.0.1.0.3.1.6.5.' : '0.0.1.0.0.0.1.0.', 50, 0.85);
     b.drum(bar, 'tom', 'x.ox..xox.ox.xxX', 'boss');
     b.bossDrone(bar, 38, 0.7);
   }
-  b.melody(ASHWOOD_THEME, 0, 0, 8, 'bell', 0.85);
-  b.melody(ASHWOOD_THEME, 0, 8, 16, 'lead', 0.8);
-  b.melody(ASHWOOD_THEME, FORM_BARS, 0, 16, 'lead', 0.72);
-  b.melody(ASHWOOD_THEME, FORM_BARS, 8, 16, 'bell', 0.4, 12);
+  b.melody(ASHWOOD_THEME, 0, 8, 16, 'lead', 0.7);
+  b.melody(ASHWOOD_THEME, FORM_BARS, 0, 16, 'lead', 0.75);
   return b.build('ashwood_courtyard', 'Moonlit Vigil', 132, 'D5');
 }
 
 // ---------------------------------------------------------------------------
-// Stage 2 — C minor, 124 BPM: cathedral organ, brooding pulse bass, bell answers
+// Stage 2 — C minor, 124 BPM: heartbeat kick, eighth-note pulse bass, tolling bell
 // ---------------------------------------------------------------------------
-const SANCTUM_BELLS = `
-  -:4 G5:3 Eb5:3 C5:6 | -:4 Ab5:3 Eb5:3 C5:6 | -:4 F5:3 Ab5:3 C6:6 | B5:6 G5:4 D5:6 |
-  -:4 Eb5:3 G5:3 C6:6 | Bb5:6 G5:4 Eb5:6 | -:4 Ab5:3 F5:3 Db5:6 | D5:4 G5:4 B5:8 |
-  C6:6 Ab5:4 F5:6 | Eb6:6 C6:4 G5:6 | F5:3 Ab5:3 Db6:6 C6:4 | C6:8 Ab5:4 Eb5:4 |
-  F5:6 G5:2 Ab5:4 C6:4 | G5:8 Eb5:4 C5:4 | D5:4 F5:4 Ab5:4 B5:4 | D6:6 B5:4 G5:6`;
+const SANCTUM_THEME = `
+  -:16 | G4:16 | -:16 | Eb4:8 D4:8 | C4:16 | -:16 | Ab4:16 | F4:16 |
+  -:16 | Eb4:16 | Db4:16 | -:8 F4:8 | Ab4:16 | G4:8 F4:8 | D4:16 | -:16`;
 
 function buildSanctum(): SongDef {
-  const b = new SongBuilder('Cm Ab Fm G Cm Eb Db G Fm Cm Db Ab Fm Cm Ddim G');
+  const b = new SongBuilder('Cm Cm Cm Cm Ab Ab Fm Fm Cm Cm Db Db Fm Fm Gm Gm');
   for (let bar = 0; bar < SONG_BARS; bar += 1) {
     const second = bar >= FORM_BARS;
     const hushed = !second && bar < 4;
-    b.pad(bar, second ? 55 : 52, second && bar % FORM_BARS >= 8 ? 4 : 3, 0.8);
-    b.bass(bar, isFill(bar) ? 'R.R.R.R.R.5.R.O.' : 'R.R.R.R.R.R.R.R.', 0.8, 1.2);
-    b.drum(bar, 'kick', hushed ? 'X.........x.....' : 'X.....x...X.....');
+    b.pad(bar, 1);
+    b.bass(bar, isFill(bar) ? 'R.R.R.R.R.5.R.R.' : 'R.R.R.R.R.R.R.R.', 0.75, 1.4);
+    b.drum(bar, 'kick', hushed ? 'X..x............' : 'X..x....X..o....');
     if (!hushed) {
-      b.drum(bar, 'snare', isFill(bar) ? '........X...x.xx' : '........X.......');
-      b.drum(bar, 'hat', second ? 'x.o.x.o.x.o.x.ox' : '..x...x...x...xo');
+      b.drum(bar, 'snare', isFill(bar) ? '........x.....o.' : '........x.......');
+      b.drum(bar, 'hat', second ? '..o...o...o...o.' : '......o.......o.');
     }
-    if (second) b.arp(bar, 'harpsi', '0.1.2.3.4.3.2.1.', 60, 0.34, 2);
-    if (bar % 8 === 0) b.drum(bar, 'crash', 'o');
+    if (second) b.arp(bar, 'pulse', '0.....1...2.....', PULSE_FLOOR, 0.5, 2);
+    if (bar % 2 === 0) b.toll(bar, 0, 0.8);
+    if (bar % FORM_BARS === 0) b.drum(bar, 'crash', 'o');
     b.drum(bar, 'tom', bar % 2 === 0 ? 'X..x..x.X..x..x.' : 'X..x..x.x.x.xxXx', 'boss');
     b.bossOstinato(bar, bar % 4 === 3 ? '0..0..1.0..6..5.' : '0..0..1.0..0..1.', 48, 0.9);
-    b.drum(bar, 'hat', 'o.x.o.x.o.x.o.x.', 'boss');
+    b.drum(bar, 'hat', '....x.......x...', 'boss');
     b.bossDrone(bar, 36, 0.8);
   }
-  b.melody(SANCTUM_BELLS, 0, 0, 16, 'bell', 0.9);
-  b.melody(SANCTUM_BELLS, FORM_BARS, 0, 16, 'bell', 0.8);
-  b.melody(SANCTUM_BELLS, FORM_BARS, 8, 16, 'lead', 0.42, -12);
+  b.melody(SANCTUM_THEME, 0, 4, 16, 'lead', 0.65);
+  b.melody(SANCTUM_THEME, FORM_BARS, 0, 16, 'lead', 0.75);
   return b.build('ember_sanctum', 'Ember Choir', 124, 'C5');
 }
 
 // ---------------------------------------------------------------------------
-// Stage 3 — E minor, 140 BPM: galloping bass, melancholic lead, sixteenth hats
+// Stage 3 — E minor, 140 BPM: muted gallop over half-time drums
 // ---------------------------------------------------------------------------
 const MOOR_THEME = `
-  E5:8 G5:4 F#5:4 | B4:8 -:2 D5:2 E5:4 | G5:8 E5:4 C5:4 | A5:6 G5:2 F#5:8 |
-  C6:6 B5:2 A5:8 | B5:6 A5:2 G5:4 E5:4 | A5:6 C6:2 A5:4 F5:4 | F#5:6 D#5:2 B4:4 D#5:4 |
-  E5:6 G5:2 C6:8 | B5:8 G5:4 D5:4 | C6:4 B5:4 A5:4 E5:4 | G5:12 F#5:4 |
-  E5:4 G5:4 C6:4 E6:4 | D6:6 C6:2 A5:4 F#5:4 | C6:6 B5:2 A5:4 C6:4 | B5:8 A5:4 D#5:4`;
+  E4:16 | -:16 | G4:8 F#4:8 | E4:16 | -:16 | E4:8 G4:8 | A4:16 | -:16 |
+  B3:16 | -:8 E4:8 | F4:16 | A4:8 G4:8 | E4:16 | C4:16 | D4:8 F#4:8 | B3:16`;
 
 function buildMoor(): SongDef {
-  const b = new SongBuilder('Em Em C D Am Em F B7 C G Am Em C D Am B7');
+  const b = new SongBuilder('Em Em Em Em C C Am Am Em Em F F Am Am Bm Bm');
   for (let bar = 0; bar < SONG_BARS; bar += 1) {
     const second = bar >= FORM_BARS;
     const ride = second && bar < FORM_BARS + 4;
-    b.bass(bar, isFill(bar) ? 'R.RRR.RRR.RR5.OO' : 'R.RRR.RRR.RRR.RO', 0.95, 0.9);
-    b.drum(bar, 'hat', 'XoxoXoxoXoxoXoxx');
-    b.drum(bar, 'kick', ride ? 'X.......X.......' : 'X..xX..xX..xX.x.');
-    if (!ride) b.drum(bar, 'snare', isFill(bar) ? '....X..o..x.XxXX' : '....X..o....X...');
-    if (bar % FORM_BARS >= 8) b.pad(bar, 55, 3, 0.42);
-    if (second) b.arp(bar, 'harpsi', '..1.2...3.2.1...', 64, 0.5, 2);
-    if (bar % 8 === 0) b.drum(bar, 'crash', 'x');
+    b.pad(bar, 0.85);
+    b.bass(bar, isFill(bar) ? 'R.RRR.RRR.RR5.R.' : 'R.RRR.RRR.RRR.R.', 0.8, 0.9);
+    b.drum(bar, 'hat', '..o...o...o...o.');
+    b.drum(bar, 'kick', ride ? 'X...............' : 'X.......x.x.....');
+    if (!ride) b.drum(bar, 'snare', isFill(bar) ? '........X.....oo' : '........X.......');
+    if (second) b.arp(bar, 'pulse', '....1.......2...', PULSE_FLOOR, 0.6, 2);
+    if (bar % 4 === 0) b.toll(bar, 0, 0.7);
+    if (bar % FORM_BARS === 0) b.drum(bar, 'crash', 'o');
     b.bossOstinato(bar, bar % 4 === 3 ? '0.001.003.006.55' : '0.000.001.000.11', 52, 0.82);
     b.drum(bar, 'tom', 'x.xxx.xxx.xxX.XX', 'boss');
     b.bossDrone(bar, 40, 0.7);
   }
-  b.melody(MOOR_THEME, 0, 0, 16, 'lead', 0.85);
-  b.melody(MOOR_THEME, FORM_BARS, 4, 16, 'lead', 0.8);
-  b.melody(MOOR_THEME, FORM_BARS, 0, 16, 'bell', 0.45);
+  b.melody(MOOR_THEME, 0, 4, 16, 'lead', 0.7);
+  b.melody(MOOR_THEME, FORM_BARS, 0, 16, 'lead', 0.75);
   return b.build('dusk_iron_moor', 'Iron Gallop', 140, 'E5');
 }
 

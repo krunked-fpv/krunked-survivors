@@ -49,7 +49,9 @@ PLAY_UNTIL_DEATH = """
   d.openChestNow(1);
   d.dismissChest();
   d.command({ type: 'warp_minute', deltaMinutes: 3 });
-  step(400);
+  step(200);
+  d.command({ type: 'rosary_purge' });
+  step(200);
   d.command({ type: 'set_god_mode', enabled: false });
   d.command({ type: 'warp_minute', deltaMinutes: 5 });
   step(1500);
@@ -159,6 +161,79 @@ def check_fits(page: Page, where: str) -> None:
     check(extra <= 0, f"{where}: needs {extra}px of scrolling")
 
 
+def check_ledger(page: Page, where: str) -> None:
+    """The Rosary has its own row, and the rows account for every kill of the run."""
+    names = page.locator(".ledger-name").all_inner_texts()
+    check("ROSARY" in names, f"{where}: no Rosary row in {names}")
+    rows = sum(int(text) for text in page.locator(".ledger-row:not(.is-empty) .ledger-kills").all_inner_texts())
+    kills = snap(page)["kills"]
+    check(rows == kills, f"{where}: ledger rows add up to {rows}, but the run has {kills} kills")
+
+
+def check_hud_buttons(browser, url: str, errors: list[str]) -> None:
+    """SND / F9 / Pause keep pace with the canvas HUD on every aspect ratio and clear its stat plates."""
+    sizes = [(DESKTOP, 36), (TESLA, 36), ({"viewport": {"width": 1920, "height": 800}}, 36), ({"viewport": {"width": 3440, "height": 1440}}, 72), (IPHONE, 48), (PHONE_LANDSCAPE, 48)]
+    for device, minimum in sizes:
+        where = f"HUD at {device['viewport']}"
+        ctx = browser.new_context(**device)
+        page = open_game(ctx, url, errors)
+        for notch in (False, True) if device is IPHONE else (False,):
+            if notch:
+                set_safe_area(page)
+            page.evaluate("() => window.__KRUNKED_DEBUG__.startRun('lantern_knight', 5)")
+            frames(page)
+            boxes = [page.locator(f"#btn-hud-{name}").bounding_box() for name in ("audio", "tools", "pause")]
+            view = snap(page)["viewport"]
+            for left, right in zip(boxes, boxes[1:]):
+                check(left["x"] + left["width"] <= right["x"], f"{where}: buttons overlap")
+                check(left["y"] == right["y"], f"{where}: buttons are not level")
+            for box in boxes:
+                check(box["width"] >= minimum and box["height"] >= minimum, f"{where}: button is {box['width']}x{box['height']}")
+                check(box["y"] >= (59 if notch else 0), f"{where}: button sits under the notch")
+                check(box["x"] + box["width"] <= device["viewport"]["width"], f"{where}: button leaves the screen")
+                bottom = (box["y"] + box["height"]) * view["logicalHeight"] / view["cssHeight"]
+                check(bottom <= view["hudButtons"]["bottomLogical"], f"{where}: button covers the stat plates")
+            overflow = page.eval_on_selector_all(".hud-chip-btn", "(n) => n.filter((e) => e.scrollWidth > e.offsetWidth).length")
+            check(overflow == 0, f"{where}: a label spills out of its button")
+            if not device.get("has_touch"):
+                page.mouse.click(boxes[2]["x"] + 3, boxes[2]["y"] + boxes[2]["height"] - 3)
+                expect_mode(page, "paused", f"clicking the corner of the pause button, {where}")
+        ctx.close()
+
+
+def check_two_tap(page: Page, act: str, armed: str, outcome: str) -> None:
+    """One press of a run-ending button must never end the run, however it is pressed."""
+    button = page.locator(f"[data-act={act}]")
+    idle = button.inner_text()
+
+    def expect(label: str, after: str) -> None:
+        expect_mode(page, "paused", after)
+        check(button.inner_text() == label, f"after {after}: button reads {button.inner_text()!r}, expected {label!r}")
+
+    before = button.bounding_box()
+    button.click()
+    expect(armed, f"one click on {act}")
+    check(button.bounding_box() == before, f"{act} moved while arming")
+    page.keyboard.press("ArrowUp")
+    expect(idle, f"moving off an armed {act}")
+    button.click()
+    page.mouse.click(20, 700)
+    expect(idle, f"clicking away from an armed {act}")
+    button.click()
+    other = page.locator("[data-act=title]" if act == "restart" else "[data-act=restart]")
+    other.click()
+    expect(idle, f"arming the other action after {act}")
+    button.focus()
+    page.keyboard.press("Enter")
+    expect(armed, f"one Enter on a focused {act}")
+    page.wait_for_timeout(3200)
+    expect(idle, f"{act} left armed for three seconds")
+    page.keyboard.press("Space")
+    expect(armed, f"one Space on a focused {act}")
+    page.keyboard.press("Space")
+    expect_mode(page, outcome, f"a confirmed {act}")
+
+
 def open_game(context, url: str, errors: list[str]) -> Page:
     page = context.new_page()
     page.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
@@ -208,6 +283,7 @@ def capture(browser, url: str, errors: list[str]) -> None:
     frames(page)
     check_layout(page, "desktop fallen")
     check_fits(page, "desktop fallen")
+    check_ledger(page, "desktop fallen")
     shot(page, "04-desktop-fallen-summary.png")
     check(page.evaluate(PLAY_UNTIL_DAWN) == "victory", "the scripted run never reached dawn")
     frames(page)
@@ -254,6 +330,7 @@ def capture(browser, url: str, errors: list[str]) -> None:
     frames(page)
     check_layout(page, "iphone fallen")
     check_fits(page, "iphone fallen")
+    check_ledger(page, "iphone fallen")
     shot(page, "extra-iphone-fallen.png")
     page.evaluate("() => { const d = window.__KRUNKED_DEBUG__; d.startRun('lantern_knight', 77711); d.grantWeapon('arc_whip', 6); d.grantPassive('vital_vessel', 1); d.openChestNow(5); }")
     frames(page)
@@ -425,13 +502,13 @@ def check_keyboard_and_mouse(browser, url: str, errors: list[str]) -> None:
     page.evaluate("() => window.__KRUNKED_DEBUG__.setPaused(true)")
     frames(page)
     tick = snap(page)["tick"]
-    page.click("[data-act=restart]")
-    expect_mode(page, "playing", "Restart run")
+    check_two_tap(page, "restart", "CONFIRM RESTART?", "playing")
     check(snap(page)["tick"] < tick and len(snap(page)["player"]["passives"]) == 0, "Restart must begin a fresh run")
     page.keyboard.press("Escape")
     frames(page)
-    page.click("[data-act=title]")
-    expect_mode(page, "title", "Quit to title")
+    check_two_tap(page, "title", "CONFIRM QUIT?", "title")
+    page.dblclick(".hero-card >> nth=2")
+    expect_mode(page, "title", "double-clicking a hero card")
 
     for key, expected in (("Enter", "playing"), ("ArrowRight", "title")):
         check(page.evaluate(PLAY_UNTIL_DEATH) == "gameover", "the scripted run survived")
@@ -472,6 +549,13 @@ def check_gamepad(browser, url: str, errors: list[str]) -> None:
     press(start)
     press(a)
     expect_mode(page, "playing", "gamepad A on Resume")
+    press(start)
+    for _ in range(3):
+        press(up)
+    press(up)
+    press(a)
+    expect_mode(page, "paused", "one gamepad A on a run-ending button")
+    press(b)
     before = build_of(page)
     titles = force_level_up(page)
     press(right)
@@ -543,6 +627,9 @@ def check_touch(browser, url: str, errors: list[str]) -> None:
 
     page.locator("#btn-hud-pause").tap()
     expect_mode(page, "paused", "tapping the pause chip")
+    for act in ("restart", "title"):
+        page.locator(f"[data-act={act}]").tap()
+        expect_mode(page, "paused", f"one tap on {act}")
     page.locator("[data-act=resume]").tap()
     expect_mode(page, "playing", "tapping Resume")
     expect_thumb_live("tapping Resume")
@@ -567,6 +654,7 @@ def main() -> int:
                 check_keyboard_and_mouse(browser, url, errors)
                 check_gamepad(browser, url, errors)
                 check_touch(browser, url, errors)
+                check_hud_buttons(browser, url, errors)
             finally:
                 browser.close()
     finally:

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { CORE_WEAPONS, PASSIVE_RELICS, type PassiveId, type WeaponId } from '../contracts/index.ts';
-import { HERO_ROSTER, createSeededRng, rollPerkOffers, startRun, type PerkOffer } from '../sim/index.ts';
-import { describePerk, formatClock, formatCount, heroBadges, summarizeWeapons, toStatChips } from './menuModel.ts';
+import { CORE_WEAPONS, PASSIVE_RELICS, createRestoredInputState, type PassiveId, type WeaponId } from '../contracts/index.ts';
+import { HERO_ROSTER, createSeededRng, rollPerkOffers, startRun, stepSim, triggerRosaryWipe, type PerkOffer } from '../sim/index.ts';
+import { describePerk, formatClock, formatCount, heroBadges, summarizeRun, toStatChips } from './menuModel.ts';
 
 const WEAPON_IDS = Object.keys(CORE_WEAPONS) as WeaponId[];
 const PASSIVE_IDS = Object.keys(PASSIVE_RELICS) as PassiveId[];
@@ -104,21 +104,49 @@ describe('run ledger', () => {
   it('ranks weapons by damage with meters relative to the best', () => {
     const state = ledgerState();
     state.weaponStats = { arc_whip: { damage: 250, kills: 4 }, homing_bolt: { damage: 750, kills: 9 } };
-    const rows = summarizeWeapons(state);
-    assert.deepEqual(rows.map((r) => [r.weaponId, r.kills]), [['homing_bolt', 9], ['arc_whip', 4], ['frost_nova', 0]]);
+    const rows = summarizeRun(state);
+    assert.deepEqual(rows.map((r) => [r.id, r.kills]), [['homing_bolt', 9], ['arc_whip', 4], ['frost_nova', 0]]);
     assert.deepEqual(rows.map((r) => r.meter), [1, 250 / 750, 0]);
     assert.deepEqual(rows.map((r) => r.share), [0.75, 0.25, 0]);
   });
 
   it('shows an evolved weapon under its evolved name and icon', () => {
-    const row = summarizeWeapons(ledgerState()).find((r) => r.weaponId === 'arc_whip')!;
+    const row = summarizeRun(ledgerState()).find((r) => r.id === 'arc_whip')!;
     assert.equal(row.name, 'Crimson Lash');
     assert.equal(row.iconKey, 'icon.evo.crimson_lash');
   });
 
+  it('lists the Rosary among the weapons once it has killed, ranked and shared like any other source', () => {
+    const state = ledgerState();
+    state.weaponStats = { arc_whip: { damage: 250, kills: 4 }, homing_bolt: { damage: 750, kills: 9 } };
+    assert.ok(!summarizeRun(state).some((r) => r.id === 'rosary'), 'no purge yet');
+
+    state.rosaryStats = { damage: 500, kills: 12 };
+    const rows = summarizeRun(state);
+    assert.deepEqual(rows.map((r) => r.id), ['homing_bolt', 'rosary', 'arc_whip', 'frost_nova']);
+    const rosary = rows[1]!;
+    assert.deepEqual([rosary.name, rosary.level, rosary.kills, rosary.share], ['Rosary', null, 12, 500 / 1500]);
+    assert.equal(rosary.control, false);
+  });
+
+  it('adds up to the total kill count of a real run with a purge in it', () => {
+    const rng = createSeededRng(4242);
+    const state = startRun('lantern_knight', rng);
+    state.godMode = true;
+    const input = createRestoredInputState(new Set(), { x: 1, y: 0 });
+    for (let tick = 0; tick < 3000; tick += 1) {
+      if (state.mode !== 'playing') state.mode = 'playing';
+      stepSim(state, input, 1 / 60, rng);
+      if (tick % 900 === 899) triggerRosaryWipe(state, rng);
+    }
+    const rows = summarizeRun(state);
+    assert.ok(rows.some((r) => r.id === 'rosary' && r.kills > 0));
+    assert.equal(rows.reduce((sum, r) => sum + r.kills, 0), state.kills);
+  });
+
   it('marks only damage-free weapons as control, and survives a run with no hits', () => {
-    const rows = summarizeWeapons(ledgerState());
-    assert.deepEqual(rows.filter((r) => r.control).map((r) => r.weaponId), ['frost_nova']);
+    const rows = summarizeRun(ledgerState());
+    assert.deepEqual(rows.filter((r) => r.control).map((r) => r.id), ['frost_nova']);
     for (const row of rows) assert.ok(Number.isFinite(row.meter) && Number.isFinite(row.share));
   });
 });

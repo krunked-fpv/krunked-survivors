@@ -15,7 +15,8 @@ import {
 } from '../sim/index.ts';
 import type { MenuNavAction } from '../input/inputManager.ts';
 import { setDisplayText, type DisplayMetal } from './displayType.ts';
-import { describePerk, formatClock, formatCount, heroBadges, summarizeWeapons, type PerkTone } from './menuModel.ts';
+import { ConfirmGuard } from './confirmGuard.ts';
+import { describePerk, formatClock, formatCount, heroBadges, summarizeRun, type PerkTone } from './menuModel.ts';
 import { bakeVignette, createSkull, createSpearRule, tintChrome } from './uiChrome.ts';
 
 export interface OverlayCallbacks {
@@ -165,11 +166,22 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
   let paintSelection: () => void = () => {};
   let navItems: readonly HTMLButtonElement[] = [];
   let navIndex = 0;
+  const confirmGuard = new ConfirmGuard(
+    (armed) => {
+      for (const node of layer.querySelectorAll<HTMLButtonElement>('button[data-confirm]')) {
+        const on = node.dataset['act'] === armed;
+        node.textContent = (on ? node.dataset['confirm'] : node.dataset['label']) ?? '';
+        node.classList.toggle('is-armed', on);
+      }
+    },
+    { setTimeout: (fn, ms) => window.setTimeout(fn, ms), clearTimeout: (id) => window.clearTimeout(id) },
+  );
 
   const getSelectedHero = (): HeroId => HERO_ROSTER[selectedHeroIndex]?.id ?? 'lantern_knight';
   const getSelectedBiome = (): BiomeId => BIOME_ROSTER[selectedBiomeIndex]?.id ?? 'ashwood_courtyard';
 
   function resetLayer(className: string): void {
+    confirmGuard.disarm();
     layer.textContent = '';
     layer.onclick = null;
     layer.className = className;
@@ -200,6 +212,7 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     const index = item ? navItems.indexOf(item) : -1;
     if (index < 0 || index === navIndex) return;
     navIndex = index;
+    confirmGuard.disarm();
     paintSelection();
   }
   layer.addEventListener('pointermove', (event) => {
@@ -208,10 +221,39 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     if (event.pointerType === 'mouse' && traveled) selectNavTarget(event.target);
   });
   layer.addEventListener('focusin', (event) => selectNavTarget(event.target));
+  // Enter and Space already reach the selection through `handleNav`; the browser's own activation of a
+  // focused button on top of that would count as a second press
+  layer.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') event.preventDefault();
+  });
+  layer.addEventListener('keyup', (event) => {
+    if (event.key === ' ') event.preventDefault();
+  });
+  // An armed button stands down as soon as attention moves elsewhere. iOS never focuses a tapped
+  // button, so a press anywhere else counts as leaving too.
+  const leaveGuarded = (event: Event): void => {
+    const armed = layer.querySelector('.is-armed');
+    if (!armed || !(event.target instanceof Node)) return;
+    const onArmed = armed.contains(event.target);
+    if (event.type === 'focusout' ? onArmed : !onArmed) confirmGuard.disarm();
+  };
+  layer.addEventListener('pointerdown', leaveGuarded);
+  layer.addEventListener('focusout', leaveGuarded);
+
+  /** A run-ending button: the first tap arms it, the second runs `onConfirm`. */
+  function guardedButton(className: string, label: string, armedLabel: string, act: string, onConfirm: () => void): HTMLButtonElement {
+    const node = actionButton(className, label, act, () => {
+      if (confirmGuard.press(act)) onConfirm();
+    });
+    node.dataset['label'] = label;
+    node.dataset['confirm'] = armedLabel;
+    return node;
+  }
 
   function moveNav(delta: number): void {
     if (navItems.length === 0) return;
     navIndex = (navIndex + delta + navItems.length) % navItems.length;
+    confirmGuard.disarm();
     paintSelection();
     navItems[navIndex]?.scrollIntoView({ block: 'nearest' });
   }
@@ -241,7 +283,6 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     card.setAttribute('aria-label', `${hero.name}, ${hero.title}. ${hero.blurb}`);
     tintChrome(card, hero.accentHex);
     card.append(bust(atlas, hero), heroDetails(atlas, hero));
-    card.addEventListener('dblclick', () => callbacks.onStartRun(hero.id, getSelectedBiome()));
     return card;
   }
 
@@ -461,8 +502,10 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
   function renderPause(state: Readonly<SimState>): void {
     const biome = getBiomeById(state.biomeId);
     const resume = ctaButton('RESUME', 'resume', () => callbacks.onResume());
-    const restart = actionButton('sec-btn', 'Restart run', 'restart', () => callbacks.onStartRun(state.heroId, state.biomeId));
-    const quit = actionButton('sec-btn is-danger', 'Quit to title', 'title', () => callbacks.onReturnTitle());
+    const restart = guardedButton('sec-btn', 'Restart run', 'CONFIRM RESTART?', 'restart', () =>
+      callbacks.onStartRun(state.heroId, state.biomeId),
+    );
+    const quit = guardedButton('sec-btn is-danger', 'Quit to title', 'CONFIRM QUIT?', 'title', () => callbacks.onReturnTitle());
     const tools = actionButton('sec-btn is-quiet', 'Playtest tools (F9)', 'drawer', () => callbacks.onOpenDrawer());
 
     const status = el('div', 'pause-status');
@@ -490,7 +533,7 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
 
   function buildLedger(state: Readonly<SimState>, atlas: LoadedAtlas): HTMLDivElement {
     const list = el('ol', 'ledger-list');
-    summarizeWeapons(state).forEach((row, index) => {
+    summarizeRun(state).forEach((row, index) => {
       const top = index === 0 && row.damage > 0;
       const item = el('li', `ledger-row${top ? ' is-top' : ''}${row.evolved ? ' is-evolved' : ''}`);
       item.style.setProperty('--meter', String(row.meter));
@@ -498,10 +541,14 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       const bar = el('div', 'ledger-bar');
       bar.append(el('i', ''));
       item.append(
-        group('k-well ledger-icon', sprite(atlas, row.iconKey, 'icon', 2)),
+        group('k-well ledger-icon', sprite(atlas, row.iconKey, row.iconCategory, 2)),
         group(
           'ledger-main',
-          group('ledger-line', el('span', 'ledger-name', row.name), el('span', 'ledger-level', `${row.evolved ? 'Rank' : 'Lv'} ${row.level}`)),
+          group(
+            'ledger-line',
+            el('span', 'ledger-name', row.name),
+            el('span', 'ledger-level', row.level === null ? 'Pickup' : `${row.evolved ? 'Rank' : 'Lv'} ${row.level}`),
+          ),
           bar,
         ),
         group(
@@ -520,7 +567,7 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       empty.append(group('k-well ledger-icon', sprite(atlas, 'icon.weapon.arc_whip', 'icon', 2)), el('div', 'ledger-bar'));
       list.append(empty);
     }
-    const head = group('ledger-head', el('span', '', 'Weapon'), el('span', '', 'Damage'), el('span', '', 'Kills'));
+    const head = group('ledger-head', el('span', '', 'Source'), el('span', '', 'Damage'), el('span', '', 'Kills'));
     return group('end-ledger', head, list);
   }
 

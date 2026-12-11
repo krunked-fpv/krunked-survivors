@@ -1,6 +1,6 @@
 /** Pure view models behind the menus: no DOM, so every rule here is unit-tested headlessly. */
 
-import { CORE_WEAPONS, EVOLVED_WEAPONS, PASSIVE_RELICS, type PassiveId, type WeaponId } from '../contracts/index.ts';
+import { CORE_WEAPONS, EVOLVED_WEAPONS, PASSIVE_RELICS, type AtlasCategory, type PassiveId, type WeaponId } from '../contracts/index.ts';
 import type { HeroDefinition, PerkOffer, SimState } from '../sim/index.ts';
 
 export type PerkTone = 'weapon' | 'relic' | 'evolution' | 'supply';
@@ -115,43 +115,59 @@ export function heroBadges(hero: HeroDefinition): readonly HeroBadge[] {
   });
 }
 
-export interface WeaponSummaryRow {
-  readonly weaponId: WeaponId;
+export interface RunSummaryRow {
+  readonly id: WeaponId | 'rosary';
   readonly name: string;
   readonly iconKey: string;
+  readonly iconCategory: AtlasCategory;
   readonly evolved: boolean;
-  readonly level: number;
+  /** `null` for sources that never level (the Rosary). */
+  readonly level: number | null;
   readonly damage: number;
   readonly kills: number;
   /** A pure control weapon (Frost Nova line): it freezes, so a damage figure would mislead. */
   readonly control: boolean;
-  /** Meter length relative to the top weapon, `0..1`. */
+  /** Meter length relative to the top source, `0..1`. */
   readonly meter: number;
-  /** Share of all weapon damage this run, `0..1`. */
+  /** Share of all damage this run, `0..1`. */
   readonly share: number;
 }
 
-/** Per-weapon damage ledger for the run summary, biggest contributor first. */
-export function summarizeWeapons(state: Pick<SimState, 'weaponStats' | 'player'>): readonly WeaponSummaryRow[] {
-  const rows = state.player.weapons.map((slot) => {
+/** Damage ledger for the run summary, biggest contributor first. Kills add up to the run's total. */
+export function summarizeRun(state: Pick<SimState, 'weaponStats' | 'rosaryStats' | 'player'>): readonly RunSummaryRow[] {
+  const sources: Omit<RunSummaryRow, 'meter' | 'share'>[] = state.player.weapons.map((slot) => {
     const stats = state.weaponStats[slot.weaponId] ?? { damage: 0, kills: 0 };
-    return { slot, damage: Math.round(stats.damage), kills: stats.kills };
+    const damage = Math.round(stats.damage);
+    return {
+      id: slot.weaponId,
+      name: slot.evolvedId ? EVOLVED_WEAPONS[slot.evolvedId].name : CORE_WEAPONS[slot.weaponId].name,
+      iconKey: slot.evolvedId ? `icon.evo.${slot.evolvedId}` : `icon.weapon.${slot.weaponId}`,
+      iconCategory: 'icon',
+      evolved: slot.evolvedId !== null,
+      level: slot.level,
+      damage,
+      kills: stats.kills,
+      control: damage === 0 && CORE_WEAPONS[slot.weaponId].levels.every((level) => level.damage === 0),
+    };
   });
-  rows.sort((a, b) => b.damage - a.damage || b.kills - a.kills);
-  const top = Math.max(1, rows[0]?.damage ?? 0);
-  const total = Math.max(1, rows.reduce((sum, row) => sum + row.damage, 0));
-  return rows.map(({ slot, damage, kills }) => ({
-    weaponId: slot.weaponId,
-    name: slot.evolvedId ? EVOLVED_WEAPONS[slot.evolvedId].name : CORE_WEAPONS[slot.weaponId].name,
-    iconKey: slot.evolvedId ? `icon.evo.${slot.evolvedId}` : `icon.weapon.${slot.weaponId}`,
-    evolved: slot.evolvedId !== null,
-    level: slot.level,
-    damage,
-    kills,
-    control: damage === 0 && CORE_WEAPONS[slot.weaponId].levels.every((level) => level.damage === 0),
-    meter: damage / top,
-    share: damage / total,
-  }));
+  const { rosaryStats } = state;
+  if (rosaryStats.kills > 0) {
+    sources.push({
+      id: 'rosary',
+      name: 'Rosary',
+      iconKey: 'pickup.rosary',
+      iconCategory: 'pickup',
+      evolved: false,
+      level: null,
+      damage: Math.round(rosaryStats.damage),
+      kills: rosaryStats.kills,
+      control: false,
+    });
+  }
+  sources.sort((a, b) => b.damage - a.damage || b.kills - a.kills);
+  const top = Math.max(1, sources[0]?.damage ?? 0);
+  const total = Math.max(1, sources.reduce((sum, row) => sum + row.damage, 0));
+  return sources.map((row) => ({ ...row, meter: row.damage / top, share: row.damage / total }));
 }
 
 /** `950`, `1240`, `48.2K`, `1.3M`. No separators: a one-pixel comma reads as a decimal point. */

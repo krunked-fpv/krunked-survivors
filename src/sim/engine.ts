@@ -2058,6 +2058,8 @@ export function triggerRosaryWipe(state: SimState, rng: SeededRng): number {
     const e = state.enemies[i]!;
     const onScreen = Math.abs(e.x - px) <= halfW && Math.abs(e.y - py) <= halfH;
     if (e.hp > 0 && e.category !== 'boss' && onScreen) {
+      state.rosaryStats.damage += e.hp;
+      state.rosaryStats.kills += 1;
       e.hp = 0;
       wiped += 1;
       state.kills += 1;
@@ -2383,6 +2385,7 @@ export function createInitialState(
     screenFlashSec: 0,
     screenFlashColor: PALETTE.textPrimary,
     weaponStats: {},
+    rosaryStats: { damage: 0, kills: 0 },
     bannerText: '',
     bannerTimerSec: 0,
     camera: { prevX: 0, prevY: 0, x: 0, y: 0 },
@@ -2511,6 +2514,9 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
       enforceFloorGemClusterMerge(state);
       emitCue(state, 'pickup_rosary');
       emitCue(state, 'kill');
+      break;
+    case 'rosary_purge':
+      triggerRosaryWipe(state, rng);
       break;
     case 'switch_biome': {
       const biome = getBiomeById(cmd.biomeId);

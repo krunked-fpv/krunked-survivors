@@ -217,6 +217,12 @@
   color: var(--ash);
 }
 
+/* Waiting for the second tap: the iron turns blood-red so the stakes read at a glance */
+.sec-btn.is-armed {
+  background-color: #8f1f2b;
+  color: #fff4d2;
+}
+
 .cta-btn.is-selected,
 .sec-btn.is-selected {
   filter: drop-shadow(0 4px 0 var(--ink)) drop-shadow(0 -2px 0 var(--brass-hi)) drop-shadow(0 2px 0 var(--brass-hi))
@@ -256,6 +262,10 @@
 
   .sec-btn:hover {
     background-color: #313750;
+  }
+
+  .sec-btn.is-armed:hover {
+    background-color: #a82634;
   }
 }
 
@@ -361,6 +371,11 @@
   color: var(--bone);
 }
 
+/* The darkest sprites in the roster sink into their own backdrops at the shared dim level */
+.hero-card[data-hero-id='hollow_reaper']:not(.is-selected) .hero-portrait-canvas {
+  filter: brightness(1) saturate(0.9);
+}
+
 .hero-card:not(.is-selected) .hero-name {
   color: var(--ash);
 }
@@ -417,6 +432,10 @@
 
 .biome-card .biome-boss-frame .k-sprite {
   filter: brightness(0.7) saturate(0.75);
+}
+
+.biome-card[data-biome-id='dusk_iron_moor'] .biome-boss-frame .k-sprite {
+  filter: brightness(0.9) saturate(0.9);
 }
 
 .biome-card.is-selected .biome-boss-frame .k-sprite {
@@ -479,6 +498,43 @@
 
 #btn-start-run .cta-label {
   --ds: 3px;
+}
+
+/* Desktop: a tighter stack, so the live torchlit arena frames the title instead of hiding behind it */
+@media (min-width: 761px) and (min-height: 561px) {
+  .title-shell {
+    gap: 6px;
+  }
+
+  .crest-mark {
+    gap: 2px;
+  }
+
+  .hero-card .hero-portrait-frame {
+    height: 116px;
+  }
+
+  .hero-card .hero-meta {
+    padding-top: 4px;
+    gap: 0;
+  }
+
+  .hero-card .hero-stats,
+  .hero-card .hero-weapon-row {
+    margin-top: 2px;
+  }
+
+  .biome-card .biome-info {
+    gap: 2px;
+  }
+
+  .title-footer {
+    gap: 8px;
+  }
+
+  #btn-start-run {
+    min-height: 60px;
+  }
 }
 
 /* ------------------------------------------------------------ Level up */
@@ -831,6 +887,10 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.pause-shell .sec-btn {
+  padding-inline: 4px;
+}
+
 .pause-shell .sec-btn.is-quiet {
   grid-column: span 2;
 }
@@ -916,8 +976,24 @@
   padding: 4px 16px;
 }
 
+.audio-value {
+  display: none;
+}
+
+.pause-shell .audio-value {
+  display: block;
+  flex: 0 0 48px;
+  text-align: right;
+  color: var(--brass-hi);
+}
+
+.pause-shell .audio-label {
+  flex: 0 0 48px;
+  text-align: left;
+}
+
 .pause-shell .audio-pips {
-  flex: 0 0 266px;
+  flex: 0 0 226px;
   gap: 4px;
 }
 
@@ -1055,7 +1131,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .ledger-main {
@@ -1464,8 +1540,18 @@
     margin: auto 0;
   }
 
+  .pause-shell .audio-btn {
+    gap: 8px;
+    padding: 4px 12px;
+  }
+
   .pause-shell .audio-pips {
-    flex-basis: 230px;
+    flex-basis: 176px;
+  }
+
+  /* Room for the two-line "Confirm restart?", so arming never nudges the button under the thumb */
+  .pause-shell .sec-btn[data-confirm] {
+    min-height: 68px;
   }
 
   .chest-shell {
@@ -1513,24 +1599,29 @@
   }
 
   .end-wrap {
-    gap: 10px;
+    gap: 6px;
   }
 
-  .end-title {
-    --ds: 5px;
-  }
-
+  .end-title,
   .is-victory .end-title {
     --ds: 4px;
   }
 
   .end-shell {
-    gap: 14px;
+    gap: 10px;
+  }
+
+  .end-shell .modal-actions {
+    gap: 8px;
+  }
+
+  .stat-tile {
+    padding-block: 4px;
   }
 
   .end-body {
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    gap: 8px;
   }
 
   .end-portrait {
@@ -1539,8 +1630,25 @@
 
   .ledger-head,
   .ledger-row {
-    grid-template-columns: 56px minmax(0, 1fr) 62px 50px;
+    grid-template-columns: 40px minmax(0, 1fr) 62px 50px;
     column-gap: 8px;
+  }
+
+  /* Slim rows: six weapons plus the Rosary still fit one screen */
+  .end-ledger,
+  .end-wrap .screen-head {
+    gap: 4px;
+  }
+
+  .ledger-icon {
+    height: 40px;
+    border: 0;
+    border-image: none;
+    box-shadow: inset 0 0 0 2px #2e3347;
+  }
+
+  .ledger-main {
+    gap: 4px;
   }
 
   .ledger-level,

@@ -26,32 +26,32 @@ interface Patch {
   readonly release: number;
   /** Detuned pair width in cents (`0` = single oscillator). */
   readonly detune: number;
-  /** Adds an inharmonic bell partial. */
-  readonly partial?: number;
-  readonly vibrato?: boolean;
+  /** Ducks on every beat, so a held chord breathes with the kick. */
+  readonly pumped?: boolean;
   readonly pan: number;
   readonly send: number;
 }
 
-const PATCHES: Readonly<Record<MelodicInstrument, Patch>> = {
-  bass: { wave: 'bass', gain: 0.4, cutoff: 1500, cutoffEnd: 420, attack: 0.004, tau: 0, release: 0.05, detune: 0, pan: 0, send: 0 },
-  harpsi: { wave: 'harpsi', gain: 0.17, cutoff: 4600, cutoffEnd: 1500, attack: 0.002, tau: 0.11, release: 0.05, detune: 0, pan: -0.28, send: 0.16 },
-  bell: { wave: 'glass', gain: 0.2, cutoff: 5200, cutoffEnd: 2400, attack: 0.002, tau: 0.26, release: 0.05, detune: 0, partial: 2.76, pan: 0.26, send: 0.34 },
-  organ: { wave: 'organ', gain: 0.1, cutoff: 1900, cutoffEnd: 1500, attack: 0.07, tau: 0, release: 0.16, detune: 0, pan: 0, send: 0.1 },
-  lead: { wave: 'reed', gain: 0.2, cutoff: 3000, cutoffEnd: 1900, attack: 0.02, tau: 0, release: 0.12, detune: 11, vibrato: true, pan: 0.08, send: 0.28 },
-  stab: { wave: 'brass', gain: 0.2, cutoff: 2300, cutoffEnd: 520, attack: 0.006, tau: 0.075, release: 0.05, detune: 0, pan: 0, send: 0.06 },
-  drone: { wave: 'organ', gain: 0.14, cutoff: 700, cutoffEnd: 420, attack: 0.12, tau: 0, release: 0.2, detune: 0, pan: 0, send: 0 },
+/** Dark-synth palette: everything is low-passed under 1.3 kHz, leaving the top end to the effects. */
+export const PATCHES: Readonly<Record<MelodicInstrument, Patch>> = {
+  bass: { wave: 'bass', gain: 0.36, cutoff: 760, cutoffEnd: 260, attack: 0.008, tau: 0, release: 0.08, detune: 0, pan: 0, send: 0 },
+  pad: { wave: 'warm', gain: 0.14, cutoff: 820, cutoffEnd: 520, attack: 0.35, tau: 0, release: 0.5, detune: 14, pumped: true, pan: 0, send: 0.15 },
+  pulse: { wave: 'warm', gain: 0.22, cutoff: 1000, cutoffEnd: 340, attack: 0.006, tau: 0.14, release: 0.06, detune: 0, pan: -0.2, send: 0.3 },
+  toll: { wave: 'warm', gain: 0.17, cutoff: 1100, cutoffEnd: 420, attack: 0.01, tau: 0.7, release: 0.1, detune: 5, pan: 0.2, send: 0.5 },
+  lead: { wave: 'warm', gain: 0.22, cutoff: 1200, cutoffEnd: 700, attack: 0.09, tau: 0, release: 0.3, detune: 9, pan: 0.08, send: 0.4 },
+  stab: { wave: 'brass', gain: 0.22, cutoff: 1300, cutoffEnd: 380, attack: 0.006, tau: 0.075, release: 0.05, detune: 0, pan: 0, send: 0.06 },
+  drone: { wave: 'organ', gain: 0.16, cutoff: 420, cutoffEnd: 260, attack: 0.12, tau: 0, release: 0.2, detune: 0, pan: 0, send: 0 },
 };
 
 const DRUM_MIX: Readonly<Record<DrumId, { readonly gain: number; readonly pan: number; readonly sec: number }>> = {
-  kick: { gain: 0.62, pan: 0, sec: 0.32 },
-  snare: { gain: 0.34, pan: 0.04, sec: 0.24 },
-  hat: { gain: 0.11, pan: 0.22, sec: 0.09 },
-  tom: { gain: 0.4, pan: -0.16, sec: 0.36 },
-  crash: { gain: 0.13, pan: -0.2, sec: 1.3 },
+  kick: { gain: 0.5, pan: 0, sec: 0.32 },
+  snare: { gain: 0.2, pan: 0.04, sec: 0.24 },
+  hat: { gain: 0.05, pan: 0.22, sec: 0.09 },
+  tom: { gain: 0.36, pan: -0.16, sec: 0.36 },
+  crash: { gain: 0.06, pan: -0.2, sec: 1.3 },
 };
 
-function isDrum(inst: InstrumentId): inst is DrumId {
+export function isDrum(inst: InstrumentId): inst is DrumId {
   return inst in DRUM_MIX;
 }
 
@@ -59,7 +59,7 @@ function isDrum(inst: InstrumentId): inst is DrumId {
 export function noteCost(note: NoteEvent): number {
   if (isDrum(note.inst)) return 1;
   const patch = PATCHES[note.inst];
-  return (patch.detune > 0 ? 2 : 1) + (patch.partial ? 1 : 0);
+  return patch.detune > 0 ? 2 : 1;
 }
 
 export function noteDurationSec(note: NoteEvent, stepSec: number): number {
@@ -67,6 +67,11 @@ export function noteDurationSec(note: NoteEvent, stepSec: number): number {
   const patch = PATCHES[note.inst];
   return patch.tau > 0 ? patch.attack + patch.tau * PLUCK_TAUS + patch.release : note.len * stepSec + patch.release;
 }
+
+/** The pad dips to this level on the beat, then swells back over `PUMP_SWELL_SEC` time constants. */
+const PUMP_FLOOR = 0.4;
+const PUMP_HOLD_SEC = 0.08;
+const PUMP_SWELL_SEC = 0.16;
 
 export interface MusicPlayerDeps {
   readonly ctx: BaseAudioContext;
@@ -87,8 +92,7 @@ class SongVoice {
   private readonly bossGain: GainNode;
   private readonly echoIn: GainNode;
   private readonly echoTail: readonly AudioNode[];
-  private readonly lfo: OscillatorNode;
-  private readonly lfoDepth: GainNode;
+  private readonly padPump: GainNode;
   private readonly buses = new Map<string, GainNode>();
 
   constructor(id: BiomeId, deps: MusicPlayerDeps, waves: ReadonlyMap<WaveName, PeriodicWave>, isBossActive: () => boolean) {
@@ -103,6 +107,8 @@ class SongVoice {
     this.bossGain = ctx.createGain();
     this.bossGain.gain.value = 0;
     this.bossGain.connect(this.songGain);
+    this.padPump = ctx.createGain();
+    this.padPump.connect(this.songGain);
 
     // Tempo-synced dotted-eighth echo: cheap cathedral space without a convolver
     this.echoIn = ctx.createGain();
@@ -110,9 +116,9 @@ class SongVoice {
     delay.delayTime.value = (60 / song.bpm / 4) * 3;
     const damp = ctx.createBiquadFilter();
     damp.type = 'lowpass';
-    damp.frequency.value = 2200;
+    damp.frequency.value = 1300;
     const feedback = ctx.createGain();
-    feedback.gain.value = 0.34;
+    feedback.gain.value = 0.38;
     this.echoIn.connect(delay);
     delay.connect(damp);
     damp.connect(feedback);
@@ -120,19 +126,13 @@ class SongVoice {
     damp.connect(this.songGain);
     this.echoTail = [delay, damp, feedback];
 
-    this.lfo = ctx.createOscillator();
-    this.lfo.frequency.value = 5.2;
-    this.lfoDepth = ctx.createGain();
-    this.lfoDepth.gain.value = 9;
-    this.lfo.connect(this.lfoDepth);
-    this.lfo.start(ctx.currentTime);
-
     this.scheduler = new StepScheduler({
       bpm: song.bpm,
       lookaheadSec: LOOKAHEAD_SEC,
       onStep: (step, timeSec) => {
         // Boss layer enters on the beat and leaves immediately (the kill sting covers the seam)
         if (!this.bossOn && isBossActive() && step % STEPS_PER_BEAT === 0) this.setBossOn(true, timeSec);
+        if (step % STEPS_PER_BEAT === 0) this.pumpPad(timeSec);
         const index = step % (song.bars * STEPS_PER_BAR);
         this.playAll(song.base[index]!, timeSec, this.songGain);
         if (this.bossOn) this.playAll(song.boss[index]!, timeSec, this.bossGain);
@@ -156,9 +156,15 @@ class SongVoice {
   }
 
   dispose(): void {
-    this.lfo.stop();
-    for (const node of [this.lfo, this.lfoDepth, this.songGain, this.bossGain, this.echoIn, ...this.echoTail]) node.disconnect();
+    for (const node of [this.songGain, this.bossGain, this.padPump, this.echoIn, ...this.echoTail]) node.disconnect();
     for (const bus of this.buses.values()) bus.disconnect();
+  }
+
+  private pumpPad(timeSec: number): void {
+    const t = Math.max(this.deps.ctx.currentTime, timeSec);
+    const { gain } = this.padPump;
+    gain.setTargetAtTime(PUMP_FLOOR, t, 0.02);
+    gain.setTargetAtTime(1, t + PUMP_HOLD_SEC, PUMP_SWELL_SEC);
   }
 
   private bus(inst: InstrumentId, layer: GainNode): GainNode {
@@ -167,15 +173,16 @@ class SongVoice {
     if (cached) return cached;
     const { ctx } = this.deps;
     const node = ctx.createGain();
+    const target = !isDrum(inst) && PATCHES[inst].pumped && layer === this.songGain ? this.padPump : layer;
     const pan = isDrum(inst) ? DRUM_MIX[inst].pan : PATCHES[inst].pan;
     // StereoPanner arrived in Safari 14.1; older WebKit simply stays centered
     if (pan !== 0 && typeof ctx.createStereoPanner === 'function') {
       const panner = ctx.createStereoPanner();
       panner.pan.value = pan;
       node.connect(panner);
-      panner.connect(layer);
+      panner.connect(target);
     } else {
-      node.connect(layer);
+      node.connect(target);
     }
     const send = isDrum(inst) ? 0 : PATCHES[inst].send;
     if (send > 0) {
@@ -254,12 +261,12 @@ class SongVoice {
 
     const oscillators: OscillatorNode[] = [];
     const trims: GainNode[] = [];
-    const addOsc = (freq: number, cents: number, wave: PeriodicWave | null, level: number): void => {
+    const wave = this.waves.get(patch.wave) ?? null;
+    const addOsc = (cents: number, level: number): void => {
       const osc = ctx.createOscillator();
       if (wave) osc.setPeriodicWave(wave);
-      osc.frequency.value = freq;
+      osc.frequency.value = hz;
       osc.detune.value = cents;
-      if (patch.vibrato) this.lfoDepth.connect(osc.detune);
       if (level === 1) {
         osc.connect(filter);
       } else {
@@ -273,27 +280,15 @@ class SongVoice {
       osc.stop(end);
       oscillators.push(osc);
     };
-    const wave = this.waves.get(patch.wave) ?? null;
     if (patch.detune > 0) {
-      addOsc(hz, -patch.detune / 2, wave, 0.55);
-      addOsc(hz, patch.detune / 2, wave, 0.55);
+      addOsc(-patch.detune / 2, 0.55);
+      addOsc(patch.detune / 2, 0.55);
     } else {
-      addOsc(hz, 0, wave, 1);
+      addOsc(0, 1);
     }
-    if (patch.partial) addOsc(hz * patch.partial, 0, null, 0.16);
 
     oscillators[0]!.onended = () => {
-      for (const osc of oscillators) {
-        // Unhook the shared vibrato LFO too, or the dead oscillator stays referenced
-        if (patch.vibrato) {
-          try {
-            this.lfoDepth.disconnect(osc.detune);
-          } catch {
-            // Already torn down with the song
-          }
-        }
-        osc.disconnect();
-      }
+      for (const osc of oscillators) osc.disconnect();
       for (const trim of trims) trim.disconnect();
       filter.disconnect();
       amp.disconnect();

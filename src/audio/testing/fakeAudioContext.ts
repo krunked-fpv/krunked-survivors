@@ -116,7 +116,7 @@ export class FakeAudioContext {
     return Promise.resolve();
   }
 
-  /** Source nodes audible at `t`, excluding the always-on vibrato LFO and 1-sample unlock blip. */
+  /** Source nodes audible at `t`, excluding the 1-sample unlock blip. */
   liveSources(t = this.currentTime): FakeNode[] {
     return this.nodes.filter(
       (n) =>

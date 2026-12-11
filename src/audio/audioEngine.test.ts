@@ -264,7 +264,7 @@ describe('mute and level controls', () => {
     assert.ok(data[AUDIO_SETTINGS_KEY]);
 
     const b = rig({ storage });
-    assert.deepEqual(b.engine.getSettings(), { muted: true, music: 0.66, sfx: 1 });
+    assert.deepEqual(b.engine.getSettings(), { muted: true, music: 0.33, sfx: 1 });
     b.engine.unlock();
     scene(b.engine, 'playing', true);
     b.engine.playCues(['whip', 'boss']);

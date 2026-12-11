@@ -191,6 +191,7 @@ def verify_live(browser, url: str, errors: list[str]) -> dict[str, object]:
     page.goto(url)
     page.wait_for_function("() => window.__KRUNKED_DEBUG__?.getSnapshot().atlasReady")
     check(audio(page)["contextState"] == "none", "context must not exist before a gesture")
+    check(audio(page)["settings"] == {"muted": False, "music": 0.1, "sfx": 1}, f"unexpected defaults {audio(page)['settings']}")
 
     page.mouse.click(5, 5)
     wait_audio(page, "a.contextState === 'running' && a.song === 'ashwood_courtyard'")
@@ -251,7 +252,7 @@ def verify_live(browser, url: str, errors: list[str]) -> dict[str, object]:
     page.screenshot(path=str(OUT_DIR / "03-desktop-pause.png"))
     check(audio(page)["contextState"] == "running", "pause must duck, not suspend")
     saved = audio(page)["settings"]
-    check(saved == {"muted": False, "music": 0.66, "sfx": 0.33}, f"unexpected settings {saved}")
+    check(saved == {"muted": False, "music": 0.33, "sfx": 0.33}, f"unexpected settings {saved}")
     page.reload()
     page.wait_for_function("() => window.__KRUNKED_DEBUG__?.getSnapshot()")
     check(audio(page)["settings"] == saved, "settings lost on reload")
@@ -270,6 +271,16 @@ def verify_live(browser, url: str, errors: list[str]) -> dict[str, object]:
     wait_audio(page, "a.contextState === 'running'")
     ctx.close()
 
+    # A returning player saved under the old, louder default lands on the new one
+    octx = browser.new_context()
+    octx.add_init_script("localStorage.setItem('krunked.audio.v1', JSON.stringify({ muted: false, music: 1, sfx: 0.66 }))")
+    opage = octx.new_page()
+    watch(opage)
+    opage.goto(url)
+    opage.wait_for_function("() => window.__KRUNKED_DEBUG__?.getSnapshot()")
+    check(audio(opage)["settings"] == {"muted": False, "music": 0.1, "sfx": 0.66}, f"v1 settings did not migrate: {audio(opage)['settings']}")
+    octx.close()
+
     # Touch unlock and reachable controls on phone portrait and landscape
     for name, w, h in (("portrait", 390, 844), ("landscape", 844, 390)):
         mctx = browser.new_context(viewport={"width": w, "height": h}, device_scale_factor=2, has_touch=True, is_mobile=True)
@@ -284,11 +295,11 @@ def verify_live(browser, url: str, errors: list[str]) -> dict[str, object]:
         mpage.wait_for_selector("#btn-hud-audio", state="visible")
         mpage.tap("#btn-hud-audio")
         check_targets(mpage, "#hud-audio-popover .audio-btn")
-        # Three quick taps up here must not trip the triple-tap drawer shortcut
-        for _ in range(3):
+        # Quick taps up here must not trip the triple-tap drawer shortcut
+        for _ in range(4):
             mpage.tap("#hud-audio-popover [data-audio=music]")
         check(not mpage.evaluate("() => window.__KRUNKED_DEBUG__.getSnapshot().drawerOpen"), "audio taps opened the F9 drawer")
-        check(audio(mpage)["settings"]["music"] == 0, "three taps should step music down to off")
+        check(audio(mpage)["settings"]["music"] == 0, "four taps should step music up through full to off")
         mpage.screenshot(path=str(OUT_DIR / f"04-{name}-hud.png"))
         mpage.wait_for_selector("#hud-audio-popover", state="hidden", timeout=6000)
         pause(mpage)

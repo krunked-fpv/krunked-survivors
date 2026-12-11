@@ -1169,6 +1169,7 @@ describe('Wave 1 deterministic simulation', () => {
     assert.ok(state.screenFlashSec > 0);
     assert.ok(state.audioCues.includes('pickup_rosary'));
     assert.deepEqual(state.weaponStats.homing_bolt, { damage: 20, kills: 1 }, 'Rosary wipe must not credit weapon kills');
+    assert.deepEqual(state.rosaryStats, { damage: 62, kills: 2 }, 'the purge keeps its own ledger of kills and HP removed');
 
     // Direct helper call on a clear viewport returns 0 while keeping flash & cue active
     state.enemies = [];
@@ -1181,6 +1182,7 @@ describe('Wave 1 deterministic simulation', () => {
     // Fresh run resets weapon stats cleanly
     const fresh = startRun('lantern_knight', createSeededRng(6263));
     assert.deepEqual(fresh.weaponStats, { arc_whip: { damage: 0, kills: 0 } });
+    assert.deepEqual(fresh.rosaryStats, { damage: 0, kills: 0 });
   });
 
   it('survives 120s NO-GOD-MODE kiting soak (>90s alive, Lv.4+, 60+ kills) for all 4 heroes on Stage 1 and Stages 2-3', () => {

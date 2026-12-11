@@ -4,7 +4,8 @@ import { EVOLVED_WEAPONS } from '../contracts/index.ts';
 import { BIOME_ROSTER } from '../sim/biomes.ts';
 import { PCM_RATE } from './dsp.ts';
 import { DRUM_IDS, SFX_BANK, SFX_IDS, renderDrum, renderSfx, type SfxId } from './sfxBank.ts';
-import { MAX_MUSIC_VOICES, noteCost, noteDurationSec } from './musicPlayer.ts';
+import { MODE_MIX } from './mixer.ts';
+import { MAX_MUSIC_VOICES, PATCHES, isDrum, noteCost, noteDurationSec } from './musicPlayer.ts';
 import { SONGS, type NoteEvent, type SongDef } from './songs.ts';
 
 function barHits(song: SongDef, bar: number, inst: NoteEvent['inst']): number[] {
@@ -52,26 +53,52 @@ describe('biome soundtrack', () => {
     });
   }
 
-  it('Ashwood drives harpsichord arps, bells, bass, and full percussion', () => {
-    const song = SONGS.ashwood_courtyard;
-    const used = new Set(song.base.flat().map((n) => n.inst));
-    for (const inst of ['bass', 'harpsi', 'bell', 'kick', 'snare', 'hat'] as const) assert.ok(used.has(inst), inst);
-    assert.ok(barHits(song, 0, 'harpsi').length >= 12);
+  for (const biome of BIOME_ROSTER) {
+    const song = SONGS[biome.id];
+    const pitched = song.base.flat().filter((n) => !isDrum(n.inst));
+
+    it(`${song.title}: broods over a held pad and a bass pulse in every bar`, () => {
+      for (let bar = 0; bar < song.bars; bar += 1) {
+        const held = song.base[bar * 16]!.filter((n) => n.inst === 'pad' && n.len >= 14);
+        assert.ok(held.length >= 3, `bar ${bar} holds ${held.length} pad notes`);
+        assert.ok(barHits(song, bar, 'bass').length >= 4, `bar ${bar} has no bass pulse`);
+      }
+    });
+
+    it(`${song.title}: stays out of the chirpy register`, () => {
+      for (const n of pitched) assert.ok(n.midi <= 69, `${n.inst} midi ${n.midi} is above A4`);
+      const bright = pitched.filter((n) => n.midi >= 60).length / song.bars;
+      assert.ok(bright <= 3, `${bright.toFixed(1)} notes above middle C per bar`);
+      const hats = song.base.flat().filter((n) => n.inst === 'hat').length / song.bars;
+      assert.ok(hats <= 8, `${hats.toFixed(1)} hats per bar`);
+    });
+
+    it(`${song.title}: lead lines move at walking pace, never as a run`, () => {
+      const steps = song.base.flatMap((notes, step) => (notes.some((n) => n.inst === 'lead') ? [step] : []));
+      assert.ok(steps.length > 0);
+      steps.slice(1).forEach((step, i) => assert.ok(step - steps[i]! >= 8, `lead hurries at step ${step}`));
+    });
+  }
+
+  it('every instrument is low-passed dark, and the music bus rolls off the top end', () => {
+    for (const [name, patch] of Object.entries(PATCHES)) {
+      assert.ok(Math.max(patch.cutoff, patch.cutoffEnd) <= 1300, `${name} opens to ${patch.cutoff} Hz`);
+    }
+    assert.ok(MODE_MIX.playing.cutoffHz <= 6000);
+    for (const mode of ['title', 'paused', 'level_up', 'chest', 'gameover', 'victory'] as const) {
+      assert.ok(MODE_MIX[mode].cutoffHz < MODE_MIX.playing.cutoffHz, `${mode} should sit further back than play`);
+    }
   });
 
-  it('Sanctum sustains organ chords over a pulsing eighth-note bass with bell answers', () => {
-    const song = SONGS.ember_sanctum;
-    assert.ok(song.base[0]!.filter((n) => n.inst === 'organ' && n.len >= 14).length >= 3);
-    assert.ok(barHits(song, 0, 'bass').length >= 7);
-    assert.ok(song.base.flat().some((n) => n.inst === 'bell'));
+  it('Sanctum pulses an eighth-note bass', () => {
+    assert.ok(barHits(SONGS.ember_sanctum, 0, 'bass').length >= 7);
   });
 
-  it('Iron Moor gallops (eighth + two sixteenths) under driving sixteenth hats and a lead', () => {
+  it('Iron Moor gallops (eighth + two sixteenths) under a lead', () => {
     const song = SONGS.dusk_iron_moor;
     const bass = barHits(song, 0, 'bass');
     for (const s of [0, 2, 3, 4, 6, 7, 8, 10, 11]) assert.ok(bass.includes(s), `gallop step ${s}`);
     assert.ok(!bass.includes(1) && !bass.includes(5));
-    assert.ok(barHits(song, 0, 'hat').length >= 12);
     assert.ok(song.base.flat().some((n) => n.inst === 'lead'));
   });
 });

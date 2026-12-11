@@ -9,6 +9,55 @@ import {
 import { layoutDamageNumbers, quantizeToBackingGrid } from './renderer.ts';
 import type { DamageNumberEntity } from '../sim/index.ts';
 
+const DESKTOPS = [[800, 450], [1280, 720], [1920, 800], [1920, 1080], [2560, 1080], [3440, 1440], [3840, 2160], [5120, 1440]] as const;
+const TOUCH_SCREENS = [[320, 568], [360, 740], [390, 844], [844, 390], [568, 320], [1200, 800], [1920, 1200]] as const;
+
+describe('top-right HUD buttons', () => {
+  it('grow with the canvas HUD instead of staying a fixed CSS size', () => {
+    for (const [w, h] of DESKTOPS) {
+      const vp = computeAdaptiveViewport(w, h, 1);
+      const { heightCss, widthCss, pixelCss } = vp.hudButtons;
+      const hudScale = Math.min(w / vp.logicalWidth, h / vp.logicalHeight);
+      assert.ok(heightCss >= 36 && widthCss >= heightCss, `${w}x${h}: ${widthCss}x${heightCss}`);
+      // The LV plate is 13 logical px tall: a button must never read smaller than it
+      assert.ok(heightCss >= 1.4 * 13 * hudScale, `${w}x${h}: ${heightCss}px button beside a ${13 * hudScale}px plate`);
+      assert.ok(pixelCss >= hudScale, `${w}x${h}: lettering is finer than the HUD's`);
+    }
+  });
+
+  it('keep a 48px thumb target on every touch screen', () => {
+    for (const [w, h] of TOUCH_SCREENS) {
+      const { heightCss, widthCss } = computeAdaptiveViewport(w, h, 2, {}, true).hudButtons;
+      assert.ok(heightCss >= 48 && widthCss >= 48, `${w}x${h}: ${widthCss}x${heightCss}`);
+    }
+  });
+
+  it('fit the longest label inside the frame', () => {
+    for (const [w, h] of [...DESKTOPS, ...TOUCH_SCREENS]) {
+      for (const touch of [false, true]) {
+        const { widthCss, heightCss, pixelCss } = computeAdaptiveViewport(w, h, 1, {}, touch).hudButtons;
+        assert.ok(14 * pixelCss <= widthCss - 12 && 6 * pixelCss <= heightCss - 12, `${w}x${h}: ${pixelCss}px lettering in ${widthCss}x${heightCss}`);
+      }
+    }
+  });
+
+  it('start below the notch and leave room for the stat plates underneath', () => {
+    const vp = computeAdaptiveViewport(390, 844, 3, { top: 59, right: 12 }, true);
+    const { topCss, rightCss, heightCss, bottomLogical } = vp.hudButtons;
+    assert.ok(topCss >= 59, `top ${topCss}`);
+    assert.ok(rightCss >= 12, `right ${rightCss}`);
+    assert.ok(bottomLogical * (vp.cssHeight / vp.logicalHeight) >= topCss + heightCss);
+  });
+
+  it('never reach off the left half of a narrow phone', () => {
+    for (const [w, h] of TOUCH_SCREENS) {
+      const vp = computeAdaptiveViewport(w, h, 2, {}, true);
+      // Timer plaque (about 50 px) still fits between the weapon slots (78 px) and the buttons
+      assert.ok(vp.hudButtons.leftLogical >= 78 + 50 + 8, `${w}x${h}: ${vp.hudButtons.leftLogical}`);
+    }
+  });
+});
+
 describe('Adaptive full-bleed 1x pixel viewport math', () => {
   it('resolves 1280x720 desktop landscape to crisp 640x360 with integer scale 2', () => {
     const vp = computeAdaptiveViewport(1280, 720, 1);

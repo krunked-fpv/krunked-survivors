@@ -23,10 +23,11 @@ export type XpGemVisualTier = 'shard' | 'diamond' | 'prism' | 'vault_cluster';
 
 export type PickupKind = 'gold_pouch' | 'roast' | 'magnet' | 'stopwatch' | 'rosary';
 
+/** Run ledger for one source of kills (a weapon, or the Rosary). */
 export interface WeaponRunStats {
-  /** Total effective (non-overkill) HP damage dealt by this weapon during the current run. */
+  /** Total effective (non-overkill) HP damage dealt by this source during the current run. */
   damage: number;
-  /** Total enemies defeated by this weapon during the current run. */
+  /** Total enemies defeated by this source during the current run. */
   kills: number;
 }
 
@@ -337,6 +338,8 @@ export interface SimState {
   screenFlashSec: number;
   screenFlashColor: string;
   weaponStats: Partial<Record<WeaponId, WeaponRunStats>>;
+  /** Rosary purges, kept apart from the weapons so the run summary adds up to `kills`. */
+  rosaryStats: WeaponRunStats;
   bannerText: string;
   bannerTimerSec: number;
   camera: InterpolatedTransform;
@@ -366,6 +369,7 @@ export type PlaytestCommand =
   | { readonly type: 'warp_minute'; readonly deltaMinutes: number }
   | { readonly type: 'spawn_boss' }
   | { readonly type: 'kill_all' }
+  | { readonly type: 'rosary_purge' }
   | { readonly type: 'switch_biome'; readonly biomeId: BiomeId }
   | { readonly type: 'max_weapon_and_relic'; readonly weaponId?: WeaponId }
   | { readonly type: 'spawn_evolution_chest'; readonly count?: ChestItemCount };

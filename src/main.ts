@@ -166,12 +166,22 @@ function syncHudActionButtons(): void {
   hudActionsEl.setAttribute('aria-hidden', visible ? 'false' : 'true');
 }
 
+/** Any touch digitizer (phones, tablets, Tesla, touch laptops) earns thumb-sized HUD buttons. */
+const touchQuery = window.matchMedia('(any-pointer: coarse)');
+
+function placeHudButtons(): void {
+  if (!hudActionsEl) return;
+  const { widthCss, heightCss, gapCss, topCss, rightCss, pixelCss, frameCss } = viewport.hudButtons;
+  const vars = { w: widthCss, h: heightCss, gap: gapCss, top: topCss, right: rightCss, px: pixelCss, frame: frameCss };
+  for (const [name, value] of Object.entries(vars)) hudActionsEl.style.setProperty(`--hud-${name}`, `${value}px`);
+}
+
 function resizeCanvas(): void {
   const vw = Math.max(1, viewportEl.clientWidth || window.innerWidth);
   const vh = Math.max(1, viewportEl.clientHeight || window.innerHeight);
   const insets = readSafeAreaInsetsCss();
   lastSafeKey = `${insets.top ?? 0}:${insets.right ?? 0}:${insets.bottom ?? 0}:${insets.left ?? 0}:${vw}:${vh}:${window.devicePixelRatio || 1}`;
-  viewport = computeAdaptiveViewport(vw, vh, window.devicePixelRatio || 1, insets);
+  viewport = computeAdaptiveViewport(vw, vh, window.devicePixelRatio || 1, insets, touchQuery.matches);
   setSimViewport(state, viewport.logicalWidth, viewport.logicalHeight);
 
   canvasElement.width = viewport.logicalWidth * viewport.backingScale;
@@ -183,6 +193,7 @@ function resizeCanvas(): void {
   context.imageSmoothingEnabled = DISPLAY_CONTRACT.imageSmoothingEnabled;
   viewportEl.classList.toggle('is-playing', state.mode !== 'title');
   viewportEl.classList.toggle('is-portrait', viewport.isPortrait);
+  placeHudButtons();
   syncHudActionButtons();
 }
 

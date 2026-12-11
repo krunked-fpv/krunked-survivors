@@ -4,8 +4,10 @@ import { StepScheduler } from './scheduler.ts';
 import {
   AUDIO_SETTINGS_KEY,
   DEFAULT_AUDIO_SETTINGS,
+  LEGACY_AUDIO_SETTINGS_KEY,
   loadAudioSettings,
   nextAudioLevel,
+  nextMusicLevel,
   saveAudioSettings,
 } from './settings.ts';
 import { XP_LADDER_RESET_SEC, XP_LADDER_SEMITONES, XpLadder, chordTones, midiToHz, noteToMidi, parseMelody } from './theory.ts';
@@ -205,6 +207,28 @@ describe('lookahead step scheduler', () => {
 });
 
 describe('audio settings persistence', () => {
+  it('starts music at 10% under full-level effects', () => {
+    assert.deepEqual(loadAudioSettings(memoryStorage()), { muted: false, music: 0.1, sfx: 1 });
+  });
+
+  it('moves returning players off the old loud default, keeping mute and effects', () => {
+    for (const music of [1, 0.66, 0.33]) {
+      const storage = memoryStorage({ [LEGACY_AUDIO_SETTINGS_KEY]: JSON.stringify({ muted: true, music, sfx: 0.33 }) });
+      assert.deepEqual(loadAudioSettings(storage), { muted: true, music: 0.1, sfx: 0.33 });
+    }
+  });
+
+  it('never turns music back on for a player who had switched it off', () => {
+    const storage = memoryStorage({ [LEGACY_AUDIO_SETTINGS_KEY]: '{"muted":false,"music":0,"sfx":1}' });
+    assert.equal(loadAudioSettings(storage).music, 0);
+  });
+
+  it('migrates once: a level picked after the update sticks', () => {
+    const storage = memoryStorage({ [LEGACY_AUDIO_SETTINGS_KEY]: '{"muted":false,"music":1,"sfx":1}' });
+    saveAudioSettings(storage, { ...loadAudioSettings(storage), music: 0.66 });
+    assert.equal(loadAudioSettings(storage).music, 0.66);
+  });
+
   it('round-trips through storage', () => {
     const storage = memoryStorage();
     saveAudioSettings(storage, { muted: true, music: 0.33, sfx: 0.66 });
@@ -235,5 +259,9 @@ describe('audio settings persistence', () => {
     assert.equal(nextAudioLevel(0.66), 0.33);
     assert.equal(nextAudioLevel(0.33), 0);
     assert.equal(nextAudioLevel(0), 1);
+  });
+
+  it('steps music up from its quiet default so the first tap is never a jump to full or to silence', () => {
+    assert.deepEqual([0.1, 0.33, 0.66, 1, 0].map(nextMusicLevel), [0.33, 0.66, 1, 0, 0.1]);
   });
 });

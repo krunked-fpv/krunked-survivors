@@ -47,7 +47,7 @@ import {
   drawWhipCastFlash,
   syncHoneyVfxFrame,
 } from './honeyVfx.ts';
-import type { AdaptiveViewportMetrics } from './viewport.ts';
+import { HUD_COMPACT_WIDTH, HUD_EDGE_LOGICAL, HUD_TOP_LOGICAL, type AdaptiveViewportMetrics } from './viewport.ts';
 
 const TILE = WALKABLE_TILE_SIZE;
 const GOLDEN_ANGLE = 2.399963229728653;
@@ -919,11 +919,18 @@ function findActiveBoss(state: Readonly<SimState>): EnemyEntity | null {
   return null;
 }
 
-function computeHudTopSafe(state: Readonly<SimState>, safeTop: number): number {
+/** Narrow phones have no room beside the button row, so banners drop beneath it. */
+function bannerTop(topY: number, viewport: AdaptiveViewportMetrics): number {
+  const compact = viewport.logicalWidth < HUD_COMPACT_WIDTH;
+  return compact ? Math.max(topY + 23, viewport.hudButtons.bottomLogical + 3) : topY + 23;
+}
+
+function computeHudTopSafe(state: Readonly<SimState>, viewport: AdaptiveViewportMetrics): number {
+  const safeTop = viewport.safeTopLogical;
   const hasBoss = findActiveBoss(state) !== null;
   const hasBanner = state.bannerTimerSec > 0 && Boolean(state.bannerText) && state.mode === 'playing';
   if (hasBoss && hasBanner) return safeTop + 66;
-  if (hasBoss || hasBanner) return safeTop + 52;
+  if (hasBoss || hasBanner) return Math.max(safeTop + 52, bannerTop(safeTop + HUD_TOP_LOGICAL, viewport) + 18);
   return safeTop + 44;
 }
 
@@ -939,7 +946,8 @@ function drawHud(
   const safeTop = viewport.safeTopLogical;
   const safeLeft = viewport.safeLeftLogical;
   const safeRight = viewport.safeRightLogical;
-  const compact = W < 460;
+  const compact = W < HUD_COMPACT_WIDTH;
+  const buttons = viewport.hudButtons;
   const p = state.player;
 
   // 1. Safe-area header strip (only when inset > 0) + full-width top XP bar (6px tall)
@@ -966,18 +974,20 @@ function drawHud(
   ctx.fillStyle = PALETTE.hudBorder;
   ctx.fillRect(0, xpY + xpH, W, 1);
 
-  const topY = xpY + xpH + 4;
+  const topY = safeTop + HUD_TOP_LOGICAL;
 
   // 2. Centered crisp timer plaque (`MM:SS`)
   const clock = formatClock(state.elapsedSec);
   const clockW = measurePixelText(clock, 2);
   const plaqueW = clockW + 14;
-  const plaqueX = Math.round((W - plaqueW) / 2);
+  // Narrow phones nudge the clock left rather than tuck it under the buttons
+  const plaqueX = Math.min(Math.round((W - plaqueW) / 2), buttons.leftLogical - 4 - plaqueW);
+  const clockX = plaqueX + Math.round(plaqueW / 2);
   drawPanelPatch(ctx, plaqueX, topY, plaqueW, 18, PALETTE.hudBorder);
   ctx.fillStyle = biome.accentHex;
   ctx.fillRect(plaqueX + 1, topY + 1, 2, 1);
   ctx.fillRect(plaqueX + plaqueW - 3, topY + 1, 2, 1);
-  drawPixelText(ctx, clock, HALF_W, topY + 3, {
+  drawPixelText(ctx, clock, clockX, topY + 3, {
     color: PALETTE.textPrimary,
     scale: 2,
     align: 'center',
@@ -988,7 +998,7 @@ function drawHud(
   const slotSize = 22;
   const slotGap = 2;
   const cols = compact ? 3 : BASE_HERO_STATS.maxWeaponSlots;
-  const slotStartX = 6 + safeLeft;
+  const slotStartX = HUD_EDGE_LOGICAL + safeLeft;
 
   for (let i = 0; i < BASE_HERO_STATS.maxWeaponSlots; i += 1) {
     const col = i % cols;
@@ -1072,9 +1082,9 @@ function drawHud(
     outlineColor: '#070910',
   });
 
-  // 4. Top-right telemetry patches positioned cleanly clear of floating Pause & Tools buttons
-  const rightEdge = W - 6 - safeRight;
-  const telemetryTop = compact ? topY + 26 : topY + 19;
+  // 4. Top-right telemetry patches, hung directly beneath the SND / F9 / Pause buttons
+  const rightEdge = W - HUD_EDGE_LOGICAL - safeRight;
+  const telemetryTop = buttons.bottomLogical + 4;
   const lvText = `LV ${p.level}`;
   const killText = String(state.kills);
   const goldText = String(state.gold);
@@ -1118,7 +1128,7 @@ function drawHud(
   let hudTopSafe = topY + 28;
   const boss = findActiveBoss(state);
   if (boss) {
-    const bw = Math.min(236, W - (compact ? 16 : 220));
+    const bw = compact ? Math.min(236, W - 16) : Math.min(236, W - 220, (buttons.leftLogical - 6 - HALF_W) * 2);
     const bh = 9;
     const bx = Math.round((W - bw) / 2);
     const by = compact ? Math.max(leftBottom + hpBarH + 6, goldY + 18) : topY + 23;
@@ -1139,7 +1149,7 @@ function drawHud(
     hudTopSafe = by + 16;
   } else if (!state.bannerTimerSec || !state.bannerText) {
     const stageTag = `${biome.stageRoman} ${biome.shortName.toUpperCase()}`;
-    drawPixelText(ctx, stageTag, HALF_W, topY + 21, {
+    drawPixelText(ctx, stageTag, clockX, topY + 21, {
       color: biome.accentHex,
       scale: 1,
       align: 'center',
@@ -1154,7 +1164,7 @@ function drawHud(
     const prevA = ctx.globalAlpha;
     ctx.globalAlpha = fade;
     const tw = measurePixelText(state.bannerText, 1);
-    const by = boss ? (compact ? hudTopSafe : topY + 37) : topY + 23;
+    const by = boss ? (compact ? hudTopSafe : topY + 37) : bannerTop(topY, viewport);
     const bw = Math.min(W - 12, tw + 16);
     drawPanelPatch(ctx, HALF_W - Math.round(bw / 2), by, bw, 13, biome.accentHex, 'rgba(14, 16, 26, 0.84)');
     drawPixelText(ctx, state.bannerText, HALF_W, by + 4, {
@@ -1500,7 +1510,7 @@ export function renderFrame(
   }
 
   // 8. De-overlapped, HUD-dodging floating damage numbers beneath crisp integer-locked pixel HUD
-  const hudTopSafe = computeHudTopSafe(state, viewport.safeTopLogical);
+  const hudTopSafe = computeHudTopSafe(state, viewport);
   drawDamageNumbers(ctx, state, clampedAlpha, qCamX, qCamY, hudTopSafe, W, H, viewport.safeBottomLogical);
   drawHud(ctx, atlas, state, biome, viewport);
 

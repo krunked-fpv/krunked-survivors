@@ -29,11 +29,13 @@ DIST_DIR = REPO_ROOT / "dist"
 OUT_DIR = Path(os.environ.get("TEMP", tempfile.gettempdir())) / "krunked-qa-audio"
 MAX_VOICES = 56
 MIN_TARGET_CSS_PX = 44
+DEFAULT_MUSIC = 0.2
+BIOMES = ("ashwood_courtyard", "ember_sanctum", "dusk_iron_moor")
 
 BUNDLE_JS = """
 require('esbuild').buildSync({
   stdin: {
-    contents: "export * from './src/audio/audioEngine.ts'; export { SFX_IDS, SFX_BANK } from './src/audio/sfxBank.ts';",
+    contents: "export * from './src/audio/audioEngine.ts'; export { CAST_IDS, SFX_IDS } from './src/audio/sfxBank.ts';",
     resolveDir: process.cwd(),
     loader: 'ts',
   },
@@ -50,7 +52,7 @@ async ({ seconds, biome, boss, mode, music, sfx, script }) => {
   let pump = () => {};
   const engine = KA.createAudioEngine({
     createContext: () => ctx,
-    storage: { getItem: () => JSON.stringify({ muted: false, music, sfx }), setItem: () => {} },
+    storage: { getItem: (k) => k !== 'krunked.audio.v3' ? null : JSON.stringify({ muted: false, music, sfx }), setItem: () => {} },
     setInterval: (fn) => { pump = fn; },
     setTimeout: () => {},
     now: () => 0,
@@ -87,9 +89,18 @@ async ({ seconds, biome, boss, mode, music, sfx, script }) => {
       n += 1;
     }
   }
+  // Loudest 50 ms: how hard a cue lands after the compressor and limiter
+  const left = out.getChannelData(0);
+  const win = Math.round(rate * 0.05);
+  let loud = 0;
+  for (let s = 0; s + win < left.length; s += 441) {
+    let e = 0;
+    for (let i = 0; i < win; i += 1) e += left[s + i] ** 2;
+    if (e > loud) loud = e;
+  }
   const info = engine.getDebugInfo();
   const db = (x) => Math.round(200 * Math.log10(Math.max(1e-6, x))) / 10;
-  return { peakDb: db(peak), rmsDb: db(Math.sqrt(sum / n)), clipped, bad, voices, capped: info.droppedByCap };
+  return { peakDb: db(peak), rmsDb: db(Math.sqrt(sum / n)), loudDb: db(Math.sqrt(loud / win)), clipped, bad, voices, capped: info.droppedByCap };
 }
 """
 
@@ -118,7 +129,7 @@ def measure_signal(page, bundle: Path) -> dict[str, object]:
         check(result["voices"] <= MAX_VOICES, f"{name}: voice cap {result}")
         return result
 
-    for biome in ("ashwood_courtyard", "ember_sanctum", "dusk_iron_moor"):
+    for biome in BIOMES:
         base = run(f"music:{biome}", biome=biome, seconds=30)
         boss = run(f"boss:{biome}", biome=biome, seconds=30, boss=True)
         check(base["rmsDb"] > -34, f"{biome} music inaudible: {base}")
@@ -129,14 +140,27 @@ def measure_signal(page, bundle: Path) -> dict[str, object]:
     paused = run("music:paused", mode="paused")
     check(paused["rmsDb"] < report["music:ashwood_courtyard"]["rmsDb"] - 6, f"pause does not duck: {paused}")
     run("horde+music+boss", boss=True, script="horde", seconds=12)
+    casts = page.evaluate("() => KA.CAST_IDS")
     for sfx in page.evaluate("() => KA.SFX_IDS"):
         solo = run(f"sfx:{sfx}", music=0, script=sfx, seconds=3)
-        check(solo["peakDb"] > -32, f"{sfx} is inaudible: {solo}")
-    # Balance: the dopamine layer must ride above the band, not drown under it
-    music_rms = max(v["rmsDb"] for k, v in report.items() if k.startswith("music:"))
-    for sfx in ("xp", "xp_amber", "xp_violet", "xp_prismatic", "crit", "whip", "strike", "levelup", "hurt"):
-        peak = report[f"sfx:{sfx}"]["peakDb"]
-        check(peak >= music_rms + 5, f"{sfx} peaks at {peak} dB, buried under music at {music_rms} dB RMS")
+        check(solo["peakDb"] > -32 or sfx in casts, f"{sfx} is inaudible: {solo}")
+    # Balance at the shipped music level: the payoffs ride well above the band, and casts never ride above the payoffs
+    shipped = [run(f"default:{b}", biome=b, seconds=30, music=DEFAULT_MUSIC)["rmsDb"] for b in BIOMES]
+    check(-40 < min(shipped) and max(shipped) < -30, f"default music should cushion, not vanish or dominate: {shipped}")
+    peak_of = lambda sfx: report[f"sfx:{sfx}"]["peakDb"]  # noqa: E731
+    payoffs = ("hit", "kill", "kill_elite", "crit")
+    for sfx in (*payoffs, "multi_kill", "xp", "xp_amber", "xp_violet", "xp_prismatic", "levelup", "hurt"):
+        check(peak_of(sfx) >= max(shipped) + 12, f"{sfx} peaks at {peak_of(sfx)} dB, buried under music at {max(shipped)} dB RMS")
+    # Impact-first: measured at the speaker, auto-casts sit 8-12 dB under the blows they land
+    loud_of = lambda sfx: report[f"sfx:{sfx}"]["loudDb"]  # noqa: E731
+    mean = lambda ids: sum(map(loud_of, ids)) / len(ids)  # noqa: E731
+    gap = mean(("hit", "kill", "crit")) - mean(casts)
+    report["castGapDb"] = round(gap, 1)
+    check(8 <= gap <= 12.5, f"casts sit {gap:.1f} dB under the impacts")
+    softest = min(map(loud_of, ("hit", "kill", "crit", "xp", "xp_amber", "xp_violet", "xp_prismatic", "pickup_gold")))
+    for cast in casts:
+        check(loud_of(cast) < softest - 1, f"{cast} at {loud_of(cast)} dB crowds the hits and pickups ({softest} dB)")
+        check(loud_of(cast) > -40, f"{cast} is inaudible at {loud_of(cast)} dB")
     return report
 
 
@@ -191,7 +215,7 @@ def verify_live(browser, url: str, errors: list[str]) -> dict[str, object]:
     page.goto(url)
     page.wait_for_function("() => window.__KRUNKED_DEBUG__?.getSnapshot().atlasReady")
     check(audio(page)["contextState"] == "none", "context must not exist before a gesture")
-    check(audio(page)["settings"] == {"muted": False, "music": 0.1, "sfx": 1}, f"unexpected defaults {audio(page)['settings']}")
+    check(audio(page)["settings"] == {"muted": False, "music": DEFAULT_MUSIC, "sfx": 1}, f"unexpected defaults {audio(page)['settings']}")
 
     page.mouse.click(5, 5)
     wait_audio(page, "a.contextState === 'running' && a.song === 'ashwood_courtyard'")
@@ -271,15 +295,23 @@ def verify_live(browser, url: str, errors: list[str]) -> dict[str, object]:
     wait_audio(page, "a.contextState === 'running'")
     ctx.close()
 
-    # A returning player saved under the old, louder default lands on the new one
-    octx = browser.new_context()
-    octx.add_init_script("localStorage.setItem('krunked.audio.v1', JSON.stringify({ muted: false, music: 1, sfx: 0.66 }))")
-    opage = octx.new_page()
-    watch(opage)
-    opage.goto(url)
-    opage.wait_for_function("() => window.__KRUNKED_DEBUG__?.getSnapshot()")
-    check(audio(opage)["settings"] == {"muted": False, "music": 0.1, "sfx": 0.66}, f"v1 settings did not migrate: {audio(opage)['settings']}")
-    octx.close()
+    # Returning players: only an untouched default moves, and only once
+    saves = (
+        ("v1", {"muted": False, "music": 1, "sfx": 0.66}, {"muted": False, "music": DEFAULT_MUSIC, "sfx": 0.66}),
+        ("v2", {"muted": True, "music": 0.1, "sfx": 0.66}, {"muted": True, "music": DEFAULT_MUSIC, "sfx": 0.66}),
+        ("v2", {"muted": False, "music": 0, "sfx": 1}, {"muted": False, "music": 0, "sfx": 1}),
+        ("v2", {"muted": False, "music": 0.66, "sfx": 1}, {"muted": False, "music": 0.66, "sfx": 1}),
+        ("v3", {"muted": False, "music": 0.1, "sfx": 1}, {"muted": False, "music": 0.1, "sfx": 1}),
+    )
+    for version, old, expected in saves:
+        octx = browser.new_context()
+        octx.add_init_script(f"localStorage.setItem('krunked.audio.{version}', {json.dumps(json.dumps(old))})")
+        opage = octx.new_page()
+        watch(opage)
+        opage.goto(url)
+        opage.wait_for_function("() => window.__KRUNKED_DEBUG__?.getSnapshot()")
+        check(audio(opage)["settings"] == expected, f"{version} save {old} became {audio(opage)['settings']}")
+        octx.close()
 
     # Touch unlock and reachable controls on phone portrait and landscape
     for name, w, h in (("portrait", 390, 844), ("landscape", 844, 390)):

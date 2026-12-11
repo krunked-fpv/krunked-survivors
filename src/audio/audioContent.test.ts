@@ -4,6 +4,7 @@ import { EVOLVED_WEAPONS } from '../contracts/index.ts';
 import { BIOME_ROSTER } from '../sim/biomes.ts';
 import { PCM_RATE } from './dsp.ts';
 import {
+  CAST_IDS,
   DRUM_IDS,
   SFX_BANK,
   SFX_IDS,
@@ -11,11 +12,13 @@ import {
   XP_LOWPASS_CUTOFF_HZ,
   renderDrum,
   renderSfx,
+  sfxVariants,
   type SfxId,
 } from './sfxBank.ts';
 import { MODE_MIX } from './mixer.ts';
 import { MAX_MUSIC_VOICES, PATCHES, isDrum, noteCost, noteDurationSec } from './musicPlayer.ts';
 import { SONGS, type NoteEvent, type SongDef } from './songs.ts';
+import { bandEnergy, cueLevel, whistleShare, type CueLevel } from './testing/loudness.ts';
 
 function barHits(song: SongDef, bar: number, inst: NoteEvent['inst']): number[] {
   const hits: number[] = [];
@@ -189,7 +192,7 @@ describe('procedural SFX bank', () => {
   });
 
   it('gives high-frequency horde cues a cooldown and never lets them outrank chests or bosses', () => {
-    for (const id of ['hit', 'kill', 'crit', 'xp', 'bolt', 'whip', 'blade_hit'] as const) {
+    for (const id of ['hit', 'kill', 'kill_elite', 'multi_kill', 'crit', 'xp', 'bolt', 'whip', 'blade_hit'] as const) {
       assert.ok(SFX_BANK[id].cooldownSec >= 0.04, id);
       assert.ok(SFX_BANK[id].priority < SFX_BANK.chest_1.priority, id);
       assert.ok(SFX_BANK[id].priority < SFX_BANK.boss.priority, id);
@@ -203,11 +206,98 @@ describe('procedural SFX bank', () => {
     for (const id of xpIds) {
       const spec = SFX_BANK[id];
       assert.equal(spec.cooldownSec, XP_COOLDOWN_SEC, id);
-      assert.ok(spec.gain <= 0.18 && spec.gain < SFX_BANK.whip.gain, `${id} gain ${spec.gain} too loud`);
+      assert.ok(spec.gain <= 0.18 && spec.gain < SFX_BANK.hit.gain, `${id} gain ${spec.gain} too loud`);
       const pcm = renderSfx(id);
       const c = centroidHz(pcm);
       assert.ok(c < 1000, `${id} spectral centroid ${Math.round(c)} Hz should stay warm`);
     }
+  });
+
+  describe('impact-first hierarchy', () => {
+    /** The quietest take, so a rotating impact has to clear the bar every time. */
+    const level = (id: SfxId): CueLevel => {
+      const takes = Array.from({ length: sfxVariants(id) }, (_, v) => cueLevel(renderSfx(id, v), SFX_BANK[id].gain));
+      return { rmsDb: Math.min(...takes.map((t) => t.rmsDb)), heardDb: Math.min(...takes.map((t) => t.heardDb)) };
+    };
+    const mean = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
+    const IMPACTS = ['hit', 'kill', 'crit'] as const;
+    const PICKUPS = ['xp', 'xp_amber', 'xp_violet', 'xp_prismatic', 'pickup_gold'] as const;
+    const casts = CAST_IDS.map((id) => ({ id, ...level(id) }));
+    const impacts = IMPACTS.map((id) => ({ id, ...level(id) }));
+
+    it('marks all 8 base and 8 evolved casts', () => {
+      assert.equal(CAST_IDS.length, 16);
+      assert.equal(CAST_IDS.filter((id) => id.endsWith('_evo')).length, 8);
+    });
+
+    it('seats the average cast 8-12 dB under the average impact', () => {
+      const gap = mean(impacts.map((l) => l.rmsDb)) - mean(casts.map((l) => l.rmsDb));
+      assert.ok(gap >= 8 && gap <= 13, `casts sit ${gap.toFixed(1)} dB under impacts`);
+    });
+
+    for (const cast of casts) {
+      it(`${cast.id}: quieter than every hit, kill, crit, and pickup, on paper and to the ear`, () => {
+        for (const impact of impacts) {
+          assert.ok(cast.rmsDb <= impact.rmsDb - 6, `${cast.rmsDb.toFixed(1)} vs ${impact.id} ${impact.rmsDb.toFixed(1)} dB RMS`);
+          assert.ok(cast.heardDb <= impact.heardDb - 6, `${cast.heardDb.toFixed(1)} vs ${impact.id} ${impact.heardDb.toFixed(1)} dBA`);
+        }
+        for (const id of PICKUPS) {
+          assert.ok(cast.rmsDb < level(id).rmsDb, `${cast.rmsDb.toFixed(1)} vs ${id} ${level(id).rmsDb.toFixed(1)} dB RMS`);
+          assert.ok(cast.heardDb < level(id).heardDb, `${cast.heardDb.toFixed(1)} vs ${id} ${level(id).heardDb.toFixed(1)} dBA`);
+        }
+      });
+
+      it(`${cast.id}: breath and texture, no whistle, chirp, or siren`, () => {
+        const share = whistleShare(renderSfx(cast.id));
+        assert.ok(share < 0.3, `${(share * 100).toFixed(0)}% of a frame sits in one narrow band`);
+      });
+    }
+
+    it('lets impacts take voices from casts, never the reverse', () => {
+      for (const cast of CAST_IDS) {
+        for (const impact of ['hit', 'kill', 'kill_elite', 'crit', 'multi_kill', 'blade_hit', 'cleaver_hit'] as const) {
+          assert.ok(SFX_BANK[cast].priority < SFX_BANK[impact].priority, `${cast} vs ${impact}`);
+        }
+      }
+    });
+
+    it('a kill lands harder than a hit, and an elite kill harder still', () => {
+      const [hit, kill, elite] = [level('hit'), level('kill'), level('kill_elite')];
+      assert.ok(kill.rmsDb > hit.rmsDb + 1.5, `kill ${kill.rmsDb} hit ${hit.rmsDb}`);
+      assert.ok(elite.rmsDb > kill.rmsDb + 1.5, `elite ${elite.rmsDb} kill ${kill.rmsDb}`);
+    });
+
+    it('elite kills add low-end punch and a ringing shimmer over a normal kill', () => {
+      const energy = (id: SfxId, lo: number, hi: number, from = 0): number => bandEnergy(renderSfx(id), lo, hi, from) * SFX_BANK[id].gain ** 2;
+      assert.ok(energy('kill_elite', 20, 140) > energy('kill', 20, 140) * 3, 'punch');
+      assert.ok(energy('kill_elite', 500, 3500, 0.12) > energy('kill', 500, 3500, 0.12) * 4, 'shimmer');
+    });
+
+    it('a kill pops brighter than a hit thuds', () => {
+      const bright = (id: SfxId): number => bandEnergy(renderSfx(id), 400, 4000) / bandEnergy(renderSfx(id), 20, 16000);
+      assert.ok(bright('kill') > bright('hit') * 1.2, `kill ${bright('kill')} hit ${bright('hit')}`);
+    });
+
+    it('hits and kills rotate through several takes that really differ', () => {
+      for (const id of ['hit', 'kill'] as const) {
+        assert.ok(sfxVariants(id) >= 3, id);
+        const prints = new Set(Array.from({ length: sfxVariants(id) }, (_, v) => renderSfx(id, v).slice(100, 500).join()));
+        assert.equal(prints.size, sfxVariants(id), id);
+      }
+    });
+
+    it('crit and multi-kill chimes keep off the ice-pick band', () => {
+      for (const id of ['crit', 'multi_kill', 'kill_elite'] as const) {
+        const share = bandEnergy(renderSfx(id), 4000, 16000) / bandEnergy(renderSfx(id), 20, 16000);
+        assert.ok(share < 0.02, `${id}: ${(share * 100).toFixed(1)}% above 4 kHz`);
+      }
+      assert.ok(bandEnergy(renderSfx('crit'), 800, 3500, 0.06) > bandEnergy(renderSfx('crit'), 20, 400, 0.06), 'the crit tail should ring, not thud');
+    });
+
+    it('the multi-kill accent stays subtle: under the kills it celebrates', () => {
+      assert.ok(level('multi_kill').rmsDb < level('kill').rmsDb);
+      assert.ok(level('multi_kill').rmsDb > mean(casts.map((l) => l.rmsDb)) + 4);
+    });
   });
 
   for (const id of DRUM_IDS) {

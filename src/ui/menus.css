@@ -1490,8 +1490,9 @@
     --ds: 2px;
   }
 
+  /* Tight enough that a gilded, evolution-ready card still fits between the notch and the home bar */
   .levelup-shell {
-    gap: 14px;
+    gap: 8px;
   }
 
   .levelup-shell .screen-title {
@@ -1500,7 +1501,7 @@
 
   .perk-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    gap: 4px;
   }
 
   .perk-card {
@@ -1509,7 +1510,7 @@
     gap: 0 12px;
     align-items: center;
     text-align: left;
-    min-height: 164px;
+    min-height: 156px;
   }
 
   .perk-banner {
@@ -1530,8 +1531,8 @@
 
   .perk-body {
     align-items: flex-start;
-    gap: 8px;
-    padding: 10px 6px 8px 0;
+    gap: 6px;
+    padding: 6px 6px 6px 0;
   }
 
   .perk-title {

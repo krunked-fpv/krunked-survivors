@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { GameMode } from '../sim/types.ts';
 import { MAX_VOICES, XP_OCTAVE_OFFSET, createAudioEngine, type AudioEngine } from './audioEngine.ts';
-import { MODE_MIX } from './mixer.ts';
+import { PCM_RATE } from './dsp.ts';
+import { MODE_MIX, softLimit } from './mixer.ts';
 import { AUDIO_SETTINGS_KEY, type AudioSettingsStorage } from './settings.ts';
-import { SFX_IDS, XP_COOLDOWN_SEC, XP_RENDER_MIDI } from './sfxBank.ts';
+import { SFX_BANK, SFX_IDS, TUNED_TONIC_MIDI, XP_COOLDOWN_SEC, XP_RENDER_MIDI, type SfxId } from './sfxBank.ts';
+import { SONGS } from './songs.ts';
 import { XP_LADDER_SEMITONES } from './theory.ts';
 import { FakeAudioContext, type FakeNode } from './testing/fakeAudioContext.ts';
 
@@ -16,7 +18,7 @@ interface Rig {
   advance: (sec: number) => void;
 }
 
-function rig(opts: { storage?: AudioSettingsStorage | null; noContext?: boolean } = {}): Rig {
+function rig(opts: { storage?: AudioSettingsStorage | null; noContext?: boolean; random?: () => number } = {}): Rig {
   const ctx = new FakeAudioContext();
   let created = 0;
   let pump: (() => void) | null = null;
@@ -31,7 +33,7 @@ function rig(opts: { storage?: AudioSettingsStorage | null; noContext?: boolean 
     setInterval: (fn) => { pump = fn; return 1; },
     setTimeout: (fn, ms) => { timeouts.push({ at: wall + ms / 1000, fn }); return timeouts.length; },
     now: () => wall * 1000,
-    random: () => 0.5,
+    random: opts.random ?? (() => 0.5),
   });
   return {
     ctx,
@@ -59,6 +61,22 @@ function settle(): Promise<void> {
 }
 
 const last = <T>(items: readonly T[]): T => items[items.length - 1]!;
+/** Total gain a source passes through on its way to the SFX bus. */
+function voiceGain(src: FakeNode): number {
+  let gain = 1;
+  for (let node = src.connected[0] as FakeNode | undefined; node; node = node.connected[0] as FakeNode | undefined) {
+    if (node.gain.events.length > 0) break;
+    gain *= node.gain.value;
+  }
+  return gain;
+}
+function seeded(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0;
+    return s / 0x100000000;
+  };
+}
 const shaped = (n: FakeNode): boolean => n.gain.events.some((e) => e.kind === 'target');
 
 describe('audio unlock', () => {
@@ -179,6 +197,222 @@ describe('sound effects', () => {
     const src = r.ctx.started('buffer')[0]!;
     src.onended!();
     assert.equal(src.connected.length, 0);
+  });
+});
+
+describe('weapon casts', () => {
+  /** Fires one weapon on a steady loop; `after` says what each cast leads to. */
+  const loop = (opts: { count?: number; periodSec?: number; random?: () => number; cue?: SfxId; with?: readonly SfxId[]; after?: readonly SfxId[] } = {}) => {
+    const { count = 12, periodSec = 1.2, cue = 'bolt', after = [] } = opts;
+    const r = rig(opts.random ? { random: opts.random } : {});
+    r.engine.unlock();
+    const casts: FakeNode[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const before = r.ctx.started('buffer').length;
+      r.engine.playCues([cue, ...(opts.with ?? [])] as never);
+      // Whatever else played, the cast is the voice that runs through its own tone filter
+      const cast = r.ctx.started('buffer').slice(before).find((n) => (n.connected[0] as FakeNode).kind === 'biquad');
+      assert.ok(cast, `cast ${i} was not heard`);
+      casts.push(cast);
+      r.ctx.currentTime += 0.5;
+      if (after.length > 0) r.engine.playCues(after as never);
+      r.ctx.currentTime += periodSec - 0.5;
+    }
+    return casts;
+  };
+
+  it('never repeats itself: pitch, loudness, and brightness all move between casts', () => {
+    for (const cue of ['bolt', 'whip', 'frost_evo'] as const) {
+      const casts = loop({ cue, random: seeded(21), count: 30 });
+      const rates = casts.map((c) => c.playbackRate.value);
+      for (let i = 1; i < rates.length; i += 1) assert.ok(Math.abs(rates[i]! - rates[i - 1]!) > 0.02, `${cue} ${i}`);
+      for (const rate of rates) assert.ok(rate >= 0.84 && rate <= 1.16, `${cue} rate ${rate}`);
+      assert.ok(Math.max(...rates) - Math.min(...rates) > 0.2, `${cue} barely moves`);
+      assert.ok(new Set(casts.map((c) => voiceGain(c).toFixed(4))).size > 20, `${cue} gain`);
+      assert.ok(new Set(casts.map((c) => (c.connected[0] as FakeNode).frequency.value.toFixed(0))).size > 20, `${cue} brightness`);
+    }
+  });
+
+  it('duck after two steady casts, and fall further when they hit nothing', () => {
+    const landing = loop({ after: ['hit'] }).map(voiceGain);
+    const missing = loop().map(voiceGain);
+    assert.equal(landing[0], SFX_BANK.bolt.gain);
+    assert.equal(landing[1], SFX_BANK.bolt.gain);
+    for (const g of landing.slice(2)) assert.ok(g <= landing[0]! * 0.71 && g >= landing[0]! * 0.54, `${landing}`);
+    assert.ok(missing[11]! <= landing[11]! * 0.6, `${missing[11]} vs ${landing[11]}`);
+  });
+
+  it('a whip that connects on every slow swing does not count as missing', () => {
+    const swings = loop({ cue: 'whip', periodSec: 1.35, with: ['hit'] }).map(voiceGain);
+    assert.ok(swings[11]! >= SFX_BANK.whip.gain * 0.54, `${swings}`);
+  });
+
+  it('a throttled hit still counts as a hit', () => {
+    const gains = loop({ cue: 'whip', periodSec: 1.35, with: ['hit', 'kill'] }).map(voiceGain);
+    assert.ok(gains[11]! >= SFX_BANK.whip.gain * 0.54, `${gains}`);
+  });
+
+  it('a weapon and its evolution share one cadence', () => {
+    const r = rig();
+    r.engine.unlock();
+    for (const cue of ['bolt', 'bolt', 'bolt_evo'] as const) {
+      r.engine.playCues(['hit', cue]);
+      r.ctx.currentTime += 1;
+    }
+    assert.ok(voiceGain(last(r.ctx.started('buffer'))) < SFX_BANK.bolt_evo.gain * 0.75);
+  });
+
+  it('disconnects the whole cast chain when it ends', () => {
+    const cast = loop({ count: 1 })[0]!;
+    const filter = cast.connected[0] as FakeNode;
+    const gain = filter.connected[0] as FakeNode;
+    cast.onended!();
+    assert.deepEqual([cast.connected, filter.connected, gain.connected], [[], [], []]);
+  });
+
+  it('a full volley of casts still leaves room for the kill', () => {
+    const r = rig();
+    r.engine.unlock();
+    const casts = SFX_IDS.filter((id) => SFX_BANK[id].priority === 0);
+    r.engine.playCues([...casts, 'kill', 'hit', 'crit'] as never);
+    const buffers = new Set(r.ctx.started('buffer').map((n) => voiceGain(n)));
+    assert.ok(buffers.has(SFX_BANK.kill.gain) && buffers.has(SFX_BANK.crit.gain));
+  });
+});
+
+describe('combat payoffs', () => {
+  it('a lethal crit plays both the pop and the chime', () => {
+    const r = rig();
+    r.engine.unlock();
+    r.engine.playCues(['hit', 'kill', 'crit']);
+    assert.equal(r.ctx.started('buffer').length, 2);
+  });
+
+  it('falls back to the hit when the kill that frame is throttled', () => {
+    const r = rig();
+    r.engine.unlock();
+    r.engine.playCues(['kill']);
+    r.engine.playCues(['hit', 'kill']);
+    assert.equal(r.ctx.started('buffer').length, 2, 'the frame must not go silent');
+  });
+
+  for (const [cue, seconds, least] of [['hit', 10, 60], ['kill', 10, 60], ['crit', 10, 40], ['multi_kill', 60, 60]] as const) {
+    it(`nonstop ${cue} cues land irregularly, never as a fixed-rate buzz`, () => {
+      const r = rig({ random: seeded(5) });
+      r.engine.unlock();
+      const times: number[] = [];
+      for (let tick = 0; tick < seconds * 60; tick += 1) {
+        const before = r.ctx.started('buffer').length;
+        r.engine.playCues([cue]);
+        if (r.ctx.started('buffer').length > before) times.push(tick);
+        r.ctx.currentTime += 1 / 60;
+      }
+      const gaps = times.slice(1).map((time, i) => time - times[i]!);
+      assert.ok(times.length >= least && times.length <= seconds * 13, `${times.length} in ${seconds} s`);
+      const commonest = Math.max(...[...new Set(gaps)].map((g) => gaps.filter((x) => x === g).length));
+      assert.ok(commonest < gaps.length * 0.7, `${commonest} of ${gaps.length} gaps are identical`);
+    });
+  }
+
+  it('consecutive hits and kills differ in pitch and take', () => {
+    for (const cue of ['hit', 'kill'] as const) {
+      const r = rig({ random: seeded(9) });
+      r.engine.unlock();
+      for (let i = 0; i < 20; i += 1) {
+        r.engine.playCues([cue]);
+        r.ctx.currentTime += 0.4;
+      }
+      const voices = r.ctx.started('buffer');
+      assert.equal(voices.length, 20);
+      for (let i = 1; i < voices.length; i += 1) {
+        assert.notEqual(voices[i]!.buffer, voices[i - 1]!.buffer, `${cue} take ${i}`);
+        assert.notEqual(voices[i]!.playbackRate.value, voices[i - 1]!.playbackRate.value, `${cue} pitch ${i}`);
+      }
+    }
+  });
+
+  it('crit and multi-kill chimes stay on the minor pentatonic of every biome', () => {
+    for (const biome of ['ashwood_courtyard', 'ember_sanctum', 'dusk_iron_moor'] as const) {
+      const r = rig({ random: seeded(13) });
+      r.engine.unlock();
+      scene(r.engine, 'playing', false, biome);
+      for (let i = 0; i < 24; i += 1) {
+        r.engine.playCues([i % 2 ? 'crit' : 'multi_kill']);
+        r.ctx.currentTime += 0.5;
+      }
+      const voices = r.ctx.started('buffer');
+      assert.equal(voices.length, 24);
+      for (const v of voices) {
+        const semis = 12 * Math.log2(v.playbackRate.value) - (SONGS[biome].tonicMidi - TUNED_TONIC_MIDI);
+        assert.ok(Math.abs(semis - Math.round(semis)) < 1e-6, `${biome}: ${semis} is between keys`);
+        assert.ok([0, 3, 5, 7, 10].includes(Math.round(semis) % 12) && semis > -0.01, `${biome}: ${semis} is off the scale`);
+      }
+    }
+  });
+
+  it('back-to-back multi-kills rise, level off at a ceiling, and reset after a lull', () => {
+    const r = rig();
+    r.engine.unlock();
+    const burst = (): FakeNode => {
+      r.engine.playCues(['multi_kill']);
+      r.ctx.currentTime += 0.9;
+      return last(r.ctx.started('buffer'));
+    };
+    const run = Array.from({ length: 30 }, burst);
+    const rates = run.map((n) => n.playbackRate.value);
+    for (let i = 1; i < 4; i += 1) assert.ok(rates[i]! > rates[i - 1]!, `${rates}`);
+    assert.ok(Math.max(...rates) <= rates[0]! * 2 + 1e-9, 'never climbs past an octave');
+    assert.ok(voiceGain(last(run)) < voiceGain(run[0]!), 'an endless streak settles back instead of nagging');
+    r.ctx.currentTime += 5;
+    assert.equal(burst().playbackRate.value, rates[0]);
+  });
+});
+
+describe('mix headroom', () => {
+  it('a full horde + kill streak + boss layer + music at maximum never reaches 0 dB', () => {
+    const data: Record<string, string> = { [AUDIO_SETTINGS_KEY]: '{"muted":false,"music":1,"sfx":1}' };
+    const r = rig({ random: seeded(99), storage: { getItem: (k) => data[k] ?? null, setItem: () => undefined } });
+    r.engine.unlock();
+    scene(r.engine, 'playing', true);
+    r.advance(0.4);
+    const combat = SFX_IDS.filter((id) => !/^(ui_|gameover|victory)/.test(id));
+    for (let tick = 0; tick < 360; tick += 1) {
+      r.engine.playCues(combat as never);
+      r.ctx.currentTime += 1 / 60;
+      if (tick % 2 === 0) r.advance(0.04);
+    }
+    const seconds = 8;
+    const mix = new Float32Array(Math.ceil(seconds * PCM_RATE));
+    const pathGain = (src: FakeNode): number => {
+      let g = 1;
+      for (let n = src.connected[0] as FakeNode | undefined; n && n.kind !== 'compressor'; n = n.connected[0] as FakeNode | undefined) {
+        // A finished note's envelope reads 0: use its loudest point. Every other bus sits where it was last sent.
+        if (n.kind === 'gain') g *= n.gain.value || Math.max(...n.gain.events.map((e) => e.value));
+      }
+      return g;
+    };
+    for (const src of [...r.ctx.started('buffer'), ...r.ctx.started('osc')]) {
+      const from = Math.round(src.startAt * PCM_RATE);
+      const to = Math.min(mix.length, Math.round(src.stopAt * PCM_RATE));
+      const g = pathGain(src);
+      const rate = src.playbackRate.value;
+      const step = (2 * Math.PI * src.frequency.value) / PCM_RATE;
+      for (let i = from; i < to; i += 1) {
+        const x = src.kind === 'osc' ? Math.sin((i - from) * step) : (src.buffer!.data[Math.floor((i - from) * rate)] ?? 0);
+        mix[i] = mix[i]! + x * g;
+      }
+    }
+    let raw = 0;
+    let out = 0;
+    for (const x of mix) {
+      assert.ok(Number.isFinite(x));
+      raw = Math.max(raw, Math.abs(x));
+      out = Math.max(out, Math.abs(softLimit(x)));
+    }
+    assert.ok(raw > 0.8, `the stress mix should actually be loud, got ${raw.toFixed(2)}`);
+    // The limiter curve is drawn over +/-4 (+12 dBFS); anything past that would be a hard clip
+    assert.ok(raw < 4, `raw mix peaks at ${raw.toFixed(2)}, outside the limiter's range`);
+    assert.ok(out < 1, `output peaks at ${out}`);
   });
 });
 

@@ -14,13 +14,21 @@ export interface SfxSpec {
   readonly seconds: number;
   readonly gain: number;
   readonly cooldownSec: number;
-  /** 0 horde texture, 1 weapons, 2 rewards, 3 player-critical/UI, 4 chest/boss/endings. */
+  /** Stretches each cooldown by a random share up to this, so a horde rattles instead of buzzing at one rate. */
+  readonly cooldownSpread?: number;
+  /** 0 weapon casts, 1 hits, 2 kills/crits/rewards, 3 player-critical/elites/UI, 4 chest/boss/endings. */
   readonly priority: 0 | 1 | 2 | 3 | 4;
+  /** Auto-fired weapon cast: background texture, humanized and ducked by `CueFeel`. */
+  readonly cast?: boolean;
   /** Random pitch spread in semitones so repeats never machine-gun. */
   readonly jitter?: number;
   /** Retuned from D to the active song's tonic. */
   readonly tuned?: boolean;
-  readonly build: (p: Pcm) => void;
+  /** Plays at a random one of these semitone offsets instead of `jitter`, so a tuned chime stays in key. */
+  readonly rungs?: readonly number[];
+  /** Number of alternate takes `build` can render (default 1). */
+  readonly variants?: number;
+  readonly build: (p: Pcm, variant: number) => void;
 }
 
 /** MIDI pitch (D4, 293.7 Hz) the warm XP marimba ticks render at; playback rate moves gently up the ladder. */
@@ -69,13 +77,6 @@ function metal(p: Pcm, at: number, base: number, gain: number, tau: number): voi
   );
 }
 
-function thunder(p: Pcm, at: number, gain: number, tail: number): void {
-  p.noise({ at, dur: 0.1, gain, attack: 0.001, tau: 0.02, filter: 'bp', cutoff: 3400, cutoffEnd: 1500, q: 0.6 });
-  p.tone({ at, dur: 0.22, wave: 'harpsi', hz: 620, hzEnd: 70, gain: gain * 0.55, tau: 0.07, filter: 'lp', cutoff: 2800, cutoffEnd: 300 });
-  p.noise({ at, dur: tail, gain: gain * 0.85, tau: tail * 0.28, filter: 'lp', cutoff: 2400, cutoffEnd: 140, trem: [13, 0.35] });
-  p.tone({ at, dur: tail, hz: 92, hzEnd: 38, gain: gain * 0.8, tau: tail * 0.35 });
-}
-
 function embers(p: Pcm, count: number, spanSec: number, gain: number): void {
   for (let i = 0; i < count; i += 1) {
     const at = 0.01 + (spanSec * ((i * 0.618) % 1));
@@ -85,6 +86,11 @@ function embers(p: Pcm, count: number, spanSec: number, gain: number): void {
 
 function coinPing(p: Pcm, at: number, note: string, gain: number): void {
   p.tone({ at, dur: 0.3, wave: 'glass', hz: hz(note), gain, attack: 0.001, tau: 0.07 });
+}
+
+/** Rounded glass note: rings like a chime with the ice-pick partials filtered off. */
+function warmChime(p: Pcm, at: number, note: string, gain: number, tau: number): void {
+  p.tone({ at, dur: tau * 5, wave: 'glass', hz: hz(note), gain, attack: 0.002, tau, filter: 'lp', cutoff: 3400, cutoffEnd: 1800 });
 }
 
 /** Warm, low-passed glassy-marimba pickup tick (zero inharmonic bell partials). */
@@ -130,179 +136,203 @@ function xpChime(p: Pcm, ratios: readonly number[], gap: number, tau: number): v
 }
 
 export const SFX_BANK: Readonly<Record<SfxId, SfxSpec>> = {
-  // --- Weapons -------------------------------------------------------------
+  // --- Weapon casts ---------------------------------------------------------
+  // Whisper-soft breath and cloth. These fire on a clock for the whole run, so nothing here may whistle,
+  // chirp, or ring: the payoff belongs to the impacts below.
   whip: {
-    seconds: 0.24, gain: 0.3, cooldownSec: 0.07, priority: 1, jitter: 0.8,
+    seconds: 0.22, gain: 0.085, cooldownSec: 0.07, priority: 0, cast: true,
     build: (p) => {
-      p.noise({ dur: 0.04, gain: 0.35, attack: 0.03, filter: 'bp', cutoff: 800, cutoffEnd: 3200, q: 0.9 });
-      p.noise({ at: 0.03, dur: 0.06, gain: 1, attack: 0.0008, tau: 0.013, filter: 'bp', cutoff: 3600, cutoffEnd: 2200, q: 0.8 });
-      p.tone({ at: 0.03, dur: 0.1, wave: 'reed', hz: 980, hzEnd: 170, gain: 0.5, tau: 0.028, filter: 'lp', cutoff: 3400, cutoffEnd: 700 });
-      p.tone({ at: 0.03, dur: 0.2, hz: 190, hzEnd: 50, glide: 0.09, gain: 0.85, tau: 0.055 });
+      p.noise({ dur: 0.1, gain: 0.8, attack: 0.045, tau: 0.02, filter: 'bp', cutoff: 420, cutoffEnd: 1300, q: 0.7 });
+      p.noise({ at: 0.05, dur: 0.09, gain: 0.75, attack: 0.004, tau: 0.022, filter: 'lp', cutoff: 1500, cutoffEnd: 500 });
+      p.tone({ at: 0.05, dur: 0.15, hz: 130, hzEnd: 62, glide: 0.08, gain: 0.5, tau: 0.04 });
     },
   },
   whip_evo: {
-    seconds: 0.4, gain: 0.36, cooldownSec: 0.09, priority: 1, jitter: 0.6,
+    seconds: 0.34, gain: 0.075, cooldownSec: 0.09, priority: 0, cast: true,
     build: (p) => {
-      p.noise({ dur: 0.035, gain: 0.35, attack: 0.028, filter: 'bp', cutoff: 700, cutoffEnd: 3400, q: 0.9 });
-      for (const at of [0.026, 0.085]) {
-        p.noise({ at, dur: 0.07, gain: 1, attack: 0.0008, tau: 0.015, filter: 'bp', cutoff: 3300, cutoffEnd: 1700, q: 0.8 });
-        p.tone({ at, dur: 0.16, wave: 'harpsi', hz: 1180, hzEnd: 130, detune: 24, gain: 0.55, tau: 0.04, filter: 'lp', cutoff: 3600, cutoffEnd: 600 });
+      p.noise({ dur: 0.1, gain: 0.7, attack: 0.045, tau: 0.02, filter: 'bp', cutoff: 380, cutoffEnd: 1400, q: 0.7 });
+      for (const at of [0.05, 0.13]) {
+        p.noise({ at, dur: 0.11, gain: 0.8, attack: 0.005, tau: 0.026, filter: 'lp', cutoff: 1400, cutoffEnd: 420 });
       }
-      p.tone({ at: 0.026, dur: 0.3, hz: 210, hzEnd: 40, glide: 0.14, gain: 1, tau: 0.085 });
-      p.echo(0.06, 0.25, 0.3);
+      p.tone({ at: 0.05, dur: 0.24, hz: 120, hzEnd: 48, glide: 0.14, gain: 0.7, tau: 0.07 });
     },
   },
   bolt: {
-    seconds: 0.2, gain: 0.26, cooldownSec: 0.06, priority: 1, jitter: 0.7,
+    seconds: 0.18, gain: 0.095, cooldownSec: 0.06, priority: 0, cast: true,
     build: (p) => {
-      p.tone({ dur: 0.14, wave: 'warm', hz: 1320, hzEnd: 500, gain: 0.9, attack: 0.0015, tau: 0.045 });
-      p.tone({ dur: 0.1, hz: 2093, hzEnd: 2794, gain: 0.28, attack: 0.012, tau: 0.03 });
-      p.noise({ dur: 0.03, gain: 0.25, attack: 0.001, tau: 0.006, filter: 'hp', cutoff: 4200 });
+      p.noise({ dur: 0.15, gain: 1, attack: 0.016, tau: 0.028, filter: 'bp', cutoff: 1250, cutoffEnd: 520, q: 0.6 });
+      p.tone({ dur: 0.1, hz: 210, hzEnd: 130, gain: 0.3, attack: 0.008, tau: 0.03 });
     },
   },
   bolt_evo: {
-    seconds: 0.36, gain: 0.27, cooldownSec: 0.085, priority: 1, jitter: 0.5,
+    seconds: 0.3, gain: 0.085, cooldownSec: 0.085, priority: 0, cast: true,
     build: (p) => {
-      [1, 1.26, 1.5].forEach((r, i) => {
-        const at = i * 0.032;
-        p.tone({ at, dur: 0.16, wave: 'warm', hz: 1180 * r, hzEnd: 480 * r, detune: 10, gain: 0.75, attack: 0.0015, tau: 0.042 });
-        p.bell(at + 0.012, 2093 * r, 0.2, 0.06);
-      });
-      p.echo(0.07, 0.3, 0.3);
+      [1150, 1400, 950].forEach((cutoff, i) =>
+        p.noise({ at: i * 0.045, dur: 0.15, gain: 0.8 - i * 0.12, attack: 0.014, tau: 0.03, filter: 'bp', cutoff, cutoffEnd: cutoff * 0.4, q: 0.6 }),
+      );
+      p.tone({ dur: 0.2, hz: 185, hzEnd: 105, gain: 0.35, attack: 0.01, tau: 0.06 });
     },
   },
   blade: {
-    seconds: 0.24, gain: 0.17, cooldownSec: 0.4, priority: 1, jitter: 0.5,
+    seconds: 0.26, gain: 0.07, cooldownSec: 0.4, priority: 0, cast: true,
     build: (p) => {
-      p.noise({ dur: 0.18, gain: 0.7, attack: 0.05, tau: 0.05, filter: 'bp', cutoff: 1500, cutoffEnd: 3600, q: 1.8 });
-      metal(p, 0.04, 1180, 0.28, 0.06);
+      p.noise({ dur: 0.24, gain: 1, attack: 0.07, tau: 0.05, filter: 'bp', cutoff: 520, cutoffEnd: 1300, q: 0.7 });
+      p.tone({ at: 0.03, dur: 0.18, hz: 175, hzEnd: 120, gain: 0.25, attack: 0.03, tau: 0.05 });
     },
   },
   blade_evo: {
-    seconds: 0.4, gain: 0.2, cooldownSec: 0.4, priority: 1, jitter: 0.4,
+    seconds: 0.42, gain: 0.065, cooldownSec: 0.4, priority: 0, cast: true,
     build: (p) => {
-      p.noise({ dur: 0.24, gain: 0.7, attack: 0.07, tau: 0.07, filter: 'bp', cutoff: 1100, cutoffEnd: 3400, q: 1.8, trem: [16, 0.5] });
-      metal(p, 0.05, 880, 0.4, 0.1);
-      p.bell(0.06, hz('D6'), 0.22, 0.12);
-    },
-  },
-  blade_hit: {
-    seconds: 0.12, gain: 0.13, cooldownSec: 0.13, priority: 0, jitter: 1.5,
-    build: (p) => {
-      metal(p, 0, 1560, 0.6, 0.02);
-      p.noise({ dur: 0.04, gain: 0.5, attack: 0.001, tau: 0.009, filter: 'bp', cutoff: 2600, q: 1 });
+      p.noise({ dur: 0.4, gain: 1, attack: 0.09, tau: 0.1, filter: 'bp', cutoff: 420, cutoffEnd: 1300, q: 0.7, trem: [11, 0.5] });
+      p.tone({ at: 0.04, dur: 0.3, hz: 140, hzEnd: 88, gain: 0.4, attack: 0.04, tau: 0.09 });
     },
   },
   cleaver: {
-    seconds: 0.36, gain: 0.22, cooldownSec: 0.09, priority: 1, jitter: 1,
+    seconds: 0.36, gain: 0.075, cooldownSec: 0.09, priority: 0, cast: true,
     build: (p) => {
-      p.noise({ dur: 0.32, gain: 1, attack: 0.06, tau: 0.12, filter: 'bp', cutoff: 420, cutoffEnd: 1300, q: 1.3, trem: [15, 0.75] });
-      p.tone({ dur: 0.28, wave: 'warm', hz: 170, hzEnd: 95, gain: 0.5, attack: 0.03, tau: 0.1, trem: [15, 0.5] });
+      p.noise({ dur: 0.32, gain: 1, attack: 0.06, tau: 0.12, filter: 'bp', cutoff: 380, cutoffEnd: 1000, q: 0.8, trem: [13, 0.7] });
+      p.tone({ dur: 0.28, hz: 150, hzEnd: 90, gain: 0.35, attack: 0.03, tau: 0.1, trem: [13, 0.5] });
     },
   },
   cleaver_evo: {
-    seconds: 0.5, gain: 0.26, cooldownSec: 0.1, priority: 1, jitter: 0.8,
+    seconds: 0.5, gain: 0.07, cooldownSec: 0.1, priority: 0, cast: true,
     build: (p) => {
-      p.noise({ dur: 0.44, gain: 1, attack: 0.07, tau: 0.17, filter: 'bp', cutoff: 320, cutoffEnd: 1500, q: 1.4, trem: [12, 0.8] });
-      p.tone({ dur: 0.42, wave: 'bass', hz: 118, hzEnd: 62, gain: 0.7, attack: 0.03, tau: 0.16, filter: 'lp', cutoff: 620, trem: [12, 0.5] });
-      metal(p, 0.06, 740, 0.22, 0.09);
+      p.noise({ dur: 0.44, gain: 1, attack: 0.07, tau: 0.17, filter: 'bp', cutoff: 300, cutoffEnd: 1000, q: 0.8, trem: [10, 0.7] });
+      p.tone({ dur: 0.42, hz: 108, hzEnd: 58, gain: 0.5, attack: 0.03, tau: 0.16, trem: [10, 0.4] });
+    },
+  },
+  strike: {
+    seconds: 0.55, gain: 0.08, cooldownSec: 0.1, priority: 0, cast: true,
+    build: (p) => {
+      p.noise({ dur: 0.08, gain: 0.6, attack: 0.004, tau: 0.02, filter: 'bp', cutoff: 1600, cutoffEnd: 700, q: 0.6 });
+      p.noise({ dur: 0.52, gain: 1, attack: 0.012, tau: 0.14, filter: 'lp', cutoff: 900, cutoffEnd: 140, trem: [11, 0.35] });
+      p.tone({ dur: 0.45, hz: 84, hzEnd: 40, gain: 0.5, tau: 0.14 });
+    },
+  },
+  strike_evo: {
+    seconds: 0.8, gain: 0.065, cooldownSec: 0.12, priority: 0, cast: true,
+    build: (p) => {
+      for (const at of [0.002, 0.11]) {
+        p.noise({ at, dur: 0.09, gain: 0.6, attack: 0.004, tau: 0.024, filter: 'bp', cutoff: 1500, cutoffEnd: 600, q: 0.6 });
+        p.noise({ at, dur: 0.62, gain: 0.9, attack: 0.012, tau: 0.17, filter: 'lp', cutoff: 850, cutoffEnd: 120, trem: [9, 0.35] });
+      }
+      p.tone({ at: 0.1, dur: 0.6, hz: 78, hzEnd: 34, gain: 0.7, tau: 0.2 });
+    },
+  },
+  frost: {
+    seconds: 0.5, gain: 0.06, cooldownSec: 0.28, priority: 0, cast: true,
+    build: (p) => {
+      p.noise({ dur: 0.45, gain: 1, attack: 0.05, tau: 0.09, filter: 'bp', cutoff: 1000, cutoffEnd: 560, q: 0.7, trem: [23, 0.5] });
+      p.noise({ dur: 0.3, gain: 0.5, attack: 0.02, tau: 0.07, filter: 'lp', cutoff: 420 });
+    },
+  },
+  frost_evo: {
+    seconds: 0.75, gain: 0.07, cooldownSec: 0.32, priority: 0, cast: true,
+    build: (p) => {
+      p.noise({ dur: 0.7, gain: 1, attack: 0.06, tau: 0.14, filter: 'bp', cutoff: 1300, cutoffEnd: 520, q: 0.5, trem: [19, 0.5] });
+      p.noise({ dur: 0.45, gain: 0.5, attack: 0.02, tau: 0.1, filter: 'lp', cutoff: 380 });
+      p.tone({ dur: 0.4, hz: 150, hzEnd: 70, gain: 0.45, attack: 0.02, tau: 0.11 });
+    },
+  },
+  aura: {
+    seconds: 0.5, gain: 0.065, cooldownSec: 0.35, priority: 0, cast: true,
+    build: (p) => {
+      p.noise({ dur: 0.45, gain: 0.8, attack: 0.07, tau: 0.1, filter: 'bp', cutoff: 420, cutoffEnd: 260, q: 0.7 });
+      p.tone({ dur: 0.45, hz: 128, hzEnd: 104, gain: 0.5, attack: 0.05, tau: 0.12 });
+    },
+  },
+  aura_evo: {
+    seconds: 0.7, gain: 0.065, cooldownSec: 0.35, priority: 0, cast: true,
+    build: (p) => {
+      p.noise({ dur: 0.65, gain: 0.9, attack: 0.09, tau: 0.15, filter: 'bp', cutoff: 560, cutoffEnd: 280, q: 0.6, trem: [7, 0.3] });
+      p.tone({ dur: 0.6, hz: 104, hzEnd: 82, gain: 0.6, attack: 0.06, tau: 0.17 });
+    },
+  },
+  cinder: {
+    seconds: 0.42, gain: 0.08, cooldownSec: 0.16, priority: 0, cast: true,
+    build: (p) => {
+      p.noise({ dur: 0.38, gain: 0.9, attack: 0.05, tau: 0.1, filter: 'lp', cutoff: 420, cutoffEnd: 1000, q: 0.7 });
+      embers(p, 8, 0.32, 0.5);
+    },
+  },
+  cinder_evo: {
+    seconds: 0.62, gain: 0.07, cooldownSec: 0.16, priority: 0, cast: true,
+    build: (p) => {
+      p.noise({ dur: 0.58, gain: 1, attack: 0.04, tau: 0.16, filter: 'lp', cutoff: 360, cutoffEnd: 1200, q: 0.7, trem: [13, 0.35] });
+      embers(p, 14, 0.5, 0.5);
+      p.tone({ dur: 0.36, hz: 92, hzEnd: 46, gain: 0.5, tau: 0.11 });
+    },
+  },
+
+  // --- Impacts -------------------------------------------------------------
+  hit: {
+    seconds: 0.14, gain: 0.38, cooldownSec: 0.07, cooldownSpread: 0.7, priority: 1, jitter: 4, variants: 3,
+    build: (p, variant) => {
+      const { body, bite } = [{ body: 205, bite: 1500 }, { body: 180, bite: 1200 }, { body: 232, bite: 1850 }][variant]!;
+      p.noise({ dur: 0.06, gain: 1, attack: 0.001, tau: 0.018, filter: 'bp', cutoff: bite, cutoffEnd: bite * 0.45, q: 0.7 });
+      p.noise({ at: 0.003, dur: 0.09, gain: 0.5, attack: 0.002, tau: 0.02, filter: 'lp', cutoff: 520 });
+      p.tone({ dur: 0.12, wave: 'warm', hz: body, hzEnd: 78, gain: 0.8, tau: 0.032 });
+    },
+  },
+  blade_hit: {
+    seconds: 0.14, gain: 0.2, cooldownSec: 0.13, cooldownSpread: 0.5, priority: 1, jitter: 3,
+    build: (p) => {
+      metal(p, 0, 620, 0.4, 0.016);
+      p.noise({ dur: 0.06, gain: 0.8, attack: 0.001, tau: 0.012, filter: 'bp', cutoff: 1500, cutoffEnd: 700, q: 0.7 });
+      p.tone({ dur: 0.1, hz: 190, hzEnd: 90, gain: 0.6, tau: 0.025 });
     },
   },
   cleaver_hit: {
-    seconds: 0.2, gain: 0.24, cooldownSec: 0.1, priority: 0, jitter: 1.2,
+    seconds: 0.2, gain: 0.3, cooldownSec: 0.1, cooldownSpread: 0.4, priority: 1, jitter: 2.5,
     build: (p) => {
       p.noise({ dur: 0.08, gain: 0.8, attack: 0.001, tau: 0.02, filter: 'lp', cutoff: 2600, cutoffEnd: 500 });
       metal(p, 0.002, 640, 0.45, 0.035);
       p.tone({ dur: 0.16, hz: 165, hzEnd: 58, glide: 0.06, gain: 0.9, tau: 0.045 });
     },
   },
-  strike: {
-    seconds: 0.62, gain: 0.34, cooldownSec: 0.1, priority: 1, jitter: 1.2,
-    build: (p) => thunder(p, 0.002, 1, 0.58),
-  },
-  strike_evo: {
-    seconds: 0.95, gain: 0.38, cooldownSec: 0.12, priority: 1, jitter: 0.8,
-    build: (p) => {
-      thunder(p, 0.002, 0.8, 0.4);
-      thunder(p, 0.09, 1, 0.8);
-      p.bell(0.09, 1320, 0.2, 0.12);
-      p.bell(0.12, 1980, 0.14, 0.12);
-    },
-  },
-  frost: {
-    seconds: 0.6, gain: 0.22, cooldownSec: 0.28, priority: 1, jitter: 0.4, tuned: true,
-    build: (p) => {
-      ['A6', 'F6', 'D6', 'C6', 'A5'].forEach((n, i) => p.bell(i * 0.026, hz(n), 0.5, 0.11));
-      p.noise({ dur: 0.4, gain: 0.22, attack: 0.02, tau: 0.09, filter: 'bp', cutoff: 5200, cutoffEnd: 2600, q: 0.9, trem: [28, 0.6] });
-      p.echo(0.045, 0.35, 0.35);
-    },
-  },
-  frost_evo: {
-    seconds: 0.9, gain: 0.26, cooldownSec: 0.32, priority: 1, jitter: 0.3, tuned: true,
-    build: (p) => {
-      ['D7', 'A6', 'F6', 'E6', 'D6', 'A5', 'F5', 'D5'].forEach((n, i) => p.bell(i * 0.024, hz(n), 0.5, 0.14));
-      p.noise({ dur: 0.55, gain: 0.25, attack: 0.015, tau: 0.12, filter: 'bp', cutoff: 5000, cutoffEnd: 1800, q: 0.8, trem: [24, 0.6] });
-      p.tone({ dur: 0.4, hz: 220, hzEnd: 92, gain: 0.6, tau: 0.11 });
-      p.echo(0.06, 0.4, 0.4);
-    },
-  },
-  aura: {
-    seconds: 0.7, gain: 0.2, cooldownSec: 0.35, priority: 1, tuned: true,
-    build: (p) => {
-      p.tone({ dur: 0.65, wave: 'warm', hz: hz('D4'), detune: 8, gain: 0.8, attack: 0.02, tau: 0.17, filter: 'lp', cutoff: 1100 });
-      p.tone({ dur: 0.4, hz: hz('D4') * 2.4, gain: 0.14, attack: 0.01, tau: 0.08 });
-      p.tone({ dur: 0.5, hz: hz('A4'), gain: 0.25, attack: 0.03, tau: 0.12 });
-    },
-  },
-  aura_evo: {
-    seconds: 1, gain: 0.2, cooldownSec: 0.35, priority: 1, tuned: true,
-    build: (p) => {
-      for (const n of ['D4', 'A4', 'D5']) p.tone({ dur: 0.9, wave: 'organ', hz: hz(n), detune: 10, gain: 0.5, attack: 0.04, tau: 0.22, filter: 'lp', cutoff: 1900 });
-      p.bell(0.02, hz('F#5'), 0.3, 0.2);
-      p.tone({ dur: 0.5, hz: hz('D3'), gain: 0.6, attack: 0.01, tau: 0.16 });
-    },
-  },
-  cinder: {
-    seconds: 0.42, gain: 0.22, cooldownSec: 0.16, priority: 1, jitter: 1.2,
-    build: (p) => {
-      p.noise({ dur: 0.38, gain: 0.9, attack: 0.05, tau: 0.1, filter: 'lp', cutoff: 520, cutoffEnd: 1500, q: 0.9 });
-      embers(p, 10, 0.32, 1);
-      p.tone({ dur: 0.2, hz: 130, hzEnd: 62, gain: 0.5, tau: 0.06 });
-    },
-  },
-  cinder_evo: {
-    seconds: 0.62, gain: 0.26, cooldownSec: 0.16, priority: 1, jitter: 1,
-    build: (p) => {
-      p.noise({ dur: 0.58, gain: 1, attack: 0.04, tau: 0.16, filter: 'lp', cutoff: 420, cutoffEnd: 1900, q: 1, trem: [19, 0.35] });
-      embers(p, 18, 0.5, 1);
-      p.tone({ dur: 0.36, wave: 'bass', hz: 98, hzEnd: 46, gain: 0.8, tau: 0.11 });
-    },
-  },
-
-  // --- Combat --------------------------------------------------------------
-  hit: {
-    seconds: 0.08, gain: 0.19, cooldownSec: 0.055, priority: 0, jitter: 2,
-    build: (p) => {
-      p.noise({ dur: 0.05, gain: 0.8, attack: 0.0008, tau: 0.011, filter: 'bp', cutoff: 1700, cutoffEnd: 700, q: 0.8 });
-      p.tone({ dur: 0.07, wave: 'warm', hz: 230, hzEnd: 92, gain: 0.9, tau: 0.018 });
-    },
-  },
+  // The key-locked sparkle over a short thud; `rungs` picks its note from the biome's minor pentatonic
   crit: {
-    seconds: 0.3, gain: 0.3, cooldownSec: 0.09, priority: 2, jitter: 0.5, tuned: true,
+    seconds: 0.42, gain: 0.3, cooldownSec: 0.1, cooldownSpread: 0.6, priority: 2, tuned: true, rungs: [0, 3, 5, 7],
     build: (p) => {
-      p.noise({ dur: 0.05, gain: 0.5, attack: 0.0008, tau: 0.011, filter: 'bp', cutoff: 2000, cutoffEnd: 800, q: 0.8 });
-      p.tone({ dur: 0.1, hz: 190, hzEnd: 70, gain: 0.6, tau: 0.03 });
-      p.bell(0.004, hz('A6'), 0.5, 0.085);
-      p.bell(0.004, hz('D7'), 0.25, 0.05);
+      p.noise({ dur: 0.05, gain: 0.5, attack: 0.001, tau: 0.011, filter: 'bp', cutoff: 1500, cutoffEnd: 700, q: 0.8 });
+      p.tone({ dur: 0.1, hz: 190, hzEnd: 70, gain: 0.55, tau: 0.03 });
+      warmChime(p, 0.004, 'A5', 0.55, 0.06);
+      warmChime(p, 0.03, 'D6', 0.45, 0.08);
+      warmChime(p, 0.055, 'A6', 0.14, 0.05);
     },
   },
+  // Bubble-wrap: a quick upward pop over a low knock, with a little shatter behind it
   kill: {
-    seconds: 0.18, gain: 0.25, cooldownSec: 0.06, priority: 1, jitter: 1.8,
-    build: (p) => {
-      for (const [at, g] of [[0, 1], [0.022, 0.6], [0.05, 0.35]] as const) {
-        p.noise({ at, dur: 0.05, gain: g, attack: 0.0008, tau: 0.014, filter: 'lp', cutoff: 2600, cutoffEnd: 600 });
+    seconds: 0.22, gain: 0.46, cooldownSec: 0.065, cooldownSpread: 0.6, priority: 2, jitter: 3, variants: 3,
+    build: (p, variant) => {
+      const pop = [430, 510, 365][variant]!;
+      p.tone({ dur: 0.08, hz: pop, hzEnd: pop * 2, glide: 0.04, gain: 0.9, attack: 0.0015, tau: 0.02 });
+      for (const [at, g] of [[0.004, 0.6], [0.03, 0.4], [0.058, 0.25]] as const) {
+        p.noise({ at, dur: 0.05, gain: g, attack: 0.001, tau: 0.011, filter: 'bp', cutoff: 1900 + pop, cutoffEnd: 1100, q: 0.8 });
       }
-      p.tone({ dur: 0.16, wave: 'warm', hz: 200, hzEnd: 56, gain: 0.95, tau: 0.04 });
+      p.tone({ dur: 0.18, wave: 'warm', hz: 195, hzEnd: 58, gain: 0.9, tau: 0.045 });
+    },
+  },
+  kill_elite: {
+    seconds: 0.75, gain: 0.56, cooldownSec: 0.12, priority: 3, tuned: true,
+    build: (p) => {
+      p.tone({ dur: 0.45, hz: 135, hzEnd: 40, glide: 0.18, gain: 1, tau: 0.13 });
+      p.tone({ dur: 0.2, wave: 'warm', hz: 230, hzEnd: 70, gain: 0.5, tau: 0.06 });
+      p.noise({ dur: 0.16, gain: 0.7, attack: 0.001, tau: 0.035, filter: 'lp', cutoff: 2600, cutoffEnd: 500 });
+      p.tone({ dur: 0.09, hz: 400, hzEnd: 800, glide: 0.045, gain: 0.7, attack: 0.0015, tau: 0.024 });
+      ['D5', 'A5', 'D6'].forEach((note, i) => warmChime(p, 0.05 + i * 0.05, note, 0.36 - i * 0.06, 0.12));
+      p.echo(0.09, 0.25, 0.25);
+    },
+  },
+  // Three rising reel ticks; the engine climbs the whole figure while bursts keep coming
+  multi_kill: {
+    seconds: 0.42, gain: 0.18, cooldownSec: 0.45, cooldownSpread: 0.8, priority: 2, tuned: true,
+    build: (p) => {
+      ['D5', 'F5', 'A5'].forEach((note, i) => {
+        const at = 0.004 + i * 0.055;
+        warmChime(p, at, note, 0.5 + i * 0.12, 0.05);
+        p.noise({ at, dur: 0.02, gain: 0.16, attack: 0.001, tau: 0.004, filter: 'bp', cutoff: 1800, q: 0.9 });
+      });
     },
   },
   hurt: {
@@ -551,17 +581,23 @@ export const SFX_BANK: Readonly<Record<SfxId, SfxSpec>> = {
 };
 
 export const SFX_IDS = Object.keys(SFX_BANK) as readonly SfxId[];
+export const CAST_IDS: readonly SfxId[] = SFX_IDS.filter((id) => SFX_BANK[id].cast);
+
+/** How many alternate takes of an effect exist. */
+export function sfxVariants(id: SfxId): number {
+  return SFX_BANK[id].variants ?? 1;
+}
 
 /** Queues an effect's layers for incremental rendering (`step()` until false, then `finish()`). */
-export function prepareSfx(id: SfxId): Pcm {
+export function prepareSfx(id: SfxId, variant = 0): Pcm {
   const spec = SFX_BANK[id];
   const pcm = new Pcm(spec.seconds);
-  spec.build(pcm);
+  spec.build(pcm, variant);
   return pcm;
 }
 
-export function renderSfx(id: SfxId): Float32Array {
-  return prepareSfx(id).finish();
+export function renderSfx(id: SfxId, variant = 0): Float32Array {
+  return prepareSfx(id, variant).finish();
 }
 
 const DRUMS: Readonly<Record<DrumId, { readonly seconds: number; readonly build: (p: Pcm) => void }>> = {

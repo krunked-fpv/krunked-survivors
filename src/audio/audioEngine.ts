@@ -4,6 +4,7 @@
  */
 import type { BiomeId } from '../sim/biomes.ts';
 import type { GameMode, SimAudioCue } from '../sim/types.ts';
+import { CueFeel } from './cueFeel.ts';
 import { PCM_RATE, type Pcm } from './dsp.ts';
 import { Mixer } from './mixer.ts';
 import { MAX_MUSIC_VOICES, MusicPlayer } from './musicPlayer.ts';
@@ -15,9 +16,9 @@ import {
   type AudioSettings,
   type AudioSettingsStorage,
 } from './settings.ts';
-import { SFX_BANK, SFX_IDS, TUNED_TONIC_MIDI, XP_RENDER_MIDI, prepareSfx, renderDrum, type SfxId } from './sfxBank.ts';
+import { SFX_BANK, SFX_IDS, TUNED_TONIC_MIDI, XP_RENDER_MIDI, prepareSfx, renderDrum, sfxVariants, type SfxId } from './sfxBank.ts';
 import { SONGS, type DrumId } from './songs.ts';
-import { XpLadder, semitonesToRate } from './theory.ts';
+import { MultiKillLadder, XpLadder, semitonesToRate } from './theory.ts';
 import { VoiceBudget } from './voiceBudget.ts';
 
 /** Ceiling on simultaneous source nodes across SFX and music. */
@@ -34,7 +35,9 @@ const MAX_STEAL_TAILS = MAX_VOICES - MAX_SFX_VOICES - MAX_MUSIC_VOICES;
 const PREWARM_SLICE_MS = 4;
 const PREWARM_GAP_MS = 24;
 /** Rendered first so the opening seconds of a run never synthesize on demand. */
-const PREWARM_FIRST: readonly SfxId[] = ['ui_hover', 'ui_select', 'hit', 'kill', 'xp', 'whip', 'bolt', 'blade', 'hurt', 'crit'];
+const PREWARM_FIRST: readonly SfxId[] = ['ui_hover', 'ui_select', 'hit', 'kill', 'xp', 'crit', 'multi_kill', 'kill_elite', 'whip', 'bolt', 'blade', 'hurt'];
+/** Anything that tells the player a blow landed. */
+const IMPACT_CUES: ReadonlySet<SimAudioCue> = new Set(['hit', 'crit', 'kill', 'kill_elite', 'blade_hit', 'cleaver_hit', 'boss_kill']);
 
 export interface AudioEngineDeps {
   readonly createContext: () => AudioContext | null;
@@ -94,18 +97,25 @@ export function createAudioEngine(deps: AudioEngineDeps): AudioEngine {
   let mode: GameMode = 'title';
   let biomeId: BiomeId = 'ashwood_courtyard';
   let bossActive = false;
-  const ladder = new XpLadder();
+  const xpLadder = new XpLadder();
+  const multiKillLadder = new MultiKillLadder();
+  const feel = new CueFeel(deps.random);
+  /** Randomized cooldown stretch each `cooldownSpread` cue drew when it last played. */
+  const cooldownMul = new Map<SfxId, number>();
   const listeners: ((settings: AudioSettings) => void)[] = [];
-  const pcmCache = new Map<SfxId, Float32Array>();
+  const pcmCache = new Map<string, Float32Array>();
   const buffers = new Map<string, AudioBuffer>();
 
   // ---- PCM / buffers -----------------------------------------------------
 
-  function pcmFor(id: SfxId): Float32Array {
-    let pcm = pcmCache.get(id);
+  const takeKey = (id: SfxId, variant: number): string => (variant === 0 ? id : `${id}#${variant}`);
+
+  function pcmFor(id: SfxId, variant: number): Float32Array {
+    const key = takeKey(id, variant);
+    let pcm = pcmCache.get(key);
     if (!pcm) {
-      pcm = prepareSfx(id).finish();
-      pcmCache.set(id, pcm);
+      pcm = prepareSfx(id, variant).finish();
+      pcmCache.set(key, pcm);
     }
     return pcm;
   }
@@ -122,20 +132,23 @@ export function createAudioEngine(deps: AudioEngineDeps): AudioEngine {
   }
 
   function prewarm(): void {
-    const queue = [...new Set([...PREWARM_FIRST, ...SFX_IDS])];
-    let job: { readonly id: SfxId; readonly pcm: Pcm } | null = null;
+    const queue = [...new Set([...PREWARM_FIRST, ...SFX_IDS])].flatMap((id) =>
+      Array.from({ length: sfxVariants(id) }, (_, variant) => ({ id, variant })),
+    );
+    let job: { readonly key: string; readonly pcm: Pcm } | null = null;
     const slice = (): void => {
       const deadline = deps.now() + PREWARM_SLICE_MS;
       do {
         if (!job) {
-          const id = queue.shift();
-          if (id === undefined) return;
-          if (pcmCache.has(id)) continue;
-          job = { id, pcm: prepareSfx(id) };
+          const take = queue.shift();
+          if (take === undefined) return;
+          const key = takeKey(take.id, take.variant);
+          if (pcmCache.has(key)) continue;
+          job = { key, pcm: prepareSfx(take.id, take.variant) };
         }
         if (!job.pcm.step()) {
-          // A gameplay cue may have rendered this id on demand meanwhile
-          if (!pcmCache.has(job.id)) pcmCache.set(job.id, job.pcm.finish());
+          // A gameplay cue may have rendered this take on demand meanwhile
+          if (!pcmCache.has(job.key)) pcmCache.set(job.key, job.pcm.finish());
           job = null;
         }
       } while (deps.now() < deadline);
@@ -237,8 +250,9 @@ export function createAudioEngine(deps: AudioEngineDeps): AudioEngine {
 
   // ---- Playback ----------------------------------------------------------
 
-  function playSfx(id: SfxId): void {
-    if (!rig || hidden || rig.ctx.state !== 'running' || settings.muted || settings.sfx <= 0) return;
+  /** Plays one effect; returns `false` if it was throttled or there is nothing to play it on. */
+  function playSfx(id: SfxId): boolean {
+    if (!rig || hidden || rig.ctx.state !== 'running' || settings.muted || settings.sfx <= 0) return false;
     const { ctx, budget, mixer } = rig;
     const spec = SFX_BANK[id];
     const now = ctx.currentTime;
@@ -248,37 +262,64 @@ export function createAudioEngine(deps: AudioEngineDeps): AudioEngine {
       cooldownKey: isXp ? 'xp' : id,
       pool: 'sfx',
       priority: spec.priority,
-      cooldownSec: spec.cooldownSec,
+      cooldownSec: spec.cooldownSec * (cooldownMul.get(id) ?? 1),
       nowSec: now,
-      // Downward biome tonic transposition and random jitter stretch playback slightly past rendered length
-      durSec: spec.seconds * (isXp ? 1.35 : 1.15),
+      // Downward biome tonic transposition and pitch jitter stretch playback past rendered length
+      durSec: spec.seconds * (isXp ? 1.35 : 1.2),
     });
     if (!ticket) {
-      if (isXp) ladder.touch(now);
-      return;
+      if (isXp) xpLadder.touch(now);
+      return false;
     }
+    if (spec.cooldownSpread) cooldownMul.set(id, 1 + deps.random() * spec.cooldownSpread);
 
     const tonic = SONGS[biomeId].tonicMidi;
-    let semitones = 0;
+    let rate = 1;
     let level = spec.gain;
+    let cutoffHz: number | null = null;
     if (isXp) {
-      const rung = ladder.next(now);
-      semitones = tonic + XP_OCTAVE_OFFSET + rung.semitones - XP_RENDER_MIDI;
+      const rung = xpLadder.next(now);
+      rate = semitonesToRate(tonic + XP_OCTAVE_OFFSET + rung.semitones - XP_RENDER_MIDI);
       if (rung.shimmer) level *= 0.78;
+    } else if (spec.cast) {
+      // A weapon and its evolution are one loop to the player's ear
+      const voicing = feel.cast(id.replace('_evo', ''), now);
+      rate = voicing.rate;
+      level *= voicing.gain;
+      cutoffHz = voicing.cutoffHz;
     } else {
-      if (spec.tuned) semitones += tonic - TUNED_TONIC_MIDI;
-      if (spec.jitter) semitones += (deps.random() - 0.5) * spec.jitter;
+      let semitones = spec.tuned ? tonic - TUNED_TONIC_MIDI : 0;
+      if (spec.rungs) semitones += spec.rungs[feel.pick(`${id}:rung`, spec.rungs.length)]!;
+      if (id === 'multi_kill') {
+        const rung = multiKillLadder.next(now);
+        semitones += rung.semitones;
+        if (rung.shimmer) level *= 0.6;
+      }
+      rate = semitonesToRate(semitones);
+      if (spec.jitter) rate *= feel.rate(id, semitonesToRate(spec.jitter / 2) - 1);
     }
 
+    const variant = feel.pick(id, sfxVariants(id));
     const src = ctx.createBufferSource();
-    src.buffer = bufferFor(ctx, id, () => pcmFor(id));
-    src.playbackRate.value = semitonesToRate(semitones);
+    src.buffer = bufferFor(ctx, takeKey(id, variant), () => pcmFor(id, variant));
+    src.playbackRate.value = rate;
     const gain = ctx.createGain();
     gain.gain.value = level;
-    src.connect(gain);
+    let tone: BiquadFilterNode | null = null;
+    if (cutoffHz !== null) {
+      tone = ctx.createBiquadFilter();
+      tone.type = 'lowpass';
+      tone.frequency.value = cutoffHz;
+      tone.Q.value = 0.5;
+      src.connect(tone);
+      tone.connect(gain);
+    } else {
+      src.connect(gain);
+    }
     gain.connect(mixer.sfxIn);
     src.onended = () => {
       src.disconnect();
+      tone?.disconnect();
       gain.disconnect();
     };
     src.start(now);
@@ -288,16 +329,22 @@ export function createAudioEngine(deps: AudioEngineDeps): AudioEngine {
       src.stop(t + STEAL_FADE_SEC);
     };
     if (spec.priority === 4) mixer.dipMusic(spec.seconds * 0.6);
+    return true;
   }
 
+  /** Impacts first: they claim voices ahead of the casts, and tell the casts whether anything is being hit. */
   function playCues(cues: readonly SimAudioCue[]): void {
     if (cues.length === 0) return;
-    const heavy = cues.includes('kill') || cues.includes('crit');
-    for (let i = 0; i < cues.length; i += 1) {
-      const cue = cues[i]!;
-      if (cue === 'hit' && heavy) continue;
-      playSfx(cue);
+    let bigImpact = false;
+    for (const cue of cues) {
+      if (rig && IMPACT_CUES.has(cue)) feel.landed(rig.ctx.currentTime);
+      if (cue === 'hit' || SFX_BANK[cue].cast) continue;
+      const played = playSfx(cue);
+      if (played && (cue === 'kill' || cue === 'kill_elite' || cue === 'crit')) bigImpact = true;
     }
+    // The plain thud is redundant under a kill or crit, but covers for one that was throttled
+    if (!bigImpact && cues.includes('hit')) playSfx('hit');
+    for (const cue of cues) if (SFX_BANK[cue].cast) playSfx(cue);
   }
 
   // ---- Scene & settings --------------------------------------------------
@@ -332,7 +379,7 @@ export function createAudioEngine(deps: AudioEngineDeps): AudioEngine {
     unlock,
     isUnlocked: () => gestured,
     playCues,
-    playSfx,
+    playSfx: (id) => void playSfx(id),
     syncScene,
     setPageHidden,
     getSettings: () => settings,

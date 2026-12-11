@@ -77,32 +77,60 @@ export const XP_LADDER_SEMITONES: readonly number[] = [0, 3, 5, 7];
 export const XP_LADDER_RESET_SEC = 0.35;
 const XP_SHIMMER_SEMITONES: readonly number[] = [5, 7, 3];
 
-export interface XpRung {
+/** Back-to-back multi-kills climb an octave of the same scale, then idle around its top. */
+const MULTI_KILL_SEMITONES: readonly number[] = [0, 3, 5, 7, 10, 12];
+const MULTI_KILL_SHIMMER_SEMITONES: readonly number[] = [7, 10, 5];
+const MULTI_KILL_RESET_SEC = 1.6;
+
+export interface LadderRung {
   readonly semitones: number;
+  /** Past the top rung: callers play these softer. */
   readonly shimmer: boolean;
 }
 
-export class XpLadder {
+/** Climbs one rung per quick repeat, then circles the shimmer rungs until a lull resets it. */
+class PitchLadder {
   private count = 0;
   private lastSec = Number.NEGATIVE_INFINITY;
+  private readonly rungs: readonly number[];
+  private readonly shimmer: readonly number[];
+  private readonly resetSec: number;
+
+  constructor(rungs: readonly number[], shimmer: readonly number[], resetSec: number) {
+    this.rungs = rungs;
+    this.shimmer = shimmer;
+    this.resetSec = resetSec;
+  }
 
   /** Extends the streak without climbing (pickup heard during the chime cooldown). */
   touch(nowSec: number): void {
-    if (nowSec - this.lastSec > XP_LADDER_RESET_SEC) {
+    if (nowSec - this.lastSec > this.resetSec) {
       this.count = 0;
     }
     this.lastSec = nowSec;
   }
 
-  next(nowSec: number): XpRung {
+  next(nowSec: number): LadderRung {
     this.touch(nowSec);
     const index = this.count;
     this.count += 1;
-    const rung = XP_LADDER_SEMITONES[index];
+    const rung = this.rungs[index];
     if (rung !== undefined) {
       return { semitones: rung, shimmer: false };
     }
-    const spin = (index - XP_LADDER_SEMITONES.length) % XP_SHIMMER_SEMITONES.length;
-    return { semitones: XP_SHIMMER_SEMITONES[spin]!, shimmer: true };
+    const spin = (index - this.rungs.length) % this.shimmer.length;
+    return { semitones: this.shimmer[spin]!, shimmer: true };
+  }
+}
+
+export class XpLadder extends PitchLadder {
+  constructor() {
+    super(XP_LADDER_SEMITONES, XP_SHIMMER_SEMITONES, XP_LADDER_RESET_SEC);
+  }
+}
+
+export class MultiKillLadder extends PitchLadder {
+  constructor() {
+    super(MULTI_KILL_SEMITONES, MULTI_KILL_SHIMMER_SEMITONES, MULTI_KILL_RESET_SEC);
   }
 }

@@ -44,6 +44,8 @@ export type SimAudioCue =
   | 'hit'
   | 'crit'
   | 'kill'
+  | 'kill_elite'
+  | 'multi_kill'
   | 'xp'
   | 'xp_amber'
   | 'xp_violet'
@@ -387,6 +389,8 @@ export interface SimState {
   wave: WaveTrackerState;
   hitStop: HitStopState;
   audioCues: SimAudioCue[];
+  /** Ticks of the latest weapon kills not yet spent on a `multi_kill` cue (audio only, outside the state hash). */
+  recentKillTicks: number[];
   lastStateHash: string;
   mergedGemEvents: number;
 }

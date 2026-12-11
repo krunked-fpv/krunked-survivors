@@ -303,6 +303,26 @@ function emitCue(state: SimState, cue: SimAudioCue): void {
   }
 }
 
+/** This many weapon kills inside the window (0.5 s at 60 Hz) ring the multi-kill payoff, then the count starts over. */
+const MULTI_KILL_COUNT = 4;
+const MULTI_KILL_WINDOW_TICKS = 30;
+
+function emitKillCues(state: SimState, enemy: EnemyEntity, wasCrit: boolean): void {
+  emitCue(state, enemy.isElite ? 'kill_elite' : 'kill');
+  if (wasCrit) {
+    emitCue(state, 'crit');
+  }
+  const recent = state.recentKillTicks;
+  recent.push(state.tick);
+  while (state.tick - recent[0]! > MULTI_KILL_WINDOW_TICKS) {
+    recent.shift();
+  }
+  if (recent.length >= MULTI_KILL_COUNT) {
+    recent.length = 0;
+    emitCue(state, 'multi_kill');
+  }
+}
+
 function classifyXpGem(value: number): { readonly tier: XpGemVisualTier; readonly spriteKey: string } {
   const rounded = Math.max(1, Math.round(value));
   if (rounded >= 50) {
@@ -1785,7 +1805,7 @@ const combatHooks: WeaponCombatHooks = {
         0.34,
         rng,
       );
-      emitCue(state, 'kill');
+      emitKillCues(state, enemy, isCrit);
     } else if (isCrit) {
       requestHitStop(state, JUICE_CURVES.hitStop.critHitMs);
       emitCue(state, 'crit');
@@ -2688,6 +2708,7 @@ export function createInitialState(
       windowResetSec: 1,
     },
     audioCues: [],
+    recentKillTicks: [],
     lastStateHash: '00000000',
     mergedGemEvents: 0,
   };

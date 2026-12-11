@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { StepScheduler } from './scheduler.ts';
 import {
   AUDIO_SETTINGS_KEY,
+  AUDIO_SETTINGS_V2_KEY,
   DEFAULT_AUDIO_SETTINGS,
   LEGACY_AUDIO_SETTINGS_KEY,
   loadAudioSettings,
@@ -207,14 +208,42 @@ describe('lookahead step scheduler', () => {
 });
 
 describe('audio settings persistence', () => {
-  it('starts music at 10% under full-level effects', () => {
-    assert.deepEqual(loadAudioSettings(memoryStorage()), { muted: false, music: 0.1, sfx: 1 });
+  it('starts music at 20% under full-level effects', () => {
+    assert.deepEqual(loadAudioSettings(memoryStorage()), { muted: false, music: 0.2, sfx: 1 });
   });
 
-  it('moves returning players off the old loud default, keeping mute and effects', () => {
+  it('lifts an untouched 10% default to 20%, keeping mute and effects', () => {
+    for (const muted of [true, false]) {
+      const storage = memoryStorage({ [AUDIO_SETTINGS_V2_KEY]: JSON.stringify({ muted, music: 0.1, sfx: 0.33 }) });
+      assert.deepEqual(loadAudioSettings(storage), { muted, music: 0.2, sfx: 0.33 });
+    }
+  });
+
+  it('leaves every music level a player picked alone, including off', () => {
+    for (const music of [0, 0.33, 0.66, 1]) {
+      const storage = memoryStorage({ [AUDIO_SETTINGS_V2_KEY]: JSON.stringify({ muted: true, music, sfx: 0.66 }) });
+      assert.deepEqual(loadAudioSettings(storage), { muted: true, music, sfx: 0.66 });
+    }
+  });
+
+  it('lifts the default only once: dropping back to 10% afterwards sticks', () => {
+    const storage = memoryStorage({ [AUDIO_SETTINGS_V2_KEY]: '{"muted":false,"music":0.1,"sfx":1}' });
+    saveAudioSettings(storage, { ...loadAudioSettings(storage), music: 0.1 });
+    assert.equal(loadAudioSettings(storage).music, 0.1);
+  });
+
+  it('prefers the newer save when both old ones exist', () => {
+    const storage = memoryStorage({
+      [LEGACY_AUDIO_SETTINGS_KEY]: '{"muted":true,"music":1,"sfx":0}',
+      [AUDIO_SETTINGS_V2_KEY]: '{"muted":false,"music":0.66,"sfx":1}',
+    });
+    assert.deepEqual(loadAudioSettings(storage), { muted: false, music: 0.66, sfx: 1 });
+  });
+
+  it('moves the oldest saves off the loud default, keeping mute and effects', () => {
     for (const music of [1, 0.66, 0.33]) {
       const storage = memoryStorage({ [LEGACY_AUDIO_SETTINGS_KEY]: JSON.stringify({ muted: true, music, sfx: 0.33 }) });
-      assert.deepEqual(loadAudioSettings(storage), { muted: true, music: 0.1, sfx: 0.33 });
+      assert.deepEqual(loadAudioSettings(storage), { muted: true, music: 0.2, sfx: 0.33 });
     }
   });
 
@@ -262,6 +291,6 @@ describe('audio settings persistence', () => {
   });
 
   it('steps music up from its quiet default so the first tap is never a jump to full or to silence', () => {
-    assert.deepEqual([0.1, 0.33, 0.66, 1, 0].map(nextMusicLevel), [0.33, 0.66, 1, 0, 0.1]);
+    assert.deepEqual([0.2, 0.33, 0.66, 1, 0, 0.1].map(nextMusicLevel), [0.33, 0.66, 1, 0, 0.1, 0.2]);
   });
 });

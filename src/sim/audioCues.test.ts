@@ -21,7 +21,7 @@ import {
   stepSim,
   type SimState,
 } from './index.ts';
-import type { PickupKind, SimAudioCue, WeaponAudioCue, XpGemEntity, XpGemVisualTier } from './types.ts';
+import type { EnemyEntity, PickupKind, SimAudioCue, WeaponAudioCue, XpGemEntity, XpGemVisualTier } from './types.ts';
 
 const IDLE: InputSnapshot = {
   moveX: 0,
@@ -96,6 +96,102 @@ const WEAPON_CUES: Readonly<Record<WeaponId, WeaponAudioCue>> = {
   ward_aura: 'aura',
   cinder_trail: 'cinder',
 };
+
+/** Grunts one whip swing away, each dying to a single hit, and nothing else in the arena. */
+function pack(run: Run, count: number, patch: Partial<EnemyEntity> = {}): void {
+  const { state, rng } = run;
+  applyPlaytestCommand(state, { type: 'spawn_boss' }, rng);
+  const boss = state.enemies[0]!;
+  state.enemies = Array.from({ length: count }, (_, i) => ({
+    ...boss,
+    id: state.nextEntityId++,
+    category: 'standard' as const,
+    bossRole: null,
+    isElite: false,
+    chestProfile: null,
+    hp: 1,
+    x: state.player.x + 24 + i * 3,
+    y: state.player.y,
+    ...patch,
+  }));
+  state.player.faceRight = true;
+  state.wave.globalFreezeSec = 99;
+  state.wave.spawnTimerSec = 999;
+  state.wave.propSpawnTimerSec = 999;
+  state.audioCues = [];
+}
+
+describe('kill payoffs', () => {
+  const swing = (count: number, patch: Partial<EnemyEntity> = {}): Set<SimAudioCue> => {
+    const run = quietRun();
+    grantWeaponToPlayer(run.state, 'arc_whip', 1);
+    pack(run, count, patch);
+    const heard = listen(run, 20);
+    assert.equal(run.state.kills, count, 'the swing should clear the pack');
+    return heard;
+  };
+
+  it('normal kills pop; elite kills get their own cue', () => {
+    const normal = swing(1);
+    assert.ok(normal.has('kill') && !normal.has('kill_elite'), [...normal].join());
+    const elite = swing(1, { isElite: true, category: 'elite' });
+    assert.ok(elite.has('kill_elite') && !elite.has('kill'), [...elite].join());
+  });
+
+  it('boss kills add the elite punch under the boss fanfare', () => {
+    const heard = swing(1, { isElite: true, category: 'boss' });
+    assert.ok(heard.has('kill_elite') && heard.has('boss_kill'), [...heard].join());
+  });
+
+  it('a lethal crit still sparkles', () => {
+    const both = Array.from({ length: 40 }, (_, seed) => {
+      const run: Run = { state: startRun('lantern_knight', createSeededRng(seed)), rng: createSeededRng(seed) };
+      Object.assign(run.state, { enemies: [], props: [], godMode: true });
+      run.state.player.weapons = [];
+      grantWeaponToPlayer(run.state, 'arc_whip', 1);
+      run.state.player.luckMul = 8;
+      pack(run, 1);
+      const heard = listen(run, 60);
+      return heard.has('kill') && heard.has('crit');
+    });
+    assert.ok(both.some(Boolean), 'no lethal crit chimed in 40 runs');
+  });
+
+  it('four kills inside half a second pay out; three do not', () => {
+    assert.ok(!swing(3).has('multi_kill'));
+    assert.ok(swing(4).has('multi_kill'));
+  });
+
+  it('kills spread over more than half a second do not pay out', () => {
+    const run = quietRun();
+    for (let i = 0; i < 5; i += 1) {
+      run.state.player.weapons = [];
+      grantWeaponToPlayer(run.state, 'arc_whip', 1);
+      pack(run, 1);
+      assert.ok(!listen(run, 14).has('multi_kill'));
+    }
+    assert.equal(run.state.kills, 5);
+  });
+
+  it('each payout needs four fresh kills', () => {
+    const run = quietRun();
+    grantWeaponToPlayer(run.state, 'arc_whip', 1);
+    pack(run, 7);
+    let payouts = 0;
+    for (let t = 0; t < 20; t += 1) if (listen(run, 1).has('multi_kill')) payouts += 1;
+    assert.equal(run.state.kills, 7);
+    assert.equal(payouts, 1);
+  });
+
+  it('streak bookkeeping stays out of the state hash', () => {
+    const a = quietRun();
+    const b = quietRun();
+    b.state.recentKillTicks = [1, 2, 3];
+    stepSim(a.state, IDLE, DISPLAY_CONTRACT.fixedTickDtSec, a.rng);
+    stepSim(b.state, IDLE, DISPLAY_CONTRACT.fixedTickDtSec, b.rng);
+    assert.equal(a.state.lastStateHash, b.state.lastStateHash);
+  });
+});
 
 describe('sim audio cues', () => {
   for (const [weaponId, cue] of Object.entries(WEAPON_CUES) as [WeaponId, WeaponAudioCue][]) {

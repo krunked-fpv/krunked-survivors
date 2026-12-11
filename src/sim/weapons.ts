@@ -583,7 +583,7 @@ function spawnOrbitRing(state: SimState, slot: WeaponSlotState, hooks: WeaponCom
   const { stats, critChance, critMultiplier } = resolveSlotCurve(slot);
   const count = Math.max(1, stats.amount + player.bonusAmount);
   const radius = Math.round(34 * stats.areaMul * player.areaMul);
-  const durSec = Math.max(2.2, (stats.durationMs / 1000) * player.durationMul);
+  const durSec = Math.max(0.1, (stats.durationMs / 1000) * player.durationMul);
   const angularSpeed = 3.55 * stats.speedMul;
   const dmg = Math.max(1, Math.round(stats.damage * player.mightMul));
 
@@ -619,6 +619,8 @@ function spawnOrbitRing(state: SimState, slot: WeaponSlotState, hooks: WeaponCom
   hooks.emitCue(state, 'blade');
 }
 
+const WEAPON_TIMER_EPS = 1e-9;
+
 export function stepWeapons(
   state: SimState,
   dtSec: number,
@@ -631,45 +633,63 @@ export function stepWeapons(
   for (let i = 0; i < player.weapons.length; i += 1) {
     const slot = player.weapons[i]!;
     const { stats, continuousOrbit } = resolveSlotCurve(slot);
-    slot.orbitPhase += dtSec * 3.1 * stats.speedMul;
+    const cooldownPeriodSec = Math.max(0.1, (stats.cooldownMs / 1000) * cdMul);
+    slot.orbitPhase += dtSec * 3.55 * stats.speedMul;
 
     if (slot.weaponId === 'orbit_blades') {
       if (slot.orbitActiveSec > 0) {
-        slot.orbitActiveSec -= dtSec;
-        if (slot.orbitActiveSec <= 0 && continuousOrbit) {
-          spawnOrbitRing(state, slot, hooks);
-        }
-      } else {
-        slot.cooldownSec -= dtSec;
-        if (slot.cooldownSec <= 0) {
-          spawnOrbitRing(state, slot, hooks);
-          slot.cooldownSec = continuousOrbit ? 0.05 : (stats.cooldownMs / 1000) * cdMul * 0.75;
-        }
+        slot.orbitActiveSec = Math.max(0, slot.orbitActiveSec - dtSec);
+      }
+      slot.cooldownSec -= dtSec;
+      if (slot.cooldownSec <= WEAPON_TIMER_EPS) {
+        spawnOrbitRing(state, slot, hooks);
+        slot.cooldownSec = Math.max(WEAPON_TIMER_EPS, slot.cooldownSec + cooldownPeriodSec);
+      } else if (continuousOrbit && slot.orbitActiveSec <= WEAPON_TIMER_EPS) {
+        spawnOrbitRing(state, slot, hooks);
+        slot.cooldownSec = cooldownPeriodSec;
       }
       continue;
     }
 
-    const repeatDelaySec =
-      stats.repeatIntervalMs <= 0 ? 0.03 : Math.max(0.04, stats.repeatIntervalMs / 1000);
     if (slot.pendingRepeats > 0) {
       slot.repeatTimerSec -= dtSec;
-      if (slot.repeatTimerSec <= 0) {
-        const total = Math.max(1, stats.amount + player.bonusAmount);
-        const idx = total - slot.pendingRepeats;
+      while (slot.pendingRepeats > 0 && slot.repeatTimerSec <= WEAPON_TIMER_EPS) {
+        const idx = Math.max(0, slot.volleyTotal - slot.pendingRepeats);
         fireSingleRepeat(state, slot, idx, rng, hooks);
         slot.pendingRepeats -= 1;
-        slot.repeatTimerSec = repeatDelaySec;
+        if (slot.pendingRepeats > 0) {
+          slot.repeatTimerSec += slot.repeatIntervalSec;
+        } else {
+          slot.repeatTimerSec = 0;
+        }
       }
-      continue;
     }
 
     slot.cooldownSec -= dtSec;
-    if (slot.cooldownSec <= 0) {
+    if (slot.cooldownSec <= WEAPON_TIMER_EPS) {
+      while (slot.pendingRepeats > 0) {
+        const idx = Math.max(0, slot.volleyTotal - slot.pendingRepeats);
+        fireSingleRepeat(state, slot, idx, rng, hooks);
+        slot.pendingRepeats -= 1;
+      }
       const total = Math.max(1, stats.amount + player.bonusAmount);
-      fireSingleRepeat(state, slot, 0, rng, hooks);
-      slot.pendingRepeats = total - 1;
-      slot.repeatTimerSec = repeatDelaySec;
-      slot.cooldownSec = Math.max(0.22, (stats.cooldownMs / 1000) * cdMul);
+      const repeatDelaySec = stats.repeatIntervalMs <= 0 ? 0 : stats.repeatIntervalMs / 1000;
+      if (repeatDelaySec <= 0) {
+        for (let k = 0; k < total; k += 1) {
+          fireSingleRepeat(state, slot, k, rng, hooks);
+        }
+        slot.pendingRepeats = 0;
+        slot.volleyTotal = 0;
+        slot.repeatIntervalSec = 0;
+        slot.repeatTimerSec = 0;
+      } else {
+        fireSingleRepeat(state, slot, 0, rng, hooks);
+        slot.pendingRepeats = total - 1;
+        slot.volleyTotal = total;
+        slot.repeatIntervalSec = repeatDelaySec;
+        slot.repeatTimerSec = total > 1 ? repeatDelaySec : 0;
+      }
+      slot.cooldownSec = Math.max(WEAPON_TIMER_EPS, slot.cooldownSec + cooldownPeriodSec);
     }
   }
 }

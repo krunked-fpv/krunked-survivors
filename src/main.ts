@@ -76,6 +76,7 @@ let measuredRenderFps = 60;
 let measuredSimHz = 60;
 let lastPolledInput: InputSnapshot | null = null;
 let inputPollCount = 0;
+let renderFrameCount = 0;
 let lastSafeKey = '';
 let lastRenderSnapshot: RenderInterpolationSnapshot = {
   tick: 0,
@@ -370,17 +371,18 @@ function frame(nowMs: number): void {
   const shouldRender = minFrameMs <= 0 || elapsedRenderMs >= minFrameMs - 0.5;
   if (shouldRender) {
     lastRenderMs =
-      minFrameMs > 0
+      minFrameMs > 0 && elapsedRenderMs <= 250
         ? nowMs - Math.max(0, Math.min(elapsedRenderMs - minFrameMs, minFrameMs * 0.5))
         : nowMs;
     renderWithAlpha(accumulatorSec / DISPLAY_CONTRACT.fixedTickDtSec);
+    renderFrameCount += 1;
     syncHudActionButtons();
     overlays.sync(state, atlas);
     syncTouchStickVisual();
     framesInWindow += 1;
   }
 
-  telemetryTimerSec += rawDeltaSec;
+  telemetryTimerSec += Math.min(0.25, rawDeltaSec);
   if (telemetryTimerSec >= 0.35) {
     measuredRenderFps = framesInWindow / telemetryTimerSec;
     measuredSimHz = ticksInWindow / telemetryTimerSec;
@@ -432,6 +434,7 @@ interface KrunkedDebugBridge {
     renderFps: number;
     simHz: number;
     inputPollCount: number;
+    renderFrameCount: number;
     render: RenderInterpolationSnapshot;
     inputMode: string;
     mouseLogical: Point2D | null;
@@ -501,6 +504,7 @@ const debugBridge: KrunkedDebugBridge = {
       renderFps: Math.round(measuredRenderFps),
       simHz: Math.round(measuredSimHz),
       inputPollCount,
+      renderFrameCount,
       render: lastRenderSnapshot,
       inputMode: inputManager.getSource(),
       mouseLogical: inputManager.getMouseLogical(),

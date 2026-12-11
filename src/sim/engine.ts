@@ -3,6 +3,7 @@ import {
   CHEST_JACKPOT_PROFILES,
   CORE_WEAPONS,
   DESTRUCTIBLE_SPAWN_ORACLE,
+  DISPLAY_CONTRACT,
   EVOLVED_WEAPONS,
   JUICE_CURVES,
   PALETTE,
@@ -38,6 +39,7 @@ import type {
   PickupKind,
   PlayerState,
   PlaytestCommand,
+  ScheduledSwarmEvent,
   SimAudioCue,
   SimState,
   WeaponSlotState,
@@ -59,10 +61,16 @@ const ALL_WEAPON_IDS: readonly WeaponId[] = Object.keys(CORE_WEAPONS) as WeaponI
 const ALL_PASSIVE_IDS: readonly PassiveId[] = Object.keys(PASSIVE_RELICS) as PassiveId[];
 
 /**
- * Active stage victory clock in seconds (`11:00`), strictly under the 12-minute
- * (`720s`) runtime cap while keeping frozen `UNIT_SCALE.stageTimeLimitSec` intact.
+ * Active stage victory clock in seconds (`30:00`), anchored directly to frozen
+ * `UNIT_SCALE.stageTimeLimitSec` (`1800s`) so the full minute 0–15 parity window
+ * and late-game waves remain reachable during live play.
  */
-export const STAGE_VICTORY_TIME_SEC = Math.min(UNIT_SCALE.stageTimeLimitSec, 660);
+export const STAGE_VICTORY_TIME_SEC = UNIT_SCALE.stageTimeLimitSec;
+
+const RING_ENCIRCLEMENT_COUNT = 16;
+const SWARM_RUSH_PACK_SIZE = 6;
+const TIMED_SURGE_PACK_SIZE = 12;
+const SWARM_TIMER_EPS = 1e-9;
 
 /** Linear player movement response multipliers anchored to 60 Hz fixed ticks. */
 export const PLAYER_ACCEL_RATE_MUL = 26;
@@ -214,6 +222,8 @@ function createInitialWeaponSlot(weaponId: WeaponId): WeaponSlotState {
     // Snappy opening salvo so Wave 1 action clicks right away
     cooldownSec: weaponId === 'orbit_blades' ? 0.1 : 0.25,
     pendingRepeats: 0,
+    volleyTotal: 0,
+    repeatIntervalSec: 0,
     repeatTimerSec: 0,
     orbitPhase: 0,
     orbitActiveSec: 0,
@@ -558,6 +568,7 @@ function spawnEnemyAt(
     hitFlashCrit: false,
     hitWhiteTicks: 0,
     freezeSec: 0,
+    despawnSec: 0,
     walkPhase: rng.nextFloat() * Math.PI * 2,
   };
   state.enemies.push(enemy);
@@ -662,6 +673,7 @@ export function spawnBossEntity(
     hitFlashCrit: false,
     hitWhiteTicks: 0,
     freezeSec: 0,
+    despawnSec: 0,
     walkPhase: 0,
   };
   state.enemies.push(boss);
@@ -1101,6 +1113,10 @@ export function openChestReveal(
       evoCandidate.evolvedId = evo.id;
       evoCandidate.level = 1;
       evoCandidate.cooldownSec = 0.05;
+      evoCandidate.pendingRepeats = 0;
+      evoCandidate.volleyTotal = 0;
+      evoCandidate.repeatIntervalSec = 0;
+      evoCandidate.repeatTimerSec = 0;
       evoCandidate.orbitActiveSec = 0;
       evolvedThisChest.add(evoCandidate.weaponId);
       rewards.push({
@@ -1610,6 +1626,56 @@ const combatHooks: WeaponCombatHooks = {
   },
 };
 
+function executeSwarmEvent(state: SimState, ev: Readonly<ScheduledSwarmEvent>, rng: SeededRng): void {
+  const shouldFire = ev.chancePct <= 0 || ev.chancePct >= 100 || rng.nextFloat() * 100 < ev.chancePct;
+  if (!shouldFire) {
+    return;
+  }
+  if (ev.kind === 'ring_encirclement') {
+    for (let k = 0; k < RING_ENCIRCLEMENT_COUNT && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
+      const ang = (Math.PI * 2 * k) / RING_ENCIRCLEMENT_COUNT;
+      const spawned = spawnEnemyOffscreen(state, ev.archetype, ang, 12, rng);
+      spawned.despawnSec = ev.durationSec;
+    }
+  } else if (ev.kind === 'swarm_rush') {
+    const baseAng = rng.nextFloat() * Math.PI * 2;
+    for (let k = 0; k < SWARM_RUSH_PACK_SIZE && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
+      const ang = baseAng + (rng.nextFloat() - 0.5) * 0.55;
+      const spawned = spawnEnemyOffscreen(state, ev.archetype, ang, rng.nextFloat() * 36, rng);
+      spawned.despawnSec = ev.durationSec;
+    }
+  } else if (ev.kind === 'timed_surge') {
+    for (let k = 0; k < TIMED_SURGE_PACK_SIZE && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
+      const ang = (Math.PI * 2 * k) / TIMED_SURGE_PACK_SIZE;
+      const spawned = spawnEnemyOffscreen(state, ev.archetype, ang, 16, rng);
+      spawned.despawnSec = ev.durationSec;
+    }
+  }
+}
+
+function stepScheduledSwarmEvents(state: SimState, dtSec: number, rng: SeededRng): void {
+  const events = state.wave.scheduledEvents;
+  if (events.length === 0) {
+    return;
+  }
+  const active: ScheduledSwarmEvent[] = [];
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]!;
+    ev.timerSec -= dtSec;
+    while (ev.triggersRemaining > 0 && ev.timerSec <= SWARM_TIMER_EPS) {
+      executeSwarmEvent(state, ev, rng);
+      ev.triggersRemaining -= 1;
+      if (ev.triggersRemaining > 0) {
+        ev.timerSec += ev.delaySec;
+      }
+    }
+    if (ev.triggersRemaining > 0) {
+      active.push(ev);
+    }
+  }
+  state.wave.scheduledEvents = active;
+}
+
 function triggerMinuteMilestones(state: SimState, minute: number, rng: SeededRng): void {
   const wave = getWaveForTimeSec(minute * 60);
   const victoryMinute = Math.floor(STAGE_VICTORY_TIME_SEC / 60);
@@ -1633,28 +1699,37 @@ function triggerMinuteMilestones(state: SimState, minute: number, rng: SeededRng
       true,
     );
   }
+  state.wave.scheduledEvents = [];
+  const defaultArch = wave.archetypeMix[0] ?? 'standard';
   for (let i = 0; i < wave.swarmEvents.length; i += 1) {
     const ev = wave.swarmEvents[i]!;
-    if (ev.kind === 'ring_encirclement') {
-      const ringCount = 16;
-      const arch = wave.archetypeMix[0] ?? 'standard';
-      for (let k = 0; k < ringCount && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
-        const ang = (Math.PI * 2 * k) / ringCount;
-        spawnEnemyOffscreen(state, arch, ang, 12, rng);
+    const delaySec = Math.max(0, ev.delayMs / 1000);
+    const durationSec = Math.max(0, ev.durationMs / 1000);
+    const entry: ScheduledSwarmEvent = {
+      kind: ev.kind,
+      archetype: defaultArch,
+      delaySec: delaySec > 0 ? delaySec : DISPLAY_CONTRACT.fixedTickDtSec,
+      timerSec: delaySec,
+      durationSec,
+      triggersRemaining: Math.max(1, ev.repeat + 1),
+      chancePct: ev.chancePct,
+    };
+    if (delaySec <= 0) {
+      executeSwarmEvent(state, entry, rng);
+      entry.triggersRemaining -= 1;
+      if (entry.triggersRemaining > 0) {
+        entry.timerSec = entry.delaySec;
+        state.wave.scheduledEvents.push(entry);
       }
-    } else if (ev.kind === 'swarm_rush') {
-      const shouldFire = ev.chancePct <= 0 || ev.chancePct >= 100 || rng.nextFloat() * 100 < ev.chancePct;
-      if (shouldFire) {
-        const rushCount = Math.max(8, Math.min(28, (ev.repeat + 1) * 6));
-        const cadenceSec = Math.max(0.08, Math.min(0.35, (ev.delayMs || 3500) / 25000));
-        state.wave.rushRemaining = Math.min(96, state.wave.rushRemaining + rushCount);
-        state.wave.rushTimerSec = cadenceSec;
-      }
+    } else {
+      state.wave.scheduledEvents.push(entry);
     }
   }
 }
 
 function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
+  stepScheduledSwarmEvents(state, dtSec, rng);
+
   const maxWaveMinute = Math.min(30, Math.floor(STAGE_VICTORY_TIME_SEC / 60));
   const minute = Math.min(maxWaveMinute, Math.floor(state.elapsedSec / 60));
   if (minute > state.wave.lastMinuteTriggered && minute * 60 < STAGE_VICTORY_TIME_SEC) {
@@ -1708,6 +1783,12 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
     const e = state.enemies[i]!;
     if (e.hp <= 0) {
       continue;
+    }
+    if (e.despawnSec > 0) {
+      e.despawnSec -= dtSec;
+      if (e.despawnSec <= SWARM_TIMER_EPS) {
+        continue;
+      }
     }
     snapshotPrevTransform(e);
     e.prevRecoilX = e.recoilX;
@@ -2038,6 +2119,7 @@ export function computeStateHash(state: Readonly<SimState>): string {
   mix(gemXp);
   mix(state.projectiles.length);
   mix(state.chests.length);
+  mix(state.wave.scheduledEvents.length);
   return h.toString(16).padStart(8, '0');
 }
 
@@ -2048,6 +2130,10 @@ export function grantWeaponToPlayer(state: SimState, weaponId: WeaponId, level =
     existing.evolvedId = null;
     existing.level = clampedLv;
     existing.cooldownSec = 0.02;
+    existing.pendingRepeats = 0;
+    existing.volleyTotal = 0;
+    existing.repeatIntervalSec = 0;
+    existing.repeatTimerSec = 0;
     existing.orbitActiveSec = 0;
     return existing;
   }
@@ -2131,6 +2217,7 @@ export function createInitialState(
       propSpawnTimerSec: 1.8,
       rushRemaining: 0,
       rushTimerSec: 0,
+      scheduledEvents: [],
       globalFreezeSec: 0,
     },
     hitStop: {

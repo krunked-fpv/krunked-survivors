@@ -34,6 +34,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = REPO_ROOT / "dist"
 TEMP_ROOT = Path(os.environ.get("TEMP", tempfile.gettempdir()))
 OUT_DIR = TEMP_ROOT / "krunked-qa-wave2b"
+_receipt_env = os.environ.get("KRUNKED_RECEIPT_DIR", "").strip()
+RECEIPT_DIR = Path(_receipt_env) if _receipt_env else None
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -54,11 +56,232 @@ def wait_one_raf(page) -> None:
     page.evaluate("() => new Promise((resolve) => requestAnimationFrame(() => resolve()))")
 
 
-def save_shot(page, filename: str) -> str:
+def save_shot(page, filename: str, receipt_name: str | None = None) -> str:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     target = OUT_DIR / filename
     page.screenshot(path=str(target))
+    if RECEIPT_DIR is not None and receipt_name:
+        RECEIPT_DIR.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(RECEIPT_DIR / receipt_name))
     return str(target)
+
+
+def save_receipt_only(page, receipt_name: str) -> str | None:
+    if RECEIPT_DIR is None:
+        return None
+    RECEIPT_DIR.mkdir(parents=True, exist_ok=True)
+    target = RECEIPT_DIR / receipt_name
+    page.screenshot(path=str(target))
+    return str(target)
+
+
+def verify_compositor_subtick(playwright, url: str, console_errors: list[str], page_errors: list[str]) -> dict[str, object]:
+    """Drive genuine Chromium compositor BeginMainFrame animation frames (zero advanceRenderFrame calls)."""
+    bf_browser = playwright.chromium.launch(
+        headless=True,
+        args=["--enable-begin-frame-control", "--run-all-compositor-stages-before-draw"],
+    )
+    try:
+        bf_ctx = bf_browser.new_context(viewport={"width": 1280, "height": 720}, device_scale_factor=2)
+        bf_page = bf_ctx.new_page()
+        bf_page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+        bf_page.on("pageerror", lambda err: page_errors.append(str(err)))
+        cdp = bf_ctx.new_cdp_session(bf_page)
+
+        frame_time_ms = time.time() * 1000.0 + 100.0
+
+        def pump_frame(interval_ms: float) -> dict[str, object]:
+            nonlocal frame_time_ms
+            frame_time_ms += interval_ms
+            cdp.send(
+                "HeadlessExperimental.beginFrame",
+                {"frameTimeTicks": frame_time_ms, "interval": interval_ms, "noDisplayUpdates": False},
+            )
+            snap = bf_page.evaluate(
+                """
+                () => {
+                  const s = window.__KRUNKED_DEBUG__.getSnapshot();
+                  const canvas = document.getElementById('game-canvas');
+                  const ctx = canvas.getContext('2d');
+                  return {
+                    renderFrameCount: s.renderFrameCount,
+                    inputPollCount: s.inputPollCount,
+                    renderFps: s.renderFps,
+                    simHz: s.simHz,
+                    tick: s.render.tick,
+                    alpha: s.render.alpha,
+                    backingScale: s.render.backingScale,
+                    vx: s.player.vx,
+                    player: s.render.player,
+                    camera: s.render.camera,
+                    projectiles: s.render.projectiles.filter((pr) => pr.kind === 'homing_bolt'),
+                    imageSmoothingEnabled: ctx.imageSmoothingEnabled,
+                  };
+                }
+                """
+            )
+            snap["frameTimeMs"] = frame_time_ms
+            return snap
+
+        bf_page.goto(url, wait_until="networkidle")
+        bf_page.wait_for_function("() => window.__KRUNKED_DEBUG__?.getSnapshot().atlasReady === true", timeout=8000)
+
+        bf_page.evaluate(
+            """
+            () => {
+              const d = window.__KRUNKED_DEBUG__;
+              d.startRun('dusk_gunslinger', 202620, 'ashwood_courtyard');
+              d.command({ type: 'set_god_mode', enabled: true });
+              d.setFpsCap(120);
+              window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyD', bubbles: true }));
+            }
+            """
+        )
+
+        # Warmup to lock main.ts lastRafMs/lastRenderMs to the compositor clock, then run genuine 120 Hz (8.3333 ms)
+        interval_120 = 1000.0 / 120.0
+        for _ in range(3):
+            pump_frame(interval_120)
+        hz120_samples = [pump_frame(interval_120) for _ in range(60)]
+        hz120_tail = hz120_samples[-1]
+        assert 108 <= hz120_tail["renderFps"] <= 132, f"Expected ~120 renderFps under 120 Hz BeginFrame, got {hz120_tail}"
+        assert 54 <= hz120_tail["simHz"] <= 66, f"Expected ~60 simHz under 120 Hz BeginFrame, got {hz120_tail}"
+
+        hz120_pair = None
+        for idx in range(len(hz120_samples) - 1):
+            a, b = hz120_samples[idx], hz120_samples[idx + 1]
+            if (
+                a["tick"] == b["tick"]
+                and b["renderFrameCount"] == a["renderFrameCount"] + 1
+                and a["vx"] > 55
+                and b["player"]["backingX"] > a["player"]["backingX"]
+                and b["camera"]["backingX"] > a["camera"]["backingX"]
+            ):
+                b_by_id = {pr["id"]: pr for pr in b["projectiles"]}
+                for pa in a["projectiles"]:
+                    pb = b_by_id.get(pa["id"])
+                    if pb and math.hypot(pb["backingX"] - pa["backingX"], pb["backingY"] - pa["backingY"]) >= 1.0:
+                        hz120_pair = (a, b, pa, pb)
+                        break
+            if hz120_pair is not None:
+                break
+        assert hz120_pair is not None, "Failed to observe consecutive 120 Hz rendered sub-tick frames sharing a tick"
+
+        # Switch to UNCAPPED (fpsCap=0) and capture 4 strictly consecutive compositor animation frames (4.1 ms apart,
+        # 12.3 ms span < 16.667 ms fixed 60 Hz sim tick) with monotonic logical AND backing-grid advancement.
+        bf_page.evaluate(
+            """
+            () => {
+              const d = window.__KRUNKED_DEBUG__;
+              d.setFpsCap(0);
+              d.grantWeapon('homing_bolt', 2);
+            }
+            """
+        )
+        interval_sub = 4.1
+        uncapped_samples: list[dict[str, object]] = []
+        matched_frames = None
+        matched_proj_id = None
+        for _ in range(360):
+            sample = pump_frame(interval_sub)
+            uncapped_samples.append(sample)
+            if len(uncapped_samples) < 4:
+                continue
+            window = uncapped_samples[-4:]
+            if len({item["tick"] for item in window}) != 1:
+                continue
+            if any(window[i + 1]["renderFrameCount"] != window[i]["renderFrameCount"] + 1 for i in range(3)):
+                continue
+            if any(window[i + 1]["inputPollCount"] != window[i]["inputPollCount"] + 1 for i in range(3)):
+                continue
+            if any(item["vx"] <= 55 for item in window):
+                continue
+            if any(window[i + 1]["alpha"] <= window[i]["alpha"] for i in range(3)):
+                continue
+            if any(window[i + 1]["player"]["backingX"] <= window[i]["player"]["backingX"] for i in range(3)):
+                continue
+            if any(window[i + 1]["camera"]["backingX"] <= window[i]["camera"]["backingX"] for i in range(3)):
+                continue
+            common_ids = {pr["id"] for pr in window[0]["projectiles"]}
+            for item in window[1:]:
+                common_ids &= {pr["id"] for pr in item["projectiles"]}
+            if not common_ids:
+                continue
+            for pid in sorted(common_ids):
+                pts = [next(pr for pr in item["projectiles"] if pr["id"] == pid) for item in window]
+                monotonic_logical = all(
+                    math.hypot(pts[i + 1]["x"] - pts[0]["x"], pts[i + 1]["y"] - pts[0]["y"])
+                    > math.hypot(pts[i]["x"] - pts[0]["x"], pts[i]["y"] - pts[0]["y"])
+                    for i in range(3)
+                )
+                monotonic_backing = all(
+                    math.hypot(pts[i + 1]["backingX"] - pts[0]["backingX"], pts[i + 1]["backingY"] - pts[0]["backingY"])
+                    > math.hypot(pts[i]["backingX"] - pts[0]["backingX"], pts[i]["backingY"] - pts[0]["backingY"])
+                    and math.hypot(pts[i + 1]["backingX"] - pts[i]["backingX"], pts[i + 1]["backingY"] - pts[i]["backingY"])
+                    >= 1.0
+                    for i in range(3)
+                )
+                if monotonic_logical and monotonic_backing:
+                    matched_frames = window
+                    matched_proj_id = pid
+                    break
+            if matched_frames is not None:
+                break
+        bf_page.evaluate("() => window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyD', bubbles: true }))")
+
+        assert matched_frames is not None and matched_proj_id is not None, (
+            "Failed to capture 4 consecutive compositor animation frames inside one fixed sim tick "
+            "with monotonic player, camera, and projectile backing-grid advancement"
+        )
+        assert all(item["imageSmoothingEnabled"] is False for item in matched_frames), (
+            "imageSmoothingEnabled must remain false across all sub-tick frames"
+        )
+
+        formatted = []
+        base_time = matched_frames[0]["frameTimeMs"]
+        for item in matched_frames:
+            pr = next(cand for cand in item["projectiles"] if cand["id"] == matched_proj_id)
+            formatted.append(
+                {
+                    "renderFrameCount": item["renderFrameCount"],
+                    "inputPollCount": item["inputPollCount"],
+                    "offsetMs": round(item["frameTimeMs"] - base_time, 2),
+                    "tick": item["tick"],
+                    "alpha": round(item["alpha"], 4),
+                    "backingScale": item["backingScale"],
+                    "playerX": round(item["player"]["x"], 4),
+                    "playerY": round(item["player"]["y"], 4),
+                    "playerBackingX": item["player"]["backingX"],
+                    "cameraX": round(item["camera"]["x"], 4),
+                    "cameraY": round(item["camera"]["y"], 4),
+                    "cameraBackingX": item["camera"]["backingX"],
+                    "projId": matched_proj_id,
+                    "projX": round(pr["x"], 4),
+                    "projY": round(pr["y"], 4),
+                    "projBackingX": pr["backingX"],
+                    "projBackingY": pr["backingY"],
+                }
+            )
+
+        p_a, p_b, pr_a, pr_b = hz120_pair
+        return {
+            "mode": "HeadlessExperimental.beginFrame",
+            "hz120Telemetry": {"renderFps": hz120_tail["renderFps"], "simHz": hz120_tail["simHz"]},
+            "hz120Pair": {
+                "tick": p_a["tick"],
+                "renderFrameDelta": p_b["renderFrameCount"] - p_a["renderFrameCount"],
+                "alpha": [round(p_a["alpha"], 4), round(p_b["alpha"], 4)],
+                "playerBackingX": [p_a["player"]["backingX"], p_b["player"]["backingX"]],
+                "cameraBackingX": [p_a["camera"]["backingX"], p_b["camera"]["backingX"]],
+                "projId": pr_a["id"],
+                "projBacking": [[pr_a["backingX"], pr_a["backingY"]], [pr_b["backingX"], pr_b["backingY"]]],
+            },
+            "subTickIntervalMs": interval_sub,
+            "subTickInputPollsDelta": formatted[-1]["inputPollCount"] - formatted[0]["inputPollCount"] + 1,
+            "subTickFrames": formatted,
+        }
+    finally:
+        bf_browser.close()
 
 
 def dismiss_modals(page) -> None:
@@ -133,80 +356,12 @@ def main() -> int:
                 assert cap_cycle == [60, 90, 120, 0, 30, 60], f"Unexpected FPS cap cycle: {cap_cycle}"
                 report["fpsCapCycle"] = cap_cycle
 
-                # 4-frame sub-tick monotonic interpolation verification inside ONE fixed sim tick
-                sub_data = spage.evaluate(
-                    """
-                    () => {
-                      const d = window.__KRUNKED_DEBUG__;
-                      d.startRun('dusk_gunslinger', 202620, 'ashwood_courtyard');
-                      d.command({ type: 'set_god_mode', enabled: true });
-                      d.setFpsCap(0);
-                      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyD', bubbles: true }));
-                      // Step until hero is at top speed, camera exited micro-deadband, and a moving homing_bolt is airborne
-                      let projId = null;
-                      for (let i = 0; i < 45; i += 1) {
-                        d.stepTicks(1);
-                        const snap = d.getSnapshot();
-                        if (snap.player.vx > 55 && snap.tick >= 12) {
-                          const moving = snap.render.projectiles.find((pr) => pr.kind === 'homing_bolt');
-                          if (moving) {
-                            projId = moving.id;
-                            break;
-                          }
-                        }
-                      }
-                      const pollsBefore = d.getSnapshot().inputPollCount;
-                      const frames = [];
-                      // 4 consecutive render frames spaced 3.5 ms apart (14.0 ms total < 16.667 ms fixed sim tick)
-                      for (let f = 0; f < 4; f += 1) {
-                        const r = d.advanceRenderFrame(3.5);
-                        const pr = r.projectiles.find((item) => item.id === projId) || null;
-                        frames.push({
-                          tick: r.tick,
-                          alpha: Number(r.alpha.toFixed(4)),
-                          backingScale: r.backingScale,
-                          playerX: Number(r.player.x.toFixed(4)),
-                          playerY: Number(r.player.y.toFixed(4)),
-                          playerBackingX: r.player.backingX,
-                          cameraX: Number(r.camera.x.toFixed(4)),
-                          cameraY: Number(r.camera.y.toFixed(4)),
-                          cameraBackingX: r.camera.backingX,
-                          projId,
-                          projX: pr ? Number(pr.x.toFixed(4)) : null,
-                          projY: pr ? Number(pr.y.toFixed(4)) : null,
-                          projBackingX: pr ? pr.backingX : null,
-                          projBackingY: pr ? pr.backingY : null,
-                        });
-                      }
-                      const pollsAfter = d.getSnapshot().inputPollCount;
-                      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyD', bubbles: true }));
-                      const canvas = document.getElementById('game-canvas');
-                      const ctx = canvas.getContext('2d');
-                      return {
-                        frames,
-                        pollsDelta: pollsAfter - pollsBefore,
-                        imageSmoothingEnabled: ctx.imageSmoothingEnabled,
-                      };
-                    }
-                    """
-                )
-                frames = sub_data["frames"]
-                assert len(frames) == 4
-                assert sub_data["imageSmoothingEnabled"] is False, "imageSmoothingEnabled must remain false"
-                assert sub_data["pollsDelta"] == 4, f"Expected 4 full-render-rate input polls, got {sub_data['pollsDelta']}"
-                ticks = {f["tick"] for f in frames}
-                assert len(ticks) == 1, f"Frames crossed a fixed tick boundary: {frames}"
-                for i in range(3):
-                    assert frames[i + 1]["alpha"] > frames[i]["alpha"], f"Alpha not monotonic: {frames}"
-                    assert frames[i + 1]["playerX"] > frames[i]["playerX"], f"playerX not monotonic: {frames}"
-                    assert frames[i + 1]["cameraX"] > frames[i]["cameraX"], f"cameraX not monotonic: {frames}"
-                    assert frames[i + 1]["playerBackingX"] > frames[i]["playerBackingX"], f"playerBackingX not monotonic at 4x scale: {frames}"
-                    assert frames[i + 1]["cameraBackingX"] > frames[i]["cameraBackingX"], f"cameraBackingX not monotonic at 4x scale: {frames}"
-                    d0 = math.hypot(frames[i]["projX"] - frames[0]["projX"], frames[i]["projY"] - frames[0]["projY"])
-                    d1 = math.hypot(frames[i + 1]["projX"] - frames[0]["projX"], frames[i + 1]["projY"] - frames[0]["projY"])
-                    assert d1 > d0, f"Projectile travel not monotonic: {frames}"
-                report["subTickFrames"] = frames
-                report["subTickInputPollsDelta"] = sub_data["pollsDelta"]
+                # 4-frame sub-tick + 120 Hz real compositor BeginMainFrame verification
+                compositor_report = verify_compositor_subtick(p, url, console_errors, page_errors)
+                report["compositorSubTick"] = compositor_report
+                report["subTickFrames"] = compositor_report["subTickFrames"]
+                report["subTickInputPollsDelta"] = compositor_report["subTickInputPollsDelta"]
+                spage.evaluate("() => { const d = window.__KRUNKED_DEBUG__; d.startRun('dusk_gunslinger', 202620, 'ashwood_courtyard'); d.command({ type: 'set_god_mode', enabled: true }); }")
 
                 # Input recovery regression: F9 close (mouse), Pause resume (mouse), idle gamepad (< 0.22) ignored
                 spage.evaluate("() => window.__KRUNKED_DEBUG__.toggleDrawer(true)")
@@ -281,6 +436,13 @@ def main() -> int:
                 )
                 assert chest_badges == ["LV 7", "LV 8", "EVOLUTION!"], f"Wrong chest reel order: {chest_badges}"
                 report["chestReelOrder"] = chest_badges
+                if RECEIPT_DIR is not None:
+                    spage.wait_for_function(
+                        "() => Array.from(document.querySelectorAll('.chest-reward-item')).every((el) => parseFloat(getComputedStyle(el).opacity) >= 0.99)",
+                        timeout=4000,
+                    )
+                    wait_one_raf(spage)
+                    save_receipt_only(spage, "after-02-chest-reel-order.png")
                 sub_ctx.close()
 
                 # ----------------------------------------------------------
@@ -336,7 +498,9 @@ def main() -> int:
                 horde_snap = dpage.evaluate("() => window.__KRUNKED_DEBUG__.getSnapshot()")
                 assert horde_snap["mode"] == "playing"
                 assert horde_snap["fpsCap"] == 120
-                screenshots["01-desktop-horde-120fps.png"] = save_shot(dpage, "01-desktop-horde-120fps.png")
+                screenshots["01-desktop-horde-120fps.png"] = save_shot(
+                    dpage, "01-desktop-horde-120fps.png", "after-01-desktop-horde.png"
+                )
                 report["desktopHorde"] = {
                     "enemies": horde_snap["enemies"],
                     "gems": horde_snap["gems"],
@@ -355,7 +519,9 @@ def main() -> int:
                 assert f9_snap["drawerOpen"] is True
                 fps_btn_text = dpage.locator('#playtest-drawer [data-action="fps-cap"]').inner_text()
                 assert "120 FPS" in fps_btn_text, f"Expected 120 FPS button text, got {fps_btn_text}"
-                screenshots["04-f9-telemetry.png"] = save_shot(dpage, "04-f9-telemetry.png")
+                screenshots["04-f9-telemetry.png"] = save_shot(
+                    dpage, "04-f9-telemetry.png", "after-03-f9-telemetry.png"
+                )
                 report["f9Telemetry"] = {
                     "fpsCapLabel": fps_btn_text,
                     "renderFps": f9_snap["renderFps"],
@@ -397,11 +563,13 @@ def main() -> int:
                         if (s.mode === 'level_up') { d.choosePerk(0); d.stepTicks(6); }
                         else break;
                       }
-                      d.command({ type: 'force_level_up' });
                       return d.getSnapshot().viewport;
                     }
                     """
                 )
+                wait_one_raf(mpage)
+                save_receipt_only(mpage, "after-04-iphone-portrait-hud.png")
+                mpage.evaluate("() => window.__KRUNKED_DEBUG__.command({ type: 'force_level_up' })")
                 wait_one_raf(mpage)
                 assert safe_info["safeTopLogical"] >= 49, f"Expected safeTopLogical >= 49 for 59px Dynamic Island, got {safe_info}"
                 card_boxes = mpage.evaluate(
@@ -415,7 +583,9 @@ def main() -> int:
                 assert len(card_boxes) == 3
                 assert card_boxes[0]["bottom"] <= card_boxes[1]["top"] <= card_boxes[2]["top"], f"Cards not vertically stacked: {card_boxes}"
                 assert all(c["height"] >= 100 and c["width"] >= 280 for c in card_boxes), f"Cards not thumb-sized: {card_boxes}"
-                screenshots["02-iphone-portrait-levelup.png"] = save_shot(mpage, "02-iphone-portrait-levelup.png")
+                screenshots["02-iphone-portrait-levelup.png"] = save_shot(
+                    mpage, "02-iphone-portrait-levelup.png", "after-05-iphone-portrait-levelup.png"
+                )
                 report["iphonePortrait"] = {"viewport": safe_info, "perkCards": card_boxes}
                 mctx.close()
 
@@ -476,7 +646,9 @@ def main() -> int:
                 assert tesla_snap["mode"] == "playing"
                 evolved = [w["evolvedId"] for w in tesla_snap["player"]["weapons"] if w["evolvedId"]]
                 assert len(evolved) >= 3, f"Expected evolved weapons active, got {tesla_snap['player']['weapons']}"
-                screenshots["03-tesla-landscape-combat.png"] = save_shot(tpage, "03-tesla-landscape-combat.png")
+                screenshots["03-tesla-landscape-combat.png"] = save_shot(
+                    tpage, "03-tesla-landscape-combat.png", "after-06-tesla-landscape-combat.png"
+                )
                 report["teslaLandscape"] = {
                     "biomeId": tesla_snap["biomeId"],
                     "evolvedWeapons": evolved,

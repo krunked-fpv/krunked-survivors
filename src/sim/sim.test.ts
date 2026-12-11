@@ -13,6 +13,7 @@ import {
   JUICE_CURVES,
   PASSIVE_RELICS,
   UNIT_SCALE,
+  WAVE_TIMELINE,
   hasSprite,
   isDisallowedGrassGreenHex,
   xpRequiredForNextLevel,
@@ -442,10 +443,30 @@ describe('Wave 1 deterministic simulation', () => {
     assert.equal(state.chests[0]?.spriteKey, 'chest.arcane');
   });
 
-  it('reaches victory strictly under 12 minutes without mutating the frozen contract limit', () => {
+  it('aligns stage victory with frozen UNIT_SCALE.stageTimeLimitSec so live minutes 11-15 remain reachable', () => {
     const dt = DISPLAY_CONTRACT.fixedTickDtSec;
     assert.equal(UNIT_SCALE.stageTimeLimitSec, 1800);
-    assert.ok(STAGE_VICTORY_TIME_SEC > 600 && STAGE_VICTORY_TIME_SEC < 720);
+    assert.equal(STAGE_VICTORY_TIME_SEC, 1800);
+
+    // Minutes 11 through 15 stay in active playing mode and fire their oracle milestones
+    for (const minute of [11, 12, 13, 14, 15]) {
+      const mRng = createSeededRng(1200 + minute);
+      const mState = startRun('lantern_knight', mRng);
+      mState.godMode = true;
+      mState.enemies = [];
+      mState.player.weapons = [];
+      mState.elapsedSec = minute * 60 - dt * 0.5;
+      mState.wave.lastMinuteTriggered = minute - 1;
+      stepSim(mState, makeInput(), dt, mRng);
+      assert.equal(mState.mode, 'playing', `minute ${minute} must remain playable`);
+      assert.equal(mState.wave.lastMinuteTriggered, minute);
+      const spec = WAVE_TIMELINE[minute]!;
+      const delayedCount = spec.swarmEvents.filter((ev) => ev.delayMs > 0).length;
+      assert.equal(mState.wave.scheduledEvents.length, delayedCount, `minute ${minute} scheduled swarm count`);
+      if (minute === 15) {
+        assert.ok(mState.enemies.some((e) => e.bossRole === 'stage_boss'), 'minute 15 stage boss must spawn');
+      }
+    }
 
     const rng = createSeededRng(1212);
     const state = startRun('lantern_knight', rng);
@@ -455,12 +476,149 @@ describe('Wave 1 deterministic simulation', () => {
 
     stepSim(state, makeInput(), dt, rng);
     assert.equal(state.mode, 'victory');
-    assert.ok(state.elapsedSec < 720, `expected victory elapsedSec < 720, got ${state.elapsedSec}`);
+    assert.ok(state.elapsedSec >= STAGE_VICTORY_TIME_SEC);
 
     const warpRng = createSeededRng(1313);
     const warpState = startRun('lantern_knight', warpRng);
-    applyPlaytestCommand(warpState, { type: 'warp_minute', deltaMinutes: 20 }, warpRng);
+    applyPlaytestCommand(warpState, { type: 'warp_minute', deltaMinutes: 35 }, warpRng);
     assert.equal(warpState.elapsedSec, STAGE_VICTORY_TIME_SEC);
+  });
+
+  it('executes oracle swarm event delays, repeats, concurrent tracks, and ring encirclement duration TTLs', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+
+    // Minute 2: swarm_rush { delayMs: 5000, repeat: 2, chancePct: 100 } -> 3 bursts at +5s, +10s, +15s
+    const rushRng = createSeededRng(5202);
+    const rushState = startRun('lantern_knight', rushRng);
+    rushState.godMode = true;
+    rushState.enemies = [];
+    rushState.player.weapons = [];
+    rushState.elapsedSec = 120;
+    rushState.wave.lastMinuteTriggered = 1;
+    rushState.wave.spawnTimerSec = 999;
+
+    const triggerOffsets: number[] = [];
+    for (let tick = 0; tick <= 960; tick += 1) {
+      rushState.wave.spawnTimerSec = 999;
+      const beforeCount = rushState.enemies.length;
+      stepSim(rushState, makeInput(), dt, rushRng);
+      if (rushState.enemies.length > beforeCount) {
+        triggerOffsets.push(tick);
+      }
+    }
+    assert.deepEqual(triggerOffsets, [300, 600, 900], `expected minute-2 rush ticks at +5/10/15s, got ${triggerOffsets}`);
+    assert.equal(rushState.wave.scheduledEvents.length, 0);
+
+    // Minute 5: ring_encirclement { delayMs: 0, durationMs: 30000, repeat: 0, chancePct: 0 }
+    const ringRng = createSeededRng(5205);
+    const ringState = startRun('lantern_knight', ringRng);
+    ringState.godMode = true;
+    ringState.enemies = [];
+    ringState.player.weapons = [];
+    ringState.elapsedSec = 300;
+    ringState.wave.lastMinuteTriggered = 4;
+    ringState.wave.spawnTimerSec = 999;
+    stepSim(ringState, makeInput(), dt, ringRng);
+
+    const ringIds = new Set(ringState.enemies.filter((e) => e.bossRole === null).map((e) => e.id));
+    assert.equal(ringIds.size, 16, 'expected 16 offscreen encirclement enemies at minute 5');
+    for (let tick = 1; tick < 1799; tick += 1) {
+      ringState.wave.spawnTimerSec = 999;
+      stepSim(ringState, makeInput(), dt, ringRng);
+    }
+    assert.equal(
+      ringState.enemies.filter((e) => ringIds.has(e.id)).length,
+      16,
+      'ring enemies must remain active until full 30000 ms duration elapses',
+    );
+    ringState.wave.spawnTimerSec = 999;
+    stepSim(ringState, makeInput(), dt, ringRng);
+    assert.equal(
+      ringState.enemies.filter((e) => ringIds.has(e.id)).length,
+      0,
+      'ring enemies must despawn cleanly after 30000 ms duration',
+    );
+    assert.equal(ringState.kills, 0, 'despawning ring enemies must not award kill credit');
+    assert.equal(ringState.gems.length, 0, 'despawning ring enemies must not drop XP gems');
+    assert.ok(ringState.enemies.some((e) => e.bossRole === 'heavy_warden'), 'minute-5 warden boss must persist');
+
+    // Minute 13: dual concurrent swarm_rush schedules preserved without clobbering timers
+    const dualRng = createSeededRng(5213);
+    const dualState = startRun('lantern_knight', dualRng);
+    dualState.godMode = true;
+    dualState.enemies = [];
+    dualState.player.weapons = [];
+    dualState.elapsedSec = 780;
+    dualState.wave.lastMinuteTriggered = 12;
+    stepSim(dualState, makeInput(), dt, dualRng);
+    assert.deepEqual(
+      dualState.wave.scheduledEvents.map((ev) => ({ delaySec: ev.delaySec, triggers: ev.triggersRemaining })),
+      [
+        { delaySec: 1.2, triggers: 21 },
+        { delaySec: 2.3, triggers: 21 },
+      ],
+    );
+  });
+
+  it('keeps weapon cooldown ticks independent of volley repeats and starts orbit_blades cooldown on launch', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+
+    const recordSpawnTicks = (weaponId: WeaponId, level: number, evolvedPassive: PassiveId | null, totalTicks: number) => {
+      const rng = createSeededRng(6100 + level);
+      const state = startRun('lantern_knight', rng);
+      state.godMode = true;
+      state.enemies = [];
+      state.player.weapons = [];
+      state.player.passives = [];
+      grantWeaponToPlayer(state, weaponId, level);
+      if (evolvedPassive) {
+        grantPassiveToPlayer(state, evolvedPassive, 1);
+        openChestReveal(state, 'standard_late', 1, rng);
+        dismissChestReveal(state, rng);
+        state.hitStop.remainingSec = 0;
+        state.player.weapons[0]!.cooldownSec = 0.05;
+      } else {
+        state.player.weapons[0]!.cooldownSec = 0.05;
+      }
+      const seen = new Set<number>();
+      const spawnTicks: number[] = [];
+      for (let tick = 1; tick <= totalTicks; tick += 1) {
+        state.wave.spawnTimerSec = 999;
+        stepSim(state, makeInput(), dt, rng);
+        for (const proj of state.projectiles) {
+          if (proj.weaponId === weaponId && !seen.has(proj.id)) {
+            seen.add(proj.id);
+            spawnTicks.push(tick);
+          }
+        }
+      }
+      return spawnTicks;
+    };
+
+    // homing_bolt Lv8: cooldownMs=1000 (60 ticks), amount=4, repeatIntervalMs=100 (6 ticks)
+    const boltTicks = recordSpawnTicks('homing_bolt', 8, null, 200);
+    assert.deepEqual(boltTicks.slice(0, 12), [3, 9, 15, 21, 63, 69, 75, 81, 123, 129, 135, 141]);
+
+    // cinder_trail Lv8: cooldownMs=4500 (270 ticks), amount=4, repeatIntervalMs=300 (18 ticks)
+    const cinderTicks = recordSpawnTicks('cinder_trail', 8, null, 340);
+    assert.deepEqual(cinderTicks.slice(0, 8), [3, 21, 39, 57, 273, 291, 309, 327]);
+
+    // tempest_spire Lv1: cooldownMs=4500 (270 ticks), amount=6 (+1 Echo Prism = 7), repeatIntervalMs=0 (simultaneous)
+    const spireTicks = recordSpawnTicks('storm_strike', 8, 'echo_prism', 280);
+    assert.deepEqual(spireTicks.slice(0, 7), [3, 3, 3, 3, 3, 3, 3]);
+    assert.deepEqual(spireTicks.slice(14, 21), [273, 273, 273, 273, 273, 273, 273]);
+
+    // starfall_barrage Lv1: cooldownMs=500 * 0.92 (1 Chrono Tome) = 460 ms (27.6 ticks), amount=4, repeatIntervalMs=100 (6 ticks)
+    const starTicks = recordSpawnTicks('homing_bolt', 8, 'chrono_tome', 180);
+    const volleyStarts = [starTicks[0]!, starTicks[4]!, starTicks[8]!, starTicks[12]!, starTicks[16]!];
+    const avgVolleyMs = ((volleyStarts[4]! - volleyStarts[0]!) / 4) * dt * 1000;
+    assert.ok(Math.abs(avgVolleyMs - 460) <= 5, `expected starfall_barrage volley avg ~460 ms, got ${avgVolleyMs.toFixed(2)} ms`);
+
+    // orbit_blades Lv1 (3000 ms cd / 3000 ms dur) & Lv8 (3000 ms cd / 4000 ms dur): re-launches every 180 ticks
+    const orbitLv1 = recordSpawnTicks('orbit_blades', 1, null, 380);
+    assert.deepEqual(orbitLv1, [3, 183, 363]);
+    const orbitLv8 = recordSpawnTicks('orbit_blades', 8, null, 380);
+    assert.deepEqual(orbitLv8, [3, 3, 3, 3, 183, 183, 183, 183, 363, 363, 363, 363]);
   });
 
   it('spawns periodic enemies, rushes, rings, and recycled stragglers outside landscape and portrait viewports', () => {

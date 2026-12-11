@@ -3,9 +3,11 @@ import type {
   BossRole,
   ChestItemCount,
   ChestProfileId,
+  EnemyArchetype,
   EvolutionId,
   InterpolatedTransform,
   PassiveId,
+  SwarmEventKind,
   WeaponId,
 } from '../contracts/index.ts';
 import type { BiomeId } from './biomes.ts';
@@ -48,6 +50,8 @@ export interface WeaponSlotState {
   evolvedId: EvolutionId | null;
   cooldownSec: number;
   pendingRepeats: number;
+  volleyTotal: number;
+  repeatIntervalSec: number;
   repeatTimerSec: number;
   orbitPhase: number;
   orbitActiveSec: number;
@@ -114,6 +118,7 @@ export interface EnemyEntity extends InterpolatedTransform {
   hitFlashCrit: boolean;
   hitWhiteTicks: number;
   freezeSec: number;
+  despawnSec: number;
   walkPhase: number;
 }
 
@@ -265,12 +270,23 @@ export interface ChestRevealState {
   readonly hasEvolution: boolean;
 }
 
+export interface ScheduledSwarmEvent {
+  kind: SwarmEventKind;
+  archetype: EnemyArchetype;
+  delaySec: number;
+  timerSec: number;
+  durationSec: number;
+  triggersRemaining: number;
+  chancePct: number;
+}
+
 export interface WaveTrackerState {
   lastMinuteTriggered: number;
   spawnTimerSec: number;
   propSpawnTimerSec: number;
   rushRemaining: number;
   rushTimerSec: number;
+  scheduledEvents: ScheduledSwarmEvent[];
   globalFreezeSec: number;
 }
 

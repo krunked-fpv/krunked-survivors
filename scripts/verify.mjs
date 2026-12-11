@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 
-const steps = ['typecheck', 'test', 'build'];
+const steps = ['typecheck', 'test', 'build', 'check:boundaries'];
 const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
 for (const script of steps) {

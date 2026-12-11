@@ -3,6 +3,7 @@
     "typecheck",
     "test",
     "build",
+    "check:boundaries",
     "verify"
   ]
 }

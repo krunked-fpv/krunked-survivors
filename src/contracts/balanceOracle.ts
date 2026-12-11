@@ -12,6 +12,9 @@
  *   (`prism_lens` -> `absolute_zero`) for uniform progression UI handling.
  * - `lodestone_ring` preserves compounding multipliers `[0.5, 0.33, 0.25, 0.2, 0.33]`
  *   yielding clean total pickup radii of `1.5x, 2.0x, 2.5x, 3.0x, 4.0x`.
+ * - Each entry in `EVOLVED_WEAPONS` stores its unlock baseline at `levels[0]`
+ *   (aliased as `stats` for single-tier compatibility) followed by deterministic
+ *   clean-room mastery curve points across levels 1–8 for uniform scaling.
  */
 
 /** Recursively applies `Object.freeze` to lock runtime contracts against mutation. */
@@ -188,7 +191,10 @@ export interface EvolvedWeaponSpec {
   readonly poolLimit: number;
   readonly critChance: number;
   readonly critMultiplier: number;
+  /** Unlock baseline stats (identical to `levels[0]`). */
   readonly stats: WeaponLevelCurvePoint;
+  /** Cumulative level 1–8 cooldown, amount, area, speed, pierce, duration, and knockback curve. */
+  readonly levels: readonly WeaponLevelCurvePoint[];
   readonly traits: EvolutionTraitFlags;
 }
 
@@ -526,9 +532,22 @@ export const PASSIVE_RELICS: Readonly<Record<PassiveId, PassiveRelicSpec>> = dee
   lodestone_ring: { id: 'lodestone_ring', name: 'Lodestone Ring', stat: 'magnet', stackMode: 'multiplicative', maxLevel: 5, rarityWeight: 100, perLevelDeltas: [0.5, 0.33, 0.25, 0.2, 0.33] },
 });
 
-/** Eight original evolved weapons unlocked when a core weapon hits Lv8 with its paired relic. */
+function makeEvolvedWeaponSpec(
+  spec: Omit<EvolvedWeaponSpec, 'stats'>,
+): EvolvedWeaponSpec {
+  return {
+    ...spec,
+    stats: spec.levels[0]!,
+  };
+}
+
+/**
+ * Eight original evolved weapons unlocked when a core weapon hits Lv8 with its paired relic.
+ * `levels[0]` (also exposed as `stats`) locks the unlock baseline; `levels[1..7]` provide
+ * clean-room level 2–8 mastery progression across every frozen combat stat axis.
+ */
 export const EVOLVED_WEAPONS: Readonly<Record<EvolutionId, EvolvedWeaponSpec>> = deepFreeze({
-  crimson_lash: {
+  crimson_lash: makeEvolvedWeaponSpec({
     id: 'crimson_lash',
     name: 'Crimson Lash',
     baseWeaponId: 'arc_whip',
@@ -536,10 +555,19 @@ export const EVOLVED_WEAPONS: Readonly<Record<EvolutionId, EvolvedWeaponSpec>> =
     poolLimit: 30,
     critChance: 0.1,
     critMultiplier: 2,
-    stats: { level: 1, powerUnits: 4, damage: 40, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.3, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+    levels: [
+      { level: 1, powerUnits: 4, damage: 40, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.3, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 4.5, damage: 45, cooldownMs: 1300, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.35, speedMul: 1.05, pierce: -1, durationMs: 0, knockback: 1.1, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 5, damage: 50, cooldownMs: 1250, repeatIntervalMs: 95, hitboxDelayMs: 0, amount: 3, areaMul: 1.4, speedMul: 1.05, pierce: -1, durationMs: 0, knockback: 1.2, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 5.5, damage: 55, cooldownMs: 1200, repeatIntervalMs: 95, hitboxDelayMs: 0, amount: 3, areaMul: 1.45, speedMul: 1.1, pierce: -1, durationMs: 0, knockback: 1.2, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 6, damage: 60, cooldownMs: 1150, repeatIntervalMs: 90, hitboxDelayMs: 0, amount: 3, areaMul: 1.5, speedMul: 1.15, pierce: -1, durationMs: 0, knockback: 1.3, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 6.5, damage: 65, cooldownMs: 1100, repeatIntervalMs: 90, hitboxDelayMs: 0, amount: 4, areaMul: 1.55, speedMul: 1.15, pierce: -1, durationMs: 0, knockback: 1.4, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 7, damage: 70, cooldownMs: 1050, repeatIntervalMs: 85, hitboxDelayMs: 0, amount: 4, areaMul: 1.6, speedMul: 1.2, pierce: -1, durationMs: 0, knockback: 1.5, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 8, damage: 80, cooldownMs: 1000, repeatIntervalMs: 80, hitboxDelayMs: 0, amount: 4, areaMul: 1.7, speedMul: 1.25, pierce: -1, durationMs: 0, knockback: 1.6, freezeDurationMs: 0 },
+    ],
     traits: { lifestealPerProc: 8, continuousOrbit: false, followsPlayer: false, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
-  },
-  starfall_barrage: {
+  }),
+  starfall_barrage: makeEvolvedWeaponSpec({
     id: 'starfall_barrage',
     name: 'Starfall Barrage',
     baseWeaponId: 'homing_bolt',
@@ -547,10 +575,19 @@ export const EVOLVED_WEAPONS: Readonly<Record<EvolutionId, EvolvedWeaponSpec>> =
     poolLimit: 60,
     critChance: 0,
     critMultiplier: 1,
-    stats: { level: 1, powerUnits: 3, damage: 30, cooldownMs: 500, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 4, areaMul: 1, speedMul: 2, pierce: 2, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+    levels: [
+      { level: 1, powerUnits: 3, damage: 30, cooldownMs: 500, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 4, areaMul: 1, speedMul: 2, pierce: 2, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 3.4, damage: 34, cooldownMs: 475, repeatIntervalMs: 95, hitboxDelayMs: 0, amount: 4, areaMul: 1.05, speedMul: 2.05, pierce: 2, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 3.8, damage: 38, cooldownMs: 450, repeatIntervalMs: 90, hitboxDelayMs: 0, amount: 5, areaMul: 1.05, speedMul: 2.1, pierce: 3, durationMs: 0, knockback: 1.1, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 4.2, damage: 42, cooldownMs: 425, repeatIntervalMs: 85, hitboxDelayMs: 0, amount: 5, areaMul: 1.1, speedMul: 2.15, pierce: 3, durationMs: 0, knockback: 1.1, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 4.6, damage: 46, cooldownMs: 400, repeatIntervalMs: 80, hitboxDelayMs: 0, amount: 6, areaMul: 1.15, speedMul: 2.2, pierce: 3, durationMs: 0, knockback: 1.2, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 5, damage: 50, cooldownMs: 375, repeatIntervalMs: 75, hitboxDelayMs: 0, amount: 6, areaMul: 1.15, speedMul: 2.3, pierce: 4, durationMs: 0, knockback: 1.2, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 5.5, damage: 55, cooldownMs: 350, repeatIntervalMs: 70, hitboxDelayMs: 0, amount: 7, areaMul: 1.2, speedMul: 2.4, pierce: 4, durationMs: 0, knockback: 1.3, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 6, damage: 60, cooldownMs: 325, repeatIntervalMs: 65, hitboxDelayMs: 0, amount: 8, areaMul: 1.25, speedMul: 2.5, pierce: 5, durationMs: 0, knockback: 1.4, freezeDurationMs: 0 },
+    ],
     traits: { lifestealPerProc: 0, continuousOrbit: false, followsPlayer: false, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
-  },
-  aegis_gyre: {
+  }),
+  aegis_gyre: makeEvolvedWeaponSpec({
     id: 'aegis_gyre',
     name: 'Aegis Gyre',
     baseWeaponId: 'orbit_blades',
@@ -558,10 +595,19 @@ export const EVOLVED_WEAPONS: Readonly<Record<EvolutionId, EvolvedWeaponSpec>> =
     poolLimit: 50,
     critChance: 0,
     critMultiplier: 1,
-    stats: { level: 1, powerUnits: 3, damage: 30, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 4, areaMul: 1.75, speedMul: 1.5, pierce: -1, durationMs: 3000, knockback: 4, freezeDurationMs: 0 },
+    levels: [
+      { level: 1, powerUnits: 3, damage: 30, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 4, areaMul: 1.75, speedMul: 1.5, pierce: -1, durationMs: 3000, knockback: 4, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 3.5, damage: 35, cooldownMs: 2900, repeatIntervalMs: 0, hitboxDelayMs: 1650, amount: 5, areaMul: 1.8, speedMul: 1.6, pierce: -1, durationMs: 3250, knockback: 4.2, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 4, damage: 40, cooldownMs: 2800, repeatIntervalMs: 0, hitboxDelayMs: 1600, amount: 5, areaMul: 1.85, speedMul: 1.7, pierce: -1, durationMs: 3500, knockback: 4.4, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 4.5, damage: 45, cooldownMs: 2700, repeatIntervalMs: 0, hitboxDelayMs: 1550, amount: 6, areaMul: 1.9, speedMul: 1.8, pierce: -1, durationMs: 3750, knockback: 4.6, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 5, damage: 50, cooldownMs: 2600, repeatIntervalMs: 0, hitboxDelayMs: 1500, amount: 6, areaMul: 2, speedMul: 1.9, pierce: -1, durationMs: 4000, knockback: 4.8, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 5.5, damage: 55, cooldownMs: 2500, repeatIntervalMs: 0, hitboxDelayMs: 1450, amount: 7, areaMul: 2.05, speedMul: 2, pierce: -1, durationMs: 4250, knockback: 5, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 6, damage: 60, cooldownMs: 2400, repeatIntervalMs: 0, hitboxDelayMs: 1400, amount: 7, areaMul: 2.15, speedMul: 2.1, pierce: -1, durationMs: 4500, knockback: 5.2, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 6.5, damage: 65, cooldownMs: 2300, repeatIntervalMs: 0, hitboxDelayMs: 1350, amount: 8, areaMul: 2.25, speedMul: 2.2, pierce: -1, durationMs: 4750, knockback: 5.5, freezeDurationMs: 0 },
+    ],
     traits: { lifestealPerProc: 0, continuousOrbit: true, followsPlayer: true, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
-  },
-  eclipse_disc: {
+  }),
+  eclipse_disc: makeEvolvedWeaponSpec({
     id: 'eclipse_disc',
     name: 'Eclipse Disc',
     baseWeaponId: 'boomerang_cleaver',
@@ -569,10 +615,19 @@ export const EVOLVED_WEAPONS: Readonly<Record<EvolutionId, EvolvedWeaponSpec>> =
     poolLimit: 20,
     critChance: 0.1,
     critMultiplier: 2.5,
-    stats: { level: 1, powerUnits: 7.7, damage: 77, cooldownMs: 3300, repeatIntervalMs: 500, hitboxDelayMs: 0, amount: 1, areaMul: 1.2, speedMul: 2, pierce: -1, durationMs: 0, knockback: 6, freezeDurationMs: 0 },
+    levels: [
+      { level: 1, powerUnits: 7.7, damage: 77, cooldownMs: 3300, repeatIntervalMs: 500, hitboxDelayMs: 0, amount: 1, areaMul: 1.2, speedMul: 2, pierce: -1, durationMs: 0, knockback: 6, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 8.5, damage: 85, cooldownMs: 3150, repeatIntervalMs: 475, hitboxDelayMs: 0, amount: 1, areaMul: 1.25, speedMul: 2.05, pierce: -1, durationMs: 0, knockback: 6.2, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 9.3, damage: 93, cooldownMs: 3000, repeatIntervalMs: 450, hitboxDelayMs: 0, amount: 2, areaMul: 1.3, speedMul: 2.1, pierce: -1, durationMs: 0, knockback: 6.5, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 10.1, damage: 101, cooldownMs: 2850, repeatIntervalMs: 425, hitboxDelayMs: 0, amount: 2, areaMul: 1.35, speedMul: 2.2, pierce: -1, durationMs: 0, knockback: 6.7, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 11, damage: 110, cooldownMs: 2700, repeatIntervalMs: 400, hitboxDelayMs: 0, amount: 2, areaMul: 1.4, speedMul: 2.25, pierce: -1, durationMs: 0, knockback: 7, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 12, damage: 120, cooldownMs: 2550, repeatIntervalMs: 375, hitboxDelayMs: 0, amount: 3, areaMul: 1.45, speedMul: 2.35, pierce: -1, durationMs: 0, knockback: 7.3, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 13, damage: 130, cooldownMs: 2400, repeatIntervalMs: 350, hitboxDelayMs: 0, amount: 3, areaMul: 1.5, speedMul: 2.4, pierce: -1, durationMs: 0, knockback: 7.6, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 14, damage: 140, cooldownMs: 2250, repeatIntervalMs: 325, hitboxDelayMs: 0, amount: 4, areaMul: 1.6, speedMul: 2.5, pierce: -1, durationMs: 0, knockback: 8, freezeDurationMs: 0 },
+    ],
     traits: { lifestealPerProc: 0, continuousOrbit: false, followsPlayer: false, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
-  },
-  tempest_spire: {
+  }),
+  tempest_spire: makeEvolvedWeaponSpec({
     id: 'tempest_spire',
     name: 'Tempest Spire',
     baseWeaponId: 'storm_strike',
@@ -580,10 +635,19 @@ export const EVOLVED_WEAPONS: Readonly<Record<EvolutionId, EvolvedWeaponSpec>> =
     poolLimit: 70,
     critChance: 0,
     critMultiplier: 1,
-    stats: { level: 1, powerUnits: 6.5, damage: 65, cooldownMs: 4500, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 6, areaMul: 4, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+    levels: [
+      { level: 1, powerUnits: 6.5, damage: 65, cooldownMs: 4500, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 6, areaMul: 4, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 7.2, damage: 72, cooldownMs: 4300, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 7, areaMul: 4.2, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0.2, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 8, damage: 80, cooldownMs: 4100, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 7, areaMul: 4.4, speedMul: 1.05, pierce: -1, durationMs: 0, knockback: 0.2, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 8.8, damage: 88, cooldownMs: 3900, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 8, areaMul: 4.6, speedMul: 1.05, pierce: -1, durationMs: 0, knockback: 0.4, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 9.6, damage: 96, cooldownMs: 3700, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 8, areaMul: 4.8, speedMul: 1.1, pierce: -1, durationMs: 0, knockback: 0.4, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 10.4, damage: 104, cooldownMs: 3500, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 9, areaMul: 5, speedMul: 1.1, pierce: -1, durationMs: 0, knockback: 0.6, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 11.2, damage: 112, cooldownMs: 3300, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 9, areaMul: 5.2, speedMul: 1.15, pierce: -1, durationMs: 0, knockback: 0.8, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 12, damage: 120, cooldownMs: 3100, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 10, areaMul: 5.5, speedMul: 1.2, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+    ],
     traits: { lifestealPerProc: 0, continuousOrbit: false, followsPlayer: false, doubleStrikeDelayMs: 450, shatterHpRatio: 0 },
-  },
-  absolute_zero: {
+  }),
+  absolute_zero: makeEvolvedWeaponSpec({
     id: 'absolute_zero',
     name: 'Absolute Zero',
     baseWeaponId: 'frost_nova',
@@ -591,10 +655,19 @@ export const EVOLVED_WEAPONS: Readonly<Record<EvolutionId, EvolvedWeaponSpec>> =
     poolLimit: 10,
     critChance: 0,
     critMultiplier: 1,
-    stats: { level: 1, powerUnits: 0, damage: 0, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 6000, knockback: 0, freezeDurationMs: 6000 },
+    levels: [
+      { level: 1, powerUnits: 0, damage: 0, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 6000, knockback: 0, freezeDurationMs: 6000 },
+      { level: 2, powerUnits: 0, damage: 0, cooldownMs: 950, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1.1, speedMul: 1.05, pierce: -1, durationMs: 6500, knockback: 0, freezeDurationMs: 6500 },
+      { level: 3, powerUnits: 0, damage: 0, cooldownMs: 900, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1.2, speedMul: 1.05, pierce: -1, durationMs: 7000, knockback: 0, freezeDurationMs: 7000 },
+      { level: 4, powerUnits: 0, damage: 0, cooldownMs: 850, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 2, areaMul: 1.25, speedMul: 1.1, pierce: -1, durationMs: 7500, knockback: 0, freezeDurationMs: 7500 },
+      { level: 5, powerUnits: 0, damage: 0, cooldownMs: 800, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 2, areaMul: 1.35, speedMul: 1.15, pierce: -1, durationMs: 8000, knockback: 0, freezeDurationMs: 8000 },
+      { level: 6, powerUnits: 0, damage: 0, cooldownMs: 750, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 2, areaMul: 1.45, speedMul: 1.15, pierce: -1, durationMs: 8500, knockback: 0, freezeDurationMs: 8500 },
+      { level: 7, powerUnits: 0, damage: 0, cooldownMs: 700, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 2, areaMul: 1.55, speedMul: 1.2, pierce: -1, durationMs: 9000, knockback: 0, freezeDurationMs: 9000 },
+      { level: 8, powerUnits: 0, damage: 0, cooldownMs: 650, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 3, areaMul: 1.65, speedMul: 1.25, pierce: -1, durationMs: 9500, knockback: 0, freezeDurationMs: 9500 },
+    ],
     traits: { lifestealPerProc: 0, continuousOrbit: false, followsPlayer: false, doubleStrikeDelayMs: 0, shatterHpRatio: 0.5 },
-  },
-  sanctum_pulse: {
+  }),
+  sanctum_pulse: makeEvolvedWeaponSpec({
     id: 'sanctum_pulse',
     name: 'Sanctum Pulse',
     baseWeaponId: 'ward_aura',
@@ -602,10 +675,19 @@ export const EVOLVED_WEAPONS: Readonly<Record<EvolutionId, EvolvedWeaponSpec>> =
     poolLimit: 50,
     critChance: 0,
     critMultiplier: 1,
-    stats: { level: 1, powerUnits: 2, damage: 20, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 3, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+    levels: [
+      { level: 1, powerUnits: 2, damage: 20, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 3, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 2.3, damage: 23, cooldownMs: 950, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 3.15, speedMul: 1, pierce: -1, durationMs: 1400, knockback: 0.2, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 2.6, damage: 26, cooldownMs: 900, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 3.3, speedMul: 1, pierce: -1, durationMs: 1500, knockback: 0.3, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 2.9, damage: 29, cooldownMs: 850, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 3.45, speedMul: 1.05, pierce: -1, durationMs: 1600, knockback: 0.4, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 3.2, damage: 32, cooldownMs: 800, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 3.6, speedMul: 1.05, pierce: -1, durationMs: 1700, knockback: 0.5, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 3.6, damage: 36, cooldownMs: 750, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 3.75, speedMul: 1.1, pierce: -1, durationMs: 1800, knockback: 0.6, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 4, damage: 40, cooldownMs: 700, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 3.9, speedMul: 1.1, pierce: -1, durationMs: 1900, knockback: 0.8, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 4.5, damage: 45, cooldownMs: 650, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 4.1, speedMul: 1.15, pierce: -1, durationMs: 2000, knockback: 1, freezeDurationMs: 0 },
+    ],
     traits: { lifestealPerProc: 1, continuousOrbit: false, followsPlayer: true, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
-  },
-  inferno_wake: {
+  }),
+  inferno_wake: makeEvolvedWeaponSpec({
     id: 'inferno_wake',
     name: 'Inferno Wake',
     baseWeaponId: 'cinder_trail',
@@ -613,9 +695,18 @@ export const EVOLVED_WEAPONS: Readonly<Record<EvolutionId, EvolvedWeaponSpec>> =
     poolLimit: 30,
     critChance: 0,
     critMultiplier: 1,
-    stats: { level: 1, powerUnits: 4, damage: 40, cooldownMs: 4000, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 4, areaMul: 2, speedMul: 1, pierce: -1, durationMs: 4000, knockback: 0, freezeDurationMs: 0 },
+    levels: [
+      { level: 1, powerUnits: 4, damage: 40, cooldownMs: 4000, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 4, areaMul: 2, speedMul: 1, pierce: -1, durationMs: 4000, knockback: 0, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 4.5, damage: 45, cooldownMs: 3850, repeatIntervalMs: 290, hitboxDelayMs: 480, amount: 4, areaMul: 2.1, speedMul: 1.05, pierce: -1, durationMs: 4250, knockback: 0, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 5, damage: 50, cooldownMs: 3700, repeatIntervalMs: 280, hitboxDelayMs: 460, amount: 5, areaMul: 2.2, speedMul: 1.05, pierce: -1, durationMs: 4500, knockback: 0, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 5.6, damage: 56, cooldownMs: 3550, repeatIntervalMs: 270, hitboxDelayMs: 440, amount: 5, areaMul: 2.35, speedMul: 1.1, pierce: -1, durationMs: 4750, knockback: 0, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 6.2, damage: 62, cooldownMs: 3400, repeatIntervalMs: 260, hitboxDelayMs: 420, amount: 6, areaMul: 2.45, speedMul: 1.15, pierce: -1, durationMs: 5000, knockback: 0, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 6.8, damage: 68, cooldownMs: 3250, repeatIntervalMs: 250, hitboxDelayMs: 400, amount: 6, areaMul: 2.6, speedMul: 1.15, pierce: -1, durationMs: 5250, knockback: 0, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 7.4, damage: 74, cooldownMs: 3100, repeatIntervalMs: 240, hitboxDelayMs: 380, amount: 7, areaMul: 2.75, speedMul: 1.2, pierce: -1, durationMs: 5500, knockback: 0, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 8, damage: 80, cooldownMs: 2950, repeatIntervalMs: 230, hitboxDelayMs: 360, amount: 8, areaMul: 2.9, speedMul: 1.25, pierce: -1, durationMs: 5750, knockback: 0, freezeDurationMs: 0 },
+    ],
     traits: { lifestealPerProc: 0, continuousOrbit: false, followsPlayer: true, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
-  },
+  }),
 });
 
 export const JUICE_CURVES = deepFreeze({
@@ -707,6 +798,16 @@ export function getWaveForTimeSec(elapsedSec: number): WaveMinuteSpec {
 /** Returns cumulative stats for a core weapon at level `1..8` (clamped). */
 export function getWeaponLevelStats(weaponId: WeaponId, level: number): WeaponLevelCurvePoint {
   const spec = CORE_WEAPONS[weaponId];
+  const idx = Math.max(0, Math.min(spec.levels.length - 1, Math.floor(level) - 1));
+  return spec.levels[idx]!;
+}
+
+/** Returns cumulative stats for an evolved weapon at level `1..8` (clamped). */
+export function getEvolutionLevelStats(
+  evolutionId: EvolutionId,
+  level: number,
+): WeaponLevelCurvePoint {
+  const spec = EVOLVED_WEAPONS[evolutionId];
   const idx = Math.max(0, Math.min(spec.levels.length - 1, Math.floor(level) - 1));
   return spec.levels[idx]!;
 }

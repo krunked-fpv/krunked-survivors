@@ -4,15 +4,16 @@ Clean-room browser horde-survivor built with strict TypeScript and Vite, targeti
 
 ## Quick Start & Gate Scripts
 
-Gate configuration in `.krunked-gate.json` declares strictly top-level `npmScripts` (`typecheck`, `test`, `build`, `verify`).
+Gate configuration in `.krunked-gate.json` declares strictly top-level `npmScripts` (`typecheck`, `test`, `build`, `check:boundaries`, `verify`).
 
 ```bash
 npm install
-npm run typecheck   # tsc --noEmit (strict + noUncheckedIndexedAccess)
-npm run test        # node --experimental-strip-types --test src/contracts/*.test.ts
-npm run build       # vite build (targets es2020, chrome87, safari14)
-npm run verify      # runs typecheck -> test -> build sequentially
-npm run dev         # local Vite dev server (ephemeral/default port; never 4242/4319/5050)
+npm run typecheck         # tsc --noEmit (strict + noUncheckedIndexedAccess)
+npm run test              # node --experimental-strip-types --test src/contracts/*.test.ts
+npm run build             # vite build (targets es2020, chrome87, safari14)
+npm run check:boundaries  # read-only gate schema, .gitignore, IP-firewall, and src/sim boundary scan
+npm run verify            # runs typecheck -> test -> build -> check:boundaries sequentially
+npm run dev               # local Vite dev server (ephemeral/default port; never 4242/4319/5050)
 ```
 
 ## Repository Layout
@@ -24,12 +25,13 @@ npm run dev         # local Vite dev server (ephemeral/default port; never 4242/
 ├── index.html                      # Mobile-safe full-bleed viewport (viewport-fit=cover, touch-action: none, safe-area insets)
 ├── package.json                    # Lean Vite + TypeScript setup (zero runtime deps)
 ├── scripts/
-│   └── verify.mjs                  # Cross-platform runner for typecheck, test, and build
+│   ├── check-boundaries.mjs        # Read-only verifier for gate schema, .gitignore, IP firewall & src/sim purity
+│   └── verify.mjs                  # Cross-platform runner for typecheck, test, build, and check:boundaries
 ├── src/
 │   ├── contracts/
-│   │   ├── balanceOracle.ts        # Deep-frozen clean-room wave, weapon/relic/evo, and juice curves + pure helpers
-│   │   ├── contracts.test.ts       # Targeted contract, palette, input, atlas, and IP-isolation unit tests
-│   │   └── index.ts                # Frozen display, interpolation, atlas gate, palette, and input contracts
+│   │   ├── balanceOracle.ts        # Deep-frozen clean-room wave, core/evo Lv1-8, relic, and juice curves + helpers
+│   │   ├── contracts.test.ts       # Targeted contract, evolution Lv1-8, boundary, palette, input, and atlas tests
+│   │   └── index.ts                # Frozen display, atlas gate, palette, input, and src/sim boundary contracts
 │   └── main.ts                     # Minimal obsidian-slate 480x270 boot shell with fixed-step loop & input recovery
 ├── tsconfig.json
 └── vite.config.ts
@@ -38,7 +40,17 @@ npm run dev         # local Vite dev server (ephemeral/default port; never 4242/
 ## Architecture Overview
 
 1. **Contracts Layer (`src/contracts/`)** — Single source of truth deeply locked via `deepFreeze()`. Uses erasable TypeScript syntax (`as const` maps + union types + `verbatimModuleSyntax`) so Vite, `tsc`, and Node 22 native `--experimental-strip-types` execute the exact same source without extra tooling.
-2. **Simulation Layer (Wave 1+)** — Fixed `60 Hz` tick (`fixedTickDtSec = 1/60`, frame delta clamped to `0.1s`). Every movable entity stores `InterpolatedTransform` (`prevX`, `prevY`, `x`, `y`) updated via `snapshotPrevTransform()` before each step and rendered via `lerpTransform(tr, alpha, true)`.
+2. **Deterministic Simulation Layer Boundary (`src/sim/`, Wave 1+)** — Locked by `SIM_BOUNDARY_CONTRACT` and checked statically via `checkSimModuleSource()` (executed by `npm run check:boundaries` and unit tests). Fixed `60 Hz` tick (`fixedTickDtSec = 1/60`, frame delta clamped to `0.1s`). Every movable entity stores `InterpolatedTransform` (`prevX`, `prevY`, `x`, `y`) updated via `snapshotPrevTransform()` before each step and rendered via `lerpTransform(tr, alpha, true)`.
+   - **Allowed imports inside `src/sim/` and `src/contracts/`:** relative modules inside `src/sim/` and `src/contracts/` only (`allowExternalBareImports: false`).
+   - **Forbidden imports:** `src/render`, `src/renderer`, `src/ui`, `src/hud`, `src/audio`, `src/sfx`, `src/input`, `src/assets`, `src/atlas`, `src/platform`, `src/main`, any `node:*` built-in, `vite`, third-party bare specifiers, and non-literal dynamic `import()` / `require()`.
+   - **Forbidden runtime APIs & ambient state:**
+     - *Rendering:* `HTMLCanvasElement`, `OffscreenCanvas`, `CanvasRenderingContext2D`, `WebGLRenderingContext`, `WebGL2RenderingContext`, `requestAnimationFrame`, `cancelAnimationFrame`, `Image`, `createImageBitmap`.
+     - *UI / DOM:* `window`, `Window`, `document`, `Document`, `navigator`, `HTMLElement`, `SVGElement`, `Element`, `DOMParser`, `alert`, `confirm`, `prompt`.
+     - *Audio:* `Audio`, `AudioContext`, `webkitAudioContext`, `OfflineAudioContext`, `HTMLAudioElement`, `speechSynthesis`.
+     - *Wall-clock time & timers:* `Date`, `performance`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `queueMicrotask`.
+     - *Uncontrolled randomness:* `Math.random`, `crypto` (simulation modules MUST consume an injected `SeededRng` via `SimStepFn<TState>`).
+     - *Storage, network & escape hatches:* `localStorage`, `sessionStorage`, `indexedDB`, `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `globalThis`, `process`.
+   - **Test exclusion:** Unit tests (`*.test.*` / `*.spec.*`) are excluded from the runtime boundary scan so headless Node assertions can drive `src/sim/` directly.
 3. **Rendering & Atlas Gate (`src/contracts/index.ts`)** — Renders natively on a unified `1x` pixel grid (`480x270`, exact `0.375x` scale of `1280x720`), forcing `imageSmoothingEnabled = false` and clamping the integer backing store multiplier to `1..4` via `computeIntegerBackingScale()`. Textured draw paths MUST gate behind `hasSprite(manifest, key, expectedCategory)` and gracefully fall back when a sheet is absent or unloaded.
 4. **Input & Interrupt Recovery (`src/contracts/index.ts`, `src/main.ts`)** — Supports WASD/Arrows, optional mouse follow, dynamic floating touch thumbstick (`touch-action: none`, `viewport-fit=cover`, safe-area insets, portrait & landscape), and Gamepad API (`0.22` radial deadzone + clamped `0.18` resting-axis drift guard). `createRestoredInputState()` clears edge latches and stale touch drags on frame 1 after exiting pause or releasing `F9`, while immediately honoring actively held directional keys.
 
@@ -88,18 +100,20 @@ HP unit = `10` HP (`computeEnemyHp` scales flagged stage bosses linearly by `pla
 | 29 | 100 ms | 300 | 50 | 140 / 57.8 | 0.00 | Field elite (`5`, 0.0) | Swarm (`r=19`) | `100 / 10% / 3%` (evo) |
 | 30 | 10000 ms | 1 | — | — | 1.00 | Overtime warden (`65535 * lv`, 1.0 immune) | Timed surge | — |
 
-### 8 Core Weapons, Passive Relics & 1:1 Evolutions
+### 8 Core Weapons, Passive Relics & 1:1 Evolutions (All Lv1–8)
 
-| Core Weapon | Delivery | Lv1 -> Lv8 CD (ms) | Lv1 -> Lv8 Amt | Lv1 -> Lv8 Dmg | Paired Passive Relic | Evolution |
-| --- | --- | --- | --- | --- | --- | --- |
-| Arc Whip | Horizontal slash | `1350 -> 1350` | `1 -> 2` | `10 -> 40` | Vital Vessel (`+20% maxHp x5`) | Crimson Lash |
-| Homing Bolt | Nearest projectile | `1200 -> 1000` | `1 -> 4` | `10 -> 30` | Chrono Tome (`-8% cooldown x5`) | Starfall Barrage |
-| Orbit Blades | Orbital ring | `3000 -> 3000` | `1 -> 4` | `10 -> 30` | Stasis Coil (`+10% duration x5`) | Aegis Gyre |
-| Boomerang Cleaver | Returning boomerang | `2000 -> 2000` | `1 -> 3` | `5 -> 35` | Gilded Die (`+10% luck x5`) | Eclipse Disc |
-| Storm Strike | Random sky strike | `4500 -> 4500` | `2 -> 6` | `15 -> 65` | Echo Prism (`+1 amount x2`) | Tempest Spire |
-| Frost Nova | Sweeping freeze pulse | `2000 -> 1000` | `1 -> 1` | `0 -> 0` (2–7s freeze) | Prism Lens (`+10% area x5`) | Absolute Zero |
-| Ward Aura | Proximity aura | `1300 -> 1000` | `1 -> 1` | `5 -> 15` | Ember Heart (`+0.2 regen x5`) | Sanctum Pulse |
-| Cinder Trail | Lobbed ground zone | `4500 -> 4500` | `1 -> 4` | `10 -> 40` | Lodestone Ring (`+50/33/25/20/33% magnet`) | Inferno Wake |
+Both `CORE_WEAPONS` and `EVOLVED_WEAPONS` expose cumulative 8-level arrays (`levels[0..7]`) spanning `cooldownMs`, `amount`, `areaMul`, `speedMul`, `pierce`, `durationMs`, and `knockback` (queried via `getWeaponLevelStats()` and `getEvolutionLevelStats()`). Each evolution's `levels[0]` (also aliased on `stats`) preserves its unlock baseline; levels `2..8` are deterministic clean-room mastery curves.
+
+| Core Weapon | Delivery | Core Lv1 -> Lv8 (CD / Amt / Dmg) | Paired Passive Relic | Evolution | Evo Lv1 -> Lv8 (CD / Amt / Dmg) |
+| --- | --- | --- | --- | --- | --- |
+| Arc Whip | Horizontal slash | `1350 -> 1350 ms` / `1 -> 2` / `10 -> 40` | Vital Vessel (`+20% maxHp x5`) | Crimson Lash | `1350 -> 1000 ms` / `2 -> 4` / `40 -> 80` |
+| Homing Bolt | Nearest projectile | `1200 -> 1000 ms` / `1 -> 4` / `10 -> 30` | Chrono Tome (`-8% cooldown x5`) | Starfall Barrage | `500 -> 325 ms` / `4 -> 8` / `30 -> 60` (`p 2->5`) |
+| Orbit Blades | Orbital ring | `3000 -> 3000 ms` / `1 -> 4` / `10 -> 30` | Stasis Coil (`+10% duration x5`) | Aegis Gyre | `3000 -> 2300 ms` / `4 -> 8` / `30 -> 65` |
+| Boomerang Cleaver | Returning boomerang | `2000 -> 2000 ms` / `1 -> 3` / `5 -> 35` | Gilded Die (`+10% luck x5`) | Eclipse Disc | `3300 -> 2250 ms` / `1 -> 4` / `77 -> 140` |
+| Storm Strike | Random sky strike | `4500 -> 4500 ms` / `2 -> 6` / `15 -> 65` | Echo Prism (`+1 amount x2`) | Tempest Spire | `4500 -> 3100 ms` / `6 -> 10` / `65 -> 120` |
+| Frost Nova | Sweeping freeze pulse | `2000 -> 1000 ms` / `1 -> 1` / `0 -> 0` (2–7s freeze) | Prism Lens (`+10% area x5`) | Absolute Zero | `1000 -> 650 ms` / `1 -> 3` / `0 -> 0` (6–9.5s freeze) |
+| Ward Aura | Proximity aura | `1300 -> 1000 ms` / `1 -> 1` / `5 -> 15` | Ember Heart (`+0.2 regen x5`) | Sanctum Pulse | `1000 -> 650 ms` / `1 -> 1` / `20 -> 45` |
+| Cinder Trail | Lobbed ground zone | `4500 -> 4500 ms` / `1 -> 4` / `10 -> 40` | Lodestone Ring (`+50/33/25/20/33% magnet`) | Inferno Wake | `4000 -> 2950 ms` / `4 -> 8` / `40 -> 80` |
 
 ### Core Juice Constants (`JUICE_CURVES`)
 
@@ -112,7 +126,24 @@ HP unit = `10` HP (`computeEnemyHp` scales flagged stage bosses linearly by `pla
 
 ## Clean-Room IP Firewall
 
-Only numeric pacing ratios, stat curves, and timing parameters inform `src/contracts/balanceOracle.ts`. Zero external art, sprites, fonts, audio, shaders, binaries, lore, or retail names are copied, extracted, or referenced in tracked files or `dist/`. Raw media extensions remain ignored in `.gitignore` (if original synthesized/authored audio or font files are introduced later, add explicit negated paths per asset).
+Only numeric pacing ratios, stat curves, and timing parameters inform `src/contracts/balanceOracle.ts`. Zero external art, sprites, fonts, audio, shaders, binaries, lore, or retail names are copied, extracted, or referenced in tracked files or `dist/`. Raw/reference media extensions — including images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.tga`, `.tif`, `.tiff`, `.ico`, `.svg`, `.avif`, `.dds`, `.ktx`, `.ktx2`), sprite/design project files (`.ase`, `.aseprite`, `.psd`, `.psb`, `.pyxel`, `.kra`, `.xcf`, `.clip`, `.ai`, `.eps`, `.atlas`, `.plist`, `.fnt`), audio, video, fonts, shaders, and archives — remain ignored by default in `.gitignore` (if original synthesized or authored assets are introduced later, add explicit `!path` negations per asset).
+
+## Canonical Specification & Executable Acceptance Checks
+
+Per repository policy (`*.md` ignored except `!README.md`), `README.md` is the canonical tracked specification (local `SPEC.md` and `ARCHITECTURE.md` remain untracked mirrors). Every Wave 0 requirement maps to an executable, exit-code-enforced check wired through `.krunked-gate.json`:
+
+| ID | Requirement | Executable Command | Pass Criterion |
+| --- | --- | --- | --- |
+| `AC-01` | Strict TypeScript typing | `npm run typecheck` | `tsc --noEmit` exits `0` with `strict`, `noUncheckedIndexedAccess`, and `verbatimModuleSyntax`. |
+| `AC-02` | Deep-frozen contracts & 0–30 wave oracle | `npm run test` | `BALANCE_ORACLE`, `WAVE_TIMELINE` (31 entries, interval `>= 100 ms`, caps `1..300`, KB resistance `0..1`), `DISPLAY_CONTRACT`, `PALETTE`, `INPUT_CONTRACT`, and `SIM_BOUNDARY_CONTRACT` pass `Object.isFrozen` and boundary helper assertions. |
+| `AC-03` | 8×8×8 roster with Lv1–8 core and Lv1–8 evolution curves | `npm run test` | 8 core weapons, 8 unique paired passives, and 8 unique 1:1 evolutions; both `weapon.levels` and `evo.levels` have length `8` with monotonic non-regressing cooldown, amount, area, speed, pierce, duration, and knockback curves, `evo.stats` equals `evo.levels[0]`, and clamped lookup helpers pass. |
+| `AC-04` | Juice, XP curve, gem-merge, hit-flash/stop, chest jackpot | `npm run test` | `floorThreshold === 200`, `targetActiveAfterMerge < 200`, hit-flash `[30, 60, 120]`, `maxFreezeMsPerSecond <= 100`, Lv1/2/20/40 XP milestones, and `resolveChestItemCount()` tier thresholds pass. |
+| `AC-05` | Unified `480x270` `1x` grid, FPS caps, interpolation & `hasSprite()` | `npm run test` | `imageSmoothingEnabled === false`, integer backing scale clamped `1..4`, FPS cap list `[30, 60, 90, 120, 0]`, `snapshotPrevTransform()`/`lerpTransform()`, all `SPRITE_DIMENSIONS`, and positive/negative `hasSprite()` gating pass. |
+| `AC-06` | Anti-green default palette & multi-device input recovery | `npm run test` | Zero `PALETTE` entries trigger `isDisallowedGrassGreenHex()`, gamepad deadzone `0.22` + resting drift baseline guard (`0.18`), touch `touch-action: none` + `viewport-fit=cover` + portrait/landscape, and frame-1 resume state via `createRestoredInputState()` pass. |
+| `AC-07` | Deterministic `src/sim/` & `src/contracts/` boundary | `npm run check:boundaries` & `npm run test` | Zero violations from `checkSimModuleSource()` across all non-test runtime files in `src/contracts/` and `src/sim/`; synthetic tests confirm rejection of rendering, UI/DOM, audio, wall-clock/timer, randomness, storage/network, escape-hatch, bare external, `node:`, and dynamic imports. |
+| `AC-08` | `.gitignore` & IP-firewall coverage (tracked files + `dist/`) | `npm run check:boundaries` | `git check-ignore --no-index` ignores all required image, sprite project, audio, video, font, shader, archive, named-directory, local `*.md`, and secret probes while leaving `README.md` unignored; `HANDOFF.md` is absent; zero tracked or `dist/` files carry disallowed extensions, embedded inline image/audio/font data URIs, or forbidden clean-room markers. |
+| `AC-09` | Gate schema, port isolation & browser viewport directives | `npm run check:boundaries` | `.krunked-gate.json` contains only top-level `npmScripts` (no `version`) mapped to valid `package.json` scripts; no runtime/tooling file configures reserved ports `4242`, `4319`, or `5050`; `vite.config.ts` retains `es2020`, `chrome87`, `safari14`; `index.html` retains `viewport-fit=cover`, `safe-area-inset-top`, `touch-action: none`. |
+| `AC-10` | Clean cross-browser production bundle | `npm run build` | `vite build` exits `0` emitting `dist/` with no runtime dependencies, validated read-only by `check:boundaries` inside `npm run verify`. |
 
 ## Top-5 Scope-vs-Quality Trap List
 

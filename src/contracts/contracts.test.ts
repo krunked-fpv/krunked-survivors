@@ -15,14 +15,17 @@ import {
   JUICE_CURVES,
   PALETTE,
   PASSIVE_RELICS,
+  SIM_BOUNDARY_CONTRACT,
   SPRITE_DIMENSIONS,
   WAVE_TIMELINE,
   applyRadialDeadzone,
   captureGamepadDriftBaseline,
+  checkSimModuleSource,
   computeEnemyHp,
   computeIntegerBackingScale,
   createRestoredInputState,
   fpsCapToFrameMs,
+  getEvolutionLevelStats,
   getWaveForTimeSec,
   getWeaponLevelStats,
   hasSprite,
@@ -42,10 +45,15 @@ describe('Wave 0 balance oracle contract', () => {
     assert.equal(Object.isFrozen(WAVE_TIMELINE), true);
     assert.equal(Object.isFrozen(WAVE_TIMELINE[0]), true);
     assert.equal(Object.isFrozen(CORE_WEAPONS.arc_whip.levels), true);
+    assert.equal(Object.isFrozen(EVOLVED_WEAPONS.crimson_lash.levels), true);
+    assert.equal(Object.isFrozen(EVOLVED_WEAPONS.crimson_lash.levels[7]), true);
     assert.equal(Object.isFrozen(JUICE_CURVES.xpGemTiers), true);
     assert.equal(Object.isFrozen(DISPLAY_CONTRACT), true);
     assert.equal(Object.isFrozen(PALETTE), true);
     assert.equal(Object.isFrozen(INPUT_CONTRACT.gamepad), true);
+    assert.equal(Object.isFrozen(SIM_BOUNDARY_CONTRACT), true);
+    assert.equal(Object.isFrozen(SIM_BOUNDARY_CONTRACT.determinism), true);
+    assert.equal(Object.isFrozen(SIM_BOUNDARY_CONTRACT.forbiddenGlobalsAndApis), true);
   });
 
   it('covers minutes 0..30 with bounded intervals, caps, and knockback resistance', () => {
@@ -72,7 +80,7 @@ describe('Wave 0 balance oracle contract', () => {
     assert.equal(computeEnemyHp(50, 20, false), 500);
   });
 
-  it('defines 8 core weapons (Lv1-8), 8 unique passives, and 8 unique 1:1 evolutions', () => {
+  it('defines 8 core weapons (Lv1-8), 8 unique passives, and 8 unique 1:1 evolutions (Lv1-8)', () => {
     const weaponIds = Object.keys(CORE_WEAPONS) as WeaponId[];
     const passiveIds = Object.keys(PASSIVE_RELICS);
     const evolutionIds = Object.keys(EVOLVED_WEAPONS);
@@ -92,14 +100,16 @@ describe('Wave 0 balance oracle contract', () => {
       assert.ok(evo, `${id} evolution missing`);
       assert.equal(evo.baseWeaponId, id);
       assert.equal(evo.requiresPassiveId, weapon.pairedPassiveId);
-      assert.ok(evo.stats.cooldownMs > 0);
-      assert.ok(evo.stats.amount >= 1);
+      assert.equal(evo.levels.length, 8, `${evo.id} must define levels 1..8`);
+      assert.equal(Object.isFrozen(evo.levels), true);
+      assert.deepEqual(evo.stats, evo.levels[0], `${evo.id}.stats must mirror levels[0]`);
 
       seenPassives.add(weapon.pairedPassiveId);
       seenEvolutions.add(weapon.evolutionId);
 
       weapon.levels.forEach((pt, idx) => {
         assert.equal(pt.level, idx + 1);
+        assert.equal(Math.round(pt.powerUnits * 10), pt.damage);
         assert.ok(pt.cooldownMs > 0);
         assert.ok(pt.amount >= 1);
         assert.ok(pt.areaMul > 0);
@@ -108,12 +118,51 @@ describe('Wave 0 balance oracle contract', () => {
         assert.ok(pt.knockback >= 0);
         assert.ok(pt.pierce === -1 || pt.pierce >= 1);
       });
+
+      evo.levels.forEach((pt, idx) => {
+        assert.equal(pt.level, idx + 1);
+        assert.equal(Object.isFrozen(pt), true);
+        assert.equal(Math.round(pt.powerUnits * 10), pt.damage, `${evo.id} Lv${pt.level} damage mismatch`);
+        assert.ok(pt.cooldownMs > 0);
+        assert.ok(pt.amount >= 1);
+        assert.ok(pt.areaMul > 0);
+        assert.ok(pt.speedMul > 0);
+        assert.ok(pt.durationMs >= 0);
+        assert.ok(pt.knockback >= 0);
+        assert.ok(pt.pierce === -1 || pt.pierce >= 1);
+        if (idx > 0) {
+          const prev = evo.levels[idx - 1]!;
+          assert.ok(pt.powerUnits >= prev.powerUnits, `${evo.id} Lv${pt.level} power regressed`);
+          assert.ok(pt.damage >= prev.damage, `${evo.id} Lv${pt.level} damage regressed`);
+          assert.ok(pt.cooldownMs <= prev.cooldownMs, `${evo.id} Lv${pt.level} cooldown regressed`);
+          assert.ok(pt.amount >= prev.amount, `${evo.id} Lv${pt.level} amount regressed`);
+          assert.ok(pt.areaMul >= prev.areaMul, `${evo.id} Lv${pt.level} area regressed`);
+          assert.ok(pt.speedMul >= prev.speedMul, `${evo.id} Lv${pt.level} speed regressed`);
+          assert.ok(pt.durationMs >= prev.durationMs, `${evo.id} Lv${pt.level} duration regressed`);
+          assert.ok(pt.knockback >= prev.knockback, `${evo.id} Lv${pt.level} knockback regressed`);
+          assert.ok(
+            pt.freezeDurationMs >= prev.freezeDurationMs,
+            `${evo.id} Lv${pt.level} freezeDuration regressed`,
+          );
+          assert.ok(
+            (prev.pierce === -1 && pt.pierce === -1) || (prev.pierce >= 1 && pt.pierce >= prev.pierce),
+            `${evo.id} Lv${pt.level} pierce regressed`,
+          );
+        }
+      });
+
+      assert.equal(getEvolutionLevelStats(evo.id, 0).level, 1);
+      assert.equal(getEvolutionLevelStats(evo.id, 8).level, 8);
+      assert.equal(getEvolutionLevelStats(evo.id, 99).level, 8);
     }
 
     assert.equal(seenPassives.size, 8);
     assert.equal(seenEvolutions.size, 8);
     assert.equal(getWeaponLevelStats('homing_bolt', 1).pierce, 1);
     assert.equal(getWeaponLevelStats('homing_bolt', 8).pierce, 2);
+    assert.equal(getEvolutionLevelStats('starfall_barrage', 1).pierce, 2);
+    assert.equal(getEvolutionLevelStats('starfall_barrage', 8).pierce, 5);
+    assert.equal(getEvolutionLevelStats('absolute_zero', 8).freezeDurationMs, 9500);
     assert.deepEqual([...PASSIVE_RELICS.lodestone_ring.perLevelDeltas], [0.5, 0.33, 0.25, 0.2, 0.33]);
   });
 
@@ -259,22 +308,98 @@ describe('Wave 0 display, atlas, palette, and input contracts', () => {
     assert.equal(restored.heldKeys.includes('Escape'), false);
   });
 
+  it('enforces the deterministic src/sim and src/contracts purity boundary', () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const oracleSource = readFileSync(path.join(dir, 'balanceOracle.ts'), 'utf8');
+    const indexSource = readFileSync(path.join(dir, 'index.ts'), 'utf8');
+    assert.deepEqual(checkSimModuleSource('src/contracts/balanceOracle.ts', oracleSource), []);
+    assert.deepEqual(checkSimModuleSource('src/contracts/index.ts', indexSource), []);
+
+    const cleanSim = `
+      import { getWaveForTimeSec, type InputSnapshot, type SeededRng } from '../contracts/index.ts';
+      import { advanceTimers } from './timers.ts';
+      // Comments referencing window, document, AudioContext, Date.now(), Math.random() are ignored.
+      export const NOTE = 'window performance.now() Math.random()';
+      export function step(dtSec: number, input: InputSnapshot, rng: SeededRng, state: { readonly window: number; confirm?: boolean }) {
+        const cfg = { confirm: input.confirmPressed };
+        const wave = getWaveForTimeSec(state.window + dtSec + (cfg.confirm ? 0 : 0));
+        return advanceTimers(wave.spawnIntervalMs, input.moveX, rng.nextFloat());
+      }
+    `;
+    assert.deepEqual(checkSimModuleSource('src/sim/step.ts', cleanSim), []);
+
+    const impureImports = `
+      import { draw } from '../render/canvas.ts';
+      import { hud } from '../ui/hud.ts';
+      import { play } from '../audio/sfx.ts';
+      import '../main.ts';
+      import fs from 'node:fs';
+      import pkg from 'some-external-pkg';
+      export const load = (p: string) => import(p);
+      export { draw, hud, play, fs, pkg };
+    `;
+    const importViolations = checkSimModuleSource('src/sim/badImports.ts', impureImports);
+    const importSymbols = importViolations.map((v) => v.symbol);
+    assert.ok(importSymbols.includes('../render/canvas.ts'));
+    assert.ok(importSymbols.includes('../ui/hud.ts'));
+    assert.ok(importSymbols.includes('../audio/sfx.ts'));
+    assert.ok(importSymbols.includes('../main.ts'));
+    assert.ok(importSymbols.includes('node:fs'));
+    assert.ok(importSymbols.includes('some-external-pkg'));
+    assert.ok(importViolations.some((v) => v.category === 'dynamic_import'));
+
+    const impureApis = [
+      'const a = requestAnimationFrame(() => {});',
+      'const b = document.getElementById("x");',
+      'const c = window.innerWidth;',
+      'const d = new AudioContext();',
+      'const e = Date.now();',
+      'const f = new Date();',
+      'const g = performance.now();',
+      'const h = setTimeout(() => {}, 10);',
+      'const i = Math.random();',
+      'const j = crypto.randomUUID();',
+      'const k = fetch("/api");',
+      'const l = globalThis;',
+      'const m = `roll=${Math.random()}`;',
+    ].join('\n');
+    const apiViolations = checkSimModuleSource('src/sim/badApis.ts', impureApis);
+    const categories = new Set(apiViolations.map((v) => v.category));
+    for (const required of [
+      'rendering',
+      'ui',
+      'audio',
+      'wall_clock',
+      'randomness',
+      'storage_network',
+      'environment',
+    ]) {
+      assert.equal(categories.has(required), true, `expected violation category: ${required}`);
+    }
+    assert.equal(
+      apiViolations.filter((v) => v.symbol === 'Math.random').length,
+      2,
+      'must catch both direct and template-interpolated Math.random()',
+    );
+  });
+
   it('maintains strict clean-room isolation in contract source files', () => {
     const dir = path.dirname(fileURLToPath(import.meta.url));
     const combined =
       readFileSync(path.join(dir, 'balanceOracle.ts'), 'utf8') +
       '\n' +
       readFileSync(path.join(dir, 'index.ts'), 'utf8');
+    // Segmented literals keep the test file free of raw retail markers.
     const forbidden = [
-      'poncle',
-      'Steam',
-      'steamapps',
-      'VampireSurvivors',
-      'ForestTexturePacked',
-      'resources.assets',
+      ['pon', 'cle'].join(''),
+      ['ste', 'am'].join(''),
+      ['steam', 'apps'].join(''),
+      ['vampire', 'survivors'].join(''),
+      ['forest', 'texturepacked'].join(''),
+      ['resources', '.assets'].join(''),
     ];
     for (const marker of forbidden) {
-      assert.equal(combined.toLowerCase().includes(marker.toLowerCase()), false, `unexpected marker: ${marker}`);
+      assert.equal(combined.toLowerCase().includes(marker), false, `unexpected marker: ${marker}`);
     }
   });
 });

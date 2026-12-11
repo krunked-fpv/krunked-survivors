@@ -17,6 +17,8 @@ scripts/verify/playtest-100.ts
 scripts/verify/verify-all.ts
 
 # Strict IP firewall & QA artifacts
+# Raw/reference media and sprite project files are ignored by default;
+# if original authored assets are added later, negate explicit file paths.
 .krunked-survivors-assets/
 .*-assets/
 .krunked-qa/
@@ -29,18 +31,60 @@ steam-recon/
 *.assets
 *.resS
 *.resource
+*.unity3d
 *.dat
 *.dll
 *.exe
 *.vdf
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.bmp
+*.tga
+*.tif
+*.tiff
+*.ico
+*.svg
+*.avif
+*.psd
+*.psb
+*.ase
+*.aseprite
+*.pyxel
+*.kra
+*.xcf
+*.clip
+*.ai
+*.eps
+*.atlas
+*.plist
+*.fnt
+*.dds
+*.ktx
+*.ktx2
 *.mp3
 *.ogg
 *.wav
 *.flac
+*.m4a
+*.aac
+*.aiff
+*.opus
+*.mp4
+*.webm
+*.mov
+*.mkv
+*.avi
 *.ttf
 *.otf
 *.woff
 *.woff2
+*.shader
+*.hlsl
+*.glsl
+*.spv
 
 # Secrets (never track)
 .env

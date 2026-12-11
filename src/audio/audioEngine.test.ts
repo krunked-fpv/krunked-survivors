@@ -451,7 +451,7 @@ describe('music direction', () => {
 
   it('ducks with smooth curves in menus and restores full level in play', () => {
     assert.equal(MODE_MIX.playing.gain, 1);
-    for (const mode of ['paused', 'level_up', 'chest', 'gameover', 'victory'] as const) {
+    for (const mode of ['paused', 'level_up', 'chest', 'shrine_blessing', 'gameover', 'victory'] as const) {
       assert.ok(MODE_MIX[mode].gain < 0.5, mode);
       assert.ok(MODE_MIX[mode].gain > 0, `${mode} should duck, not cut`);
     }

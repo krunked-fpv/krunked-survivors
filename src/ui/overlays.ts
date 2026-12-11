@@ -449,7 +449,8 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     key.setAttribute('aria-hidden', 'true');
     const banner = group('perk-banner', el('span', 'perk-type', offer.cursed ? 'CURSED PACT' : 'SHRINE BOON'));
     if (offer.cursed) {
-      banner.append(el('span', 'perk-cursed-tag', 'RISK / REWARD'));
+      const label = offer.currentStacks > 0 ? `RISK / REWARD x${offer.currentStacks + 1}` : 'RISK / REWARD';
+      banner.append(el('span', 'perk-cursed-tag', label));
     } else if (offer.currentStacks > 0) {
       banner.append(el('span', 'perk-stack-tag', `STACK x${offer.currentStacks + 1}`));
     }

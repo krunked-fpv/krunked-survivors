@@ -20,6 +20,8 @@ export const SHRINE_DECAY_SPEED_RATIO = 0.35;
 export const SHRINE_SHOCKWAVE_RADIUS_PX = 132;
 /** Outward knockback velocity impulse applied to non-boss foes on completion. */
 export const SHRINE_SHOCKWAVE_IMPULSE_PX = 290;
+/** Fallback crit multiplier when Swift Stride enables crits on weapons with baseline `critMultiplier <= 1`. */
+export const SHRINE_DEFAULT_CRIT_MULTIPLIER = 1.5;
 /** Target number of uncharged shrines maintained within beacon range as the hero explores. */
 export const SHRINE_NEARBY_TARGET_COUNT = 3;
 export const SHRINE_SPAWN_MIN_DIST_PX = 800;

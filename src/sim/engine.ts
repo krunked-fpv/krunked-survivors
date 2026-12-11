@@ -35,6 +35,7 @@ import {
   SHRINE_CHARGE_DURATION_SEC,
   SHRINE_CHARGE_RADIUS_PX,
   SHRINE_DECAY_SPEED_RATIO,
+  SHRINE_DEFAULT_CRIT_MULTIPLIER,
   SHRINE_FIRST_MAX_DIST_PX,
   SHRINE_FIRST_MIN_DIST_PX,
   SHRINE_MAX_TRACKED,
@@ -1935,6 +1936,7 @@ export function dismissChestReveal(state: SimState, rng: SeededRng): boolean {
   }
   state.chestReveal = null;
   resumeNextOverlayOrPlay(state, rng);
+  state.rngState = rng.getState();
   state.lastStateHash = computeStateHash(state);
   return true;
 }
@@ -2051,7 +2053,8 @@ const combatHooks: WeaponCombatHooks = {
         ? Math.min(0.75, critChance * (0.85 + 0.15 * state.player.luckMul) + state.player.critChanceBonus)
         : 0;
     const isCrit = rawDamage > 0 && effectiveCrit > 0 && rng.nextFloat() < effectiveCrit;
-    const finalDmg = Math.max(rawDamage > 0 ? 1 : 0, Math.round(rawDamage * (isCrit ? critMul : 1)));
+    const effectiveCritMul = critMul > 1 ? critMul : SHRINE_DEFAULT_CRIT_MULTIPLIER;
+    const finalDmg = Math.max(rawDamage > 0 ? 1 : 0, Math.round(rawDamage * (isCrit ? effectiveCritMul : 1)));
 
     enemy.hp -= finalDmg;
     const weaponEntry = ensureWeaponStats(state, weaponId);

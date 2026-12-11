@@ -13,6 +13,7 @@ import {
   SHRINE_CHARGE_DURATION_SEC,
   SHRINE_CHARGE_RADIUS_PX,
   SHRINE_DECAY_SPEED_RATIO,
+  SHRINE_DEFAULT_CRIT_MULTIPLIER,
   SHRINE_FIRST_MAX_DIST_PX,
   SHRINE_FIRST_MIN_DIST_PX,
   SHRINE_MIN_SPACING_PX,
@@ -20,6 +21,7 @@ import {
   applyShrineBlessing,
   applyShrineBlessingChoice,
   createSeededRng,
+  dismissChestReveal,
   grantWeaponToPlayer,
   maintainRunicShrines,
   openChestReveal,
@@ -314,14 +316,19 @@ describe('Runic Shrines', () => {
       dummy.maxHp = 99999;
       dummy.speed = 0;
       let sawCrit = false;
+      let critHitDmg = 0;
       for (let t = 0; t < 240; t += 1) {
+        const hpBefore = dummy.hp;
         stepSim(state, IDLE, DT, rng);
         if (state.audioCues.includes('crit')) {
           sawCrit = true;
+          critHitDmg = hpBefore - dummy.hp;
           break;
         }
       }
       assert.equal(sawCrit, true, 'Swift Stride critChanceBonus should produce real combat crits');
+      const expectedCritDmg = Math.round(5 * SHRINE_DEFAULT_CRIT_MULTIPLIER);
+      assert.equal(critHitDmg, expectedCritDmg, `expected ${expectedCritDmg} crit damage on Lv1 Ward Aura, got ${critHitDmg}`);
     }
 
     // 6. Gilded Harvest (+20% XP Gain & +40% Gold)
@@ -397,5 +404,14 @@ describe('Runic Shrines', () => {
     const a = makeCleanRun(555);
     const b = makeCleanRun(555);
     assert.deepEqual(rollShrineBlessingOffers(a.state, a.rng), rollShrineBlessingOffers(b.state, b.rng));
+
+    // Dismissing a chest into a queued shrine blessing keeps rngState synced with the injected RNG.
+    const queued = makeCleanRun(777);
+    openChestReveal(queued.state, 'standard_late', 1, queued.rng);
+    queued.state.pendingShrineBlessings = 1;
+    assert.equal(dismissChestReveal(queued.state, queued.rng), true);
+    assert.equal(queued.state.mode, 'shrine_blessing');
+    assert.equal(queued.state.shrineOffers.length, 3);
+    assert.equal(queued.state.rngState, queued.rng.getState());
   });
 });

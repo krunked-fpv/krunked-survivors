@@ -1,5 +1,5 @@
 import { FPS_CAPS, type ChestItemCount, type FpsCap, type InputSource } from '../contracts/index.ts';
-import type { PlaytestCommand } from '../sim/index.ts';
+import type { BiomeId, PlaytestCommand } from '../sim/index.ts';
 
 export interface PlaytestTelemetry {
   readonly renderFps: number;
@@ -9,6 +9,7 @@ export interface PlaytestTelemetry {
   readonly inputMode: InputSource;
   readonly godMode: boolean;
   readonly fpsCap: FpsCap;
+  readonly biomeId: BiomeId;
   readonly minute: number;
   readonly tick: number;
   readonly stateHash: string;
@@ -55,12 +56,23 @@ export function createPlaytestDrawer(
       <div class="pt-stat"><span>SIM HZ</span><strong data-field="simHz">60</strong></div>
       <div class="pt-stat"><span>ENEMIES</span><strong data-field="enemies">0</strong></div>
       <div class="pt-stat"><span>GEMS</span><strong data-field="gems">0</strong></div>
-      <div class="pt-stat pt-wide"><span>INPUT MODE</span><strong data-field="inputMode">none</strong></div>
+      <div class="pt-stat pt-wide"><span>INPUT MODE</span><strong data-field="inputMode">NONE</strong></div>
       <div class="pt-stat pt-wide"><span>MIN / HASH</span><strong data-field="meta">M00 · 00000000</strong></div>
+    </div>
+    <div class="pt-label">SWITCH BIOME (1/2/3)</div>
+    <div class="pt-row-3">
+      <button type="button" class="pt-btn" data-action="biome" data-biome="ashwood_courtyard">1 ASH</button>
+      <button type="button" class="pt-btn" data-action="biome" data-biome="ember_sanctum">2 EMBER</button>
+      <button type="button" class="pt-btn" data-action="biome" data-biome="dusk_iron_moor">3 MOOR</button>
     </div>
     <div class="pt-section">
       <button type="button" class="pt-btn pt-toggle" data-action="god-mode">GOD MODE: OFF</button>
       <button type="button" class="pt-btn pt-accent" data-action="level-up">FORCE LEVEL UP</button>
+    </div>
+    <div class="pt-label">EVOLUTION LAB</div>
+    <div class="pt-section">
+      <button type="button" class="pt-btn pt-accent" data-action="max-pair">MAX WEAPON + PAIR RELIC</button>
+      <button type="button" class="pt-btn pt-accent" data-action="evo-chest">SPAWN EVOLUTION CHEST</button>
     </div>
     <div class="pt-label">SPAWN CHEST</div>
     <div class="pt-row-3">
@@ -90,6 +102,7 @@ export function createPlaytestDrawer(
   const elMeta = root.querySelector('[data-field="meta"]') as HTMLElement;
   const btnGod = root.querySelector('[data-action="god-mode"]') as HTMLButtonElement;
   const btnFps = root.querySelector('[data-action="fps-cap"]') as HTMLButtonElement;
+  const biomeButtons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-action="biome"]'));
 
   let open = false;
 
@@ -113,10 +126,19 @@ export function createPlaytestDrawer(
     const action = target.dataset['action'];
     if (action === 'close') {
       setOpen(false);
+    } else if (action === 'biome') {
+      const bid = target.dataset['biome'] as BiomeId | undefined;
+      if (bid === 'ashwood_courtyard' || bid === 'ember_sanctum' || bid === 'dusk_iron_moor') {
+        callbacks.onCommand({ type: 'switch_biome', biomeId: bid });
+      }
     } else if (action === 'god-mode') {
       callbacks.onCommand({ type: 'toggle_god_mode' });
     } else if (action === 'level-up') {
       callbacks.onCommand({ type: 'force_level_up' });
+    } else if (action === 'max-pair') {
+      callbacks.onCommand({ type: 'max_weapon_and_relic' });
+    } else if (action === 'evo-chest') {
+      callbacks.onCommand({ type: 'spawn_evolution_chest', count: 3 });
     } else if (action === 'chest') {
       const countNum = Number(target.dataset['count']);
       const count: ChestItemCount = countNum === 5 ? 5 : countNum === 3 ? 3 : 1;
@@ -158,6 +180,9 @@ export function createPlaytestDrawer(
       btnGod.textContent = telemetry.godMode ? 'GOD MODE: ON' : 'GOD MODE: OFF';
       btnGod.classList.toggle('is-on', telemetry.godMode);
       btnFps.textContent = `FPS CAP: ${formatFpsCap(telemetry.fpsCap)}`;
+      for (const btn of biomeButtons) {
+        btn.classList.toggle('is-on', btn.dataset['biome'] === telemetry.biomeId);
+      }
     },
     containsTarget(target: EventTarget | null) {
       return open && target instanceof Node && root.contains(target);

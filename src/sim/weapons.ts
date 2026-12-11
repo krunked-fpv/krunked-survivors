@@ -14,7 +14,63 @@ import type {
   SimAudioCue,
   SimState,
   WeaponSlotState,
+  WorldPropEntity,
 } from './types.ts';
+
+export const WALKABLE_TILE_SIZE = 16;
+
+/**
+ * Returns true when the discrete `16x16` world tile cell `(tx, ty)` is unobstructed
+ * by solid non-breakable stone landmarks so ground flames stay clipped strictly to walkable tiles.
+ */
+export function isWalkableTileCell(
+  props: readonly Readonly<Pick<WorldPropEntity, 'x' | 'y' | 'radius' | 'breakable'>>[],
+  tx: number,
+  ty: number,
+): boolean {
+  const cx = tx * WALKABLE_TILE_SIZE + WALKABLE_TILE_SIZE * 0.5;
+  const cy = ty * WALKABLE_TILE_SIZE + WALKABLE_TILE_SIZE * 0.5;
+  for (let i = 0; i < props.length; i += 1) {
+    const prop = props[i]!;
+    if (prop.breakable) continue;
+    const blockR = Math.max(8, prop.radius);
+    const dx = cx - prop.x;
+    const dy = cy - (prop.y - 4);
+    if (dx * dx + dy * dy < blockR * blockR) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function snapToWalkableTileCenter(
+  props: readonly WorldPropEntity[],
+  rawX: number,
+  rawY: number,
+): { readonly x: number; readonly y: number } {
+  const baseTx = Math.floor(rawX / WALKABLE_TILE_SIZE);
+  const baseTy = Math.floor(rawY / WALKABLE_TILE_SIZE);
+  if (isWalkableTileCell(props, baseTx, baseTy)) {
+    return {
+      x: baseTx * WALKABLE_TILE_SIZE + WALKABLE_TILE_SIZE * 0.5,
+      y: baseTy * WALKABLE_TILE_SIZE + WALKABLE_TILE_SIZE * 0.5,
+    };
+  }
+  for (let ring = 1; ring <= 3; ring += 1) {
+    for (let oy = -ring; oy <= ring; oy += 1) {
+      for (let ox = -ring; ox <= ring; ox += 1) {
+        if (Math.abs(ox) !== ring && Math.abs(oy) !== ring) continue;
+        if (isWalkableTileCell(props, baseTx + ox, baseTy + oy)) {
+          return {
+            x: (baseTx + ox) * WALKABLE_TILE_SIZE + WALKABLE_TILE_SIZE * 0.5,
+            y: (baseTy + oy) * WALKABLE_TILE_SIZE + WALKABLE_TILE_SIZE * 0.5,
+          };
+        }
+      }
+    }
+  }
+  return { x: Math.round(rawX), y: Math.round(rawY) };
+}
 
 export interface WeaponCombatHooks {
   readonly damageEnemy: (
@@ -41,6 +97,9 @@ export function resolveSlotCurve(slot: WeaponSlotState): {
   readonly critMultiplier: number;
   readonly poolLimit: number;
   readonly continuousOrbit: boolean;
+  readonly followsPlayer: boolean;
+  readonly doubleStrikeDelaySec: number;
+  readonly shatterHpRatio: number;
   readonly lifesteal: number;
 } {
   if (slot.evolvedId) {
@@ -51,6 +110,9 @@ export function resolveSlotCurve(slot: WeaponSlotState): {
       critMultiplier: evo.critMultiplier,
       poolLimit: evo.poolLimit,
       continuousOrbit: evo.traits.continuousOrbit,
+      followsPlayer: evo.traits.followsPlayer,
+      doubleStrikeDelaySec: evo.traits.doubleStrikeDelayMs / 1000,
+      shatterHpRatio: evo.traits.shatterHpRatio,
       lifesteal: evo.traits.lifestealPerProc,
     };
   }
@@ -61,6 +123,9 @@ export function resolveSlotCurve(slot: WeaponSlotState): {
     critMultiplier: core.critMultiplier,
     poolLimit: core.poolLimit,
     continuousOrbit: false,
+    followsPlayer: false,
+    doubleStrikeDelaySec: 0,
+    shatterHpRatio: 0,
     lifesteal: 0,
   };
 }
@@ -134,6 +199,10 @@ function makeBaseProjectile(
     tickIntervalSec: 0.35,
     faceRight: state.player.faceRight,
     cursed: state.player.cursedStrikes,
+    aftershockTimerSec: 0,
+    lifestealLeft: 0,
+    shatterRatio: 0,
+    followsPlayer: false,
     hitCooldowns: {},
   };
 }
@@ -146,7 +215,15 @@ function fireSingleRepeat(
   hooks: WeaponCombatHooks,
 ): void {
   const player = state.player;
-  const { stats, critChance, critMultiplier, lifesteal } = resolveSlotCurve(slot);
+  const {
+    stats,
+    critChance,
+    critMultiplier,
+    followsPlayer,
+    doubleStrikeDelaySec,
+    shatterHpRatio,
+    lifesteal,
+  } = resolveSlotCurve(slot);
   const dmg = Math.max(0, Math.round(stats.damage * player.mightMul));
   const area = stats.areaMul * player.areaMul;
   const speedMul = stats.speedMul;
@@ -191,7 +268,7 @@ function fireSingleRepeat(
       break;
     }
     case 'homing_bolt': {
-      const target = findNearestEnemy(state, player.x, player.y, 230, repeatIndex);
+      const target = findNearestEnemy(state, player.x, player.y, 310, repeatIndex);
       let dx = player.facingX || (player.faceRight ? 1 : -1);
       let dy = player.facingY;
       if (target) {
@@ -229,7 +306,7 @@ function fireSingleRepeat(
       break;
     }
     case 'boomerang_cleaver': {
-      const target = findNearestEnemy(state, player.x, player.y, 210, repeatIndex);
+      const target = findNearestEnemy(state, player.x, player.y, 280, repeatIndex);
       let ang = Math.atan2(player.facingY, player.facingX || (player.faceRight ? 1 : -1));
       if (target) {
         ang = Math.atan2(target.y - player.y, target.x - player.x);
@@ -264,14 +341,21 @@ function fireSingleRepeat(
       break;
     }
     case 'storm_strike': {
-      let tx = player.x + (rng.nextFloat() * 2 - 1) * 165;
-      let ty = player.y + (rng.nextFloat() * 2 - 1) * 95;
-      if (state.enemies.length > 0) {
+      let tx = player.x + (rng.nextFloat() * 2 - 1) * 240;
+      let ty = player.y + (rng.nextFloat() * 2 - 1) * 132;
+      const nearby = state.enemies.filter(
+        (e) => e.hp > 0 && Math.abs(e.x - player.x) <= 295 && Math.abs(e.y - player.y) <= 165,
+      );
+      if (nearby.length > 0) {
+        const picked = nearby[rng.nextInt(0, nearby.length)]!;
+        tx = picked.x;
+        ty = picked.y;
+      } else if (state.enemies.length > 0) {
         const picked = state.enemies[rng.nextInt(0, state.enemies.length)]!;
         tx = picked.x;
         ty = picked.y;
       }
-      const radius = Math.round(16 * Math.min(2.6, Math.sqrt(area)));
+      const radius = Math.round(18 * Math.min(2.7, Math.sqrt(area)));
       const proj = makeBaseProjectile(
         state,
         slot,
@@ -279,15 +363,16 @@ function fireSingleRepeat(
         tx,
         ty,
         dmg,
-        0.15,
-        1.9,
+        evo ? 0.24 : 0.15,
+        evo ? 2.0 : 1.9,
         stats.knockback,
         freezeSec,
         -1,
-        0.24,
+        doubleStrikeDelaySec > 0 ? doubleStrikeDelaySec + 0.08 : 0.28,
       );
       proj.radius = radius;
       proj.tickIntervalSec = 1;
+      proj.aftershockTimerSec = doubleStrikeDelaySec;
       state.projectiles.push(proj);
       state.particles.push({
         x: tx,
@@ -295,34 +380,48 @@ function fireSingleRepeat(
         vx: 0,
         vy: 0,
         size: 20,
-        color: PALETTE.accentFrost,
+        color: evo ? PALETTE.accentArcane : PALETTE.accentFrost,
         ageSec: 0,
-        lifetimeSec: 0.22,
+        lifetimeSec: 0.24,
         kind: 'sprite_burst',
         spriteKey: 'pickup.vfx_shock_cyan',
+        maxRadius: radius,
+      });
+      state.particles.push({
+        x: tx,
+        y: ty,
+        vx: 0,
+        vy: 0,
+        size: 1,
+        color: evo ? PALETTE.accentArcane : PALETTE.accentFrost,
+        ageSec: 0,
+        lifetimeSec: 0.26,
+        kind: 'ring',
+        spriteKey: null,
         maxRadius: radius,
       });
       hooks.emitCue(state, 'strike');
       break;
     }
     case 'frost_nova': {
-      const radius = Math.round(78 * area);
+      const radius = Math.round((evo ? 108 : 88) * area);
       const proj = makeBaseProjectile(
         state,
         slot,
         'frost_pulse',
         player.x,
         player.y - 4,
-        evo ? 12 : 4,
+        dmg,
         0,
         1,
-        0.2,
-        Math.max(1.8, freezeSec),
+        0.25,
+        Math.max(2.0, freezeSec),
         -1,
-        0.34,
+        0.38,
       );
       proj.radius = radius;
       proj.tickIntervalSec = 1;
+      proj.shatterRatio = shatterHpRatio;
       state.projectiles.push(proj);
       state.particles.push({
         x: player.x,
@@ -332,16 +431,31 @@ function fireSingleRepeat(
         size: 1,
         color: PALETTE.accentFrost,
         ageSec: 0,
-        lifetimeSec: 0.34,
+        lifetimeSec: 0.38,
         kind: 'ring',
         spriteKey: null,
         maxRadius: radius,
       });
+      if (evo) {
+        state.particles.push({
+          x: player.x,
+          y: player.y - 4,
+          vx: 0,
+          vy: 0,
+          size: 1,
+          color: PALETTE.textPrimary,
+          ageSec: 0,
+          lifetimeSec: 0.3,
+          kind: 'ring',
+          spriteKey: null,
+          maxRadius: Math.round(radius * 0.72),
+        });
+      }
       hooks.emitCue(state, 'frost');
       break;
     }
     case 'ward_aura': {
-      const radius = Math.round(34 * Math.min(2.3, area));
+      const radius = Math.round(36 * Math.min(2.6, Math.sqrt(area) * 1.12));
       const proj = makeBaseProjectile(
         state,
         slot,
@@ -351,13 +465,15 @@ function fireSingleRepeat(
         dmg,
         0,
         1,
-        0.35,
+        evo ? Math.max(0.55, stats.knockback) : 0.35,
         0,
         -1,
-        0.26,
+        0.32,
       );
       proj.radius = radius;
       proj.tickIntervalSec = 1;
+      proj.lifestealLeft = lifesteal;
+      proj.followsPlayer = true;
       state.projectiles.push(proj);
       state.particles.push({
         x: player.x,
@@ -367,7 +483,7 @@ function fireSingleRepeat(
         size: 1,
         color: evo ? PALETTE.accentAmberBright : PALETTE.accentAmber,
         ageSec: 0,
-        lifetimeSec: 0.26,
+        lifetimeSec: 0.32,
         kind: 'ring',
         spriteKey: null,
         maxRadius: radius,
@@ -377,34 +493,38 @@ function fireSingleRepeat(
     }
     case 'cinder_trail': {
       const ang = rng.nextFloat() * Math.PI * 2;
-      const dist = 36 + rng.nextFloat() * 58;
-      const tx = player.x + Math.cos(ang) * dist;
-      const ty = player.y + Math.sin(ang) * dist * 0.72;
-      const durSec = Math.max(1.6, (stats.durationMs / 1000) * durMul);
+      const dist = followsPlayer ? 30 + rng.nextFloat() * 44 : 40 + rng.nextFloat() * 72;
+      const snapped = snapToWalkableTileCenter(
+        state.props,
+        player.x + Math.cos(ang) * dist,
+        player.y + Math.sin(ang) * dist * 0.72,
+      );
+      const durSec = Math.max(1.8, (stats.durationMs / 1000) * durMul);
       const proj = makeBaseProjectile(
         state,
         slot,
         'cinder_zone',
-        tx,
-        ty,
+        snapped.x,
+        snapped.y,
         dmg,
-        0.08,
-        1.6,
+        evo ? 0.14 : 0.08,
+        1.65,
         0,
         0,
         -1,
         durSec,
       );
-      proj.radius = Math.round(18 * area);
-      proj.tickIntervalSec = 0.42;
+      proj.radius = Math.round(20 * Math.min(2.4, Math.sqrt(area) * 1.1));
+      proj.tickIntervalSec = evo ? 0.32 : 0.42;
+      proj.followsPlayer = followsPlayer;
       state.projectiles.push(proj);
       state.particles.push({
-        x: tx,
-        y: ty,
+        x: snapped.x,
+        y: snapped.y,
         vx: 0,
         vy: -4,
         size: 20,
-        color: PALETTE.accentAmber,
+        color: evo ? PALETTE.accentAmberBright : PALETTE.accentAmber,
         ageSec: 0,
         lifetimeSec: 0.24,
         kind: 'sprite_burst',
@@ -560,14 +680,14 @@ export function stepProjectiles(
       p.y += p.vy * dtSec;
       p.angle += dtSec * 15;
     } else if (p.kind === 'homing_bolt') {
-      // Gentle homing curve toward nearest enemy ahead
-      const target = findNearestEnemy(state, p.x, p.y, 120, 0);
+      // Gentle homing curve toward nearest enemy ahead (tighter arc for Starfall Barrage)
+      const target = findNearestEnemy(state, p.x, p.y, p.evolved ? 190 : 140, 0);
       if (target) {
         const spd = Math.hypot(p.vx, p.vy) || 150;
         const tx = target.x - p.x;
         const ty = target.y - 4 - p.y;
         const tlen = Math.hypot(tx, ty) || 1;
-        const blend = Math.min(1, dtSec * 4.2);
+        const blend = Math.min(1, dtSec * (p.evolved ? 6.4 : 4.2));
         const nx = p.vx / spd + ((tx / tlen) - p.vx / spd) * blend;
         const ny = p.vy / spd + ((ty / tlen) - p.vy / spd) * blend;
         const nlen = Math.hypot(nx, ny) || 1;
@@ -577,25 +697,100 @@ export function stepProjectiles(
       }
       p.x += p.vx * dtSec;
       p.y += p.vy * dtSec;
+    } else if (p.kind === 'storm_bolt') {
+      if (p.aftershockTimerSec > 0) {
+        p.aftershockTimerSec -= dtSec;
+        if (p.aftershockTimerSec <= 0) {
+          p.aftershockTimerSec = 0;
+          const afterId = state.nextEntityId;
+          state.nextEntityId += 1;
+          alive.push({
+            ...p,
+            id: afterId,
+            ageSec: 0,
+            lifetimeSec: 0.28,
+            radius: Math.round(p.radius * 1.18),
+            aftershockTimerSec: 0,
+            hitCooldowns: {},
+          });
+          state.particles.push({
+            x: p.x,
+            y: p.y - 4,
+            vx: 0,
+            vy: 0,
+            size: 20,
+            color: PALETTE.accentArcane,
+            ageSec: 0,
+            lifetimeSec: 0.26,
+            kind: 'sprite_burst',
+            spriteKey: 'pickup.vfx_spark_gold',
+            maxRadius: Math.round(p.radius * 1.18),
+          });
+          state.particles.push({
+            x: p.x,
+            y: p.y,
+            vx: 0,
+            vy: 0,
+            size: 1,
+            color: PALETTE.accentAmberBright,
+            ageSec: 0,
+            lifetimeSec: 0.28,
+            kind: 'ring',
+            spriteKey: null,
+            maxRadius: Math.round(p.radius * 1.18),
+          });
+          hooks.emitCue(state, 'strike');
+        }
+      }
+      if (p.ageSec > 0.26) {
+        alive.push(p);
+        continue;
+      }
     } else if (p.kind === 'frost_pulse' || p.kind === 'ward_ring') {
       p.x = player.x;
       p.y = player.y - 4;
-    } else if (p.kind === 'cinder_zone' && state.tick % 9 === 0 && state.particles.length < 180) {
-      const ang = rng.nextFloat() * Math.PI * 2;
-      const dist = rng.nextFloat() * p.radius * 0.78;
-      state.particles.push({
-        x: p.x + Math.cos(ang) * dist,
-        y: p.y + Math.sin(ang) * dist * 0.7,
-        vx: (rng.nextFloat() - 0.5) * 10,
-        vy: -16 - rng.nextFloat() * 14,
-        size: rng.nextFloat() < 0.5 ? 1 : 2,
-        color: rng.nextFloat() < 0.5 ? PALETTE.accentAmber : PALETTE.accentEmber,
-        ageSec: 0,
-        lifetimeSec: 0.34,
-        kind: 'pixel',
-        spriteKey: null,
-        maxRadius: 0,
-      });
+    } else if (p.kind === 'cinder_zone') {
+      if (p.followsPlayer) {
+        const dx = player.x - p.x;
+        const dy = player.y - p.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 30) {
+          const step = Math.min(dist - 28, 32 * dtSec);
+          const nextX = p.x + (dx / dist) * step;
+          const nextY = p.y + (dy / dist) * step;
+          const ntx = Math.floor(nextX / WALKABLE_TILE_SIZE);
+          const nty = Math.floor(nextY / WALKABLE_TILE_SIZE);
+          if (isWalkableTileCell(state.props, ntx, nty)) {
+            p.x = nextX;
+            p.y = nextY;
+          }
+        }
+      }
+      if (state.tick % 8 === 0 && state.particles.length < 185) {
+        const ang = rng.nextFloat() * Math.PI * 2;
+        const dist = rng.nextFloat() * p.radius * 0.72;
+        const fx = p.x + Math.cos(ang) * dist;
+        const fy = p.y + Math.sin(ang) * dist * 0.72;
+        if (isWalkableTileCell(state.props, Math.floor(fx / WALKABLE_TILE_SIZE), Math.floor(fy / WALKABLE_TILE_SIZE))) {
+          state.particles.push({
+            x: fx,
+            y: fy,
+            vx: (rng.nextFloat() - 0.5) * 10,
+            vy: -16 - rng.nextFloat() * 14,
+            size: rng.nextFloat() < 0.5 ? 1 : 2,
+            color: p.evolved && rng.nextFloat() < 0.35
+              ? PALETTE.accentFrost
+              : rng.nextFloat() < 0.5
+                ? PALETTE.accentAmber
+                : PALETTE.accentEmber,
+            ageSec: 0,
+            lifetimeSec: 0.34,
+            kind: 'pixel',
+            spriteKey: null,
+            maxRadius: 0,
+          });
+        }
+      }
     }
 
     // Strike breakable courtyard props
@@ -631,10 +826,16 @@ export function stepProjectiles(
       const kdy = ey - player.y;
       const klen = Math.hypot(kdx, kdy) || 1;
       const kbMag = kbImpulse * Math.min(2.2, p.knockback);
+      const hitDamage =
+        p.shatterRatio > 0
+          ? e.category === 'boss'
+            ? Math.max(p.damage, Math.round(e.maxHp * 0.08))
+            : Math.max(p.damage, Math.ceil(e.hp * p.shatterRatio))
+          : p.damage;
       hooks.damageEnemy(
         state,
         e,
-        p.damage,
+        hitDamage,
         p.critChance,
         p.critMultiplier,
         kdx / klen,
@@ -644,6 +845,10 @@ export function stepProjectiles(
         p.cursed && (p.kind === 'orbit_blade' || rng.nextFloat() < 0.35),
         rng,
       );
+      if (p.lifestealLeft > 0) {
+        hooks.healPlayer(state, p.lifestealLeft);
+        p.lifestealLeft = 0;
+      }
       p.hitCooldowns[e.id] = p.tickIntervalSec;
 
       if (p.pierceLeft > 0) {

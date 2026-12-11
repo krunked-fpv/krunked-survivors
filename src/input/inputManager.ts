@@ -23,6 +23,7 @@ export interface InputCallbacks {
   readonly onToggleDrawer: () => void;
   readonly onMenuNav: (action: MenuNavAction) => void;
   readonly onFirstGesture: () => void;
+  readonly getLogicalSize?: () => { readonly width: number; readonly height: number };
 }
 
 export interface InputManager {
@@ -74,13 +75,28 @@ export function createInputManager(
   // Triple-tap top-right corner touch detector for toggling Playtest Drawer
   const cornerTapTimes: number[] = [];
 
+  function currentLogicalSize(): { readonly width: number; readonly height: number } {
+    if (callbacks.getLogicalSize) {
+      const size = callbacks.getLogicalSize();
+      return {
+        width: Math.max(1, size.width),
+        height: Math.max(1, size.height),
+      };
+    }
+    return {
+      width: DISPLAY_CONTRACT.logicalWidth,
+      height: DISPLAY_CONTRACT.logicalHeight,
+    };
+  }
+
   function clientToLogical(clientX: number, clientY: number): Point2D {
     const rect = canvasEl.getBoundingClientRect();
     const safeW = Math.max(1, rect.width);
     const safeH = Math.max(1, rect.height);
+    const logical = currentLogicalSize();
     return {
-      x: ((clientX - rect.left) / safeW) * DISPLAY_CONTRACT.logicalWidth,
-      y: ((clientY - rect.top) / safeH) * DISPLAY_CONTRACT.logicalHeight,
+      x: ((clientX - rect.left) / safeW) * logical.width,
+      y: ((clientY - rect.top) / safeH) * logical.height,
     };
   }
 
@@ -88,8 +104,9 @@ export function createInputManager(
     mouseClient = { x: clientX, y: clientY };
     const logical = clientToLogical(clientX, clientY);
     mouseLogical = logical;
-    const dx = logical.x - DISPLAY_CONTRACT.logicalWidth * 0.5;
-    const dy = logical.y - DISPLAY_CONTRACT.logicalHeight * 0.5;
+    const size = currentLogicalSize();
+    const dx = logical.x - size.width * 0.5;
+    const dy = logical.y - size.height * 0.5;
     const mag = Math.hypot(dx, dy);
     if (mag >= 1) {
       lastFacing = { x: dx / mag, y: dy / mag };
@@ -183,9 +200,11 @@ export function createInputManager(
   }
 
   function isInsidePauseChip(logical: Point2D): boolean {
+    const size = currentLogicalSize();
+    const chipX = size.width - (DISPLAY_CONTRACT.logicalWidth - PAUSE_CHIP_LOGICAL.x);
     return (
-      logical.x >= PAUSE_CHIP_LOGICAL.x &&
-      logical.x <= PAUSE_CHIP_LOGICAL.x + PAUSE_CHIP_LOGICAL.w &&
+      logical.x >= chipX &&
+      logical.x <= chipX + PAUSE_CHIP_LOGICAL.w &&
       logical.y >= PAUSE_CHIP_LOGICAL.y &&
       logical.y <= PAUSE_CHIP_LOGICAL.y + PAUSE_CHIP_LOGICAL.h
     );
@@ -596,8 +615,9 @@ export function createInputManager(
     }
 
     if (mouseLogical && (mouseDown || mouseMovedFresh)) {
-      const dx = mouseLogical.x - DISPLAY_CONTRACT.logicalWidth * 0.5;
-      const dy = mouseLogical.y - DISPLAY_CONTRACT.logicalHeight * 0.5;
+      const size = currentLogicalSize();
+      const dx = mouseLogical.x - size.width * 0.5;
+      const dy = mouseLogical.y - size.height * 0.5;
       const dist = Math.hypot(dx, dy);
       if (dist >= 1) {
         lastFacing = { x: dx / dist, y: dy / dist };

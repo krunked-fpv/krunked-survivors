@@ -1,4 +1,5 @@
 import {
+  BASE_HERO_STATS,
   DISPLAY_CONTRACT,
   PALETTE,
   hasSprite,
@@ -7,41 +8,23 @@ import {
 } from '../contracts/index.ts';
 import { drawAtlasSprite, type LoadedAtlas, type SpriteVariant } from '../assets/atlas.ts';
 import {
+  WALKABLE_TILE_SIZE,
+  getBiomeById,
   getHeroById,
   hashCoords2D,
+  isWalkableTileCell,
+  pickBiomeTileKey,
+  resolveSlotCurve,
+  type BiomeDefinition,
   type DamageNumberTier,
   type EnemyEntity,
   type ProjectileEntity,
   type SimState,
 } from '../sim/index.ts';
 import { drawPixelText, measurePixelText } from './pixelFont.ts';
+import type { AdaptiveViewportMetrics } from './viewport.ts';
 
-const W = DISPLAY_CONTRACT.logicalWidth;
-const H = DISPLAY_CONTRACT.logicalHeight;
-const HALF_W = W / 2;
-const HALF_H = H / 2;
-const TILE = 16;
-
-function pickCourtyardTileKey(tx: number, ty: number): string {
-  // Subtle framed cross-walkway radiating out from courtyard origin sanctum
-  const onCross = Math.abs(tx) <= 1 || Math.abs(ty) <= 1;
-  const h = hashCoords2D(tx, ty, 4099) % 1000;
-  if (onCross) {
-    if (tx === 0 && ty === 0) return 'tile.grate_d';
-    if (h < 580) return 'tile.flagstone_a';
-    if (h < 840) return 'tile.ashwood_flag';
-    if (h < 960) return 'tile.flagstone_b';
-    return 'tile.dusk_stone';
-  }
-  if (h < 460) return 'tile.flagstone_a';
-  if (h < 700) return 'tile.ashwood_flag';
-  if (h < 835) return 'tile.flagstone_b';
-  if (h < 915) return 'tile.cobble_c';
-  if (h < 962) return 'tile.dusk_stone';
-  if (h < 988) return 'tile.ash_leaves';
-  if (h < 996) return 'tile.obsidian_slab';
-  return 'tile.grate_d';
-}
+const TILE = WALKABLE_TILE_SIZE;
 
 /** Crisp stepped pixel oval contact shadow (no blurry radial gradients). */
 function drawContactShadow(ctx: CanvasRenderingContext2D, cx: number, cy: number, rx: number, ry: number): void {
@@ -57,7 +40,7 @@ function drawContactShadow(ctx: CanvasRenderingContext2D, cx: number, cy: number
   }
 }
 
-/** Crisp integer pixel-stepped warm lantern floor ring (zero soft blur circles). */
+/** Crisp integer pixel-stepped warm lantern floor pool (zero soft blur circles). */
 function drawSteppedLightPatch(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -83,7 +66,7 @@ function drawSteppedLightPatch(
   ctx.globalAlpha = prev;
 }
 
-/** Midpoint integer-pixel ring stroke for crisp retro expanding pulses. */
+/** Midpoint integer-pixel elliptical ring stroke for crisp retro expanding pulses. */
 function drawPixelRing(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -159,37 +142,212 @@ function drawMicroCoin(ctx: CanvasRenderingContext2D, x: number, y: number): voi
 function drawGroundFloor(
   ctx: CanvasRenderingContext2D,
   atlas: LoadedAtlas,
+  biome: BiomeDefinition,
   camX: number,
   camY: number,
+  viewW: number,
+  viewH: number,
 ): void {
-  ctx.fillStyle = PALETTE.bgDeep;
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = biome.bgDeep;
+  ctx.fillRect(0, 0, viewW, viewH);
 
   const startTx = Math.floor(camX / TILE) - 1;
   const startTy = Math.floor(camY / TILE) - 1;
-  const endTx = startTx + Math.ceil(W / TILE) + 2;
-  const endTy = startTy + Math.ceil(H / TILE) + 2;
+  const endTx = startTx + Math.ceil(viewW / TILE) + 2;
+  const endTy = startTy + Math.ceil(viewH / TILE) + 2;
 
   for (let ty = startTy; ty <= endTy; ty += 1) {
     const sy = Math.round(ty * TILE - camY);
     for (let tx = startTx; tx <= endTx; tx += 1) {
       const sx = Math.round(tx * TILE - camX);
-      const key = pickCourtyardTileKey(tx, ty);
-      if (!drawAtlasSprite(ctx, atlas, key, 'tile', sx, sy)) {
+      const h = hashCoords2D(tx, ty, 4099);
+      const key = pickBiomeTileKey(biome.id, tx, ty, h);
+      if (!drawAtlasSprite(ctx, atlas, key, 'tile', sx, sy, { variant: biome.tileVariant })) {
         const checker = ((tx + ty) & 1) === 0;
-        ctx.fillStyle = checker ? PALETTE.tilePrimary : PALETTE.tileSecondary;
+        ctx.fillStyle = checker ? biome.tileFallbackPrimary : biome.tileFallbackSecondary;
         ctx.fillRect(sx, sy, TILE, TILE);
       }
-      // Faint recessed curb seam framing the courtyard cross-walkway
-      if (Math.abs(tx) === 1 || Math.abs(ty) === 1) {
-        ctx.fillStyle = 'rgba(11, 13, 22, 0.24)';
-        if (tx === -1) ctx.fillRect(sx, sy, 1, TILE);
-        if (tx === 1) ctx.fillRect(sx + TILE - 1, sy, 1, TILE);
-        if (ty === -1) ctx.fillRect(sx, sy, TILE, 1);
-        if (ty === 1) ctx.fillRect(sx, sy + TILE - 1, TILE, 1);
+
+      if (biome.id === 'ashwood_courtyard') {
+        if (Math.abs(tx) === 1 || Math.abs(ty) === 1) {
+          ctx.fillStyle = biome.curbRgba;
+          if (tx === -1) ctx.fillRect(sx, sy, 1, TILE);
+          if (tx === 1) ctx.fillRect(sx + TILE - 1, sy, 1, TILE);
+          if (ty === -1) ctx.fillRect(sx, sy, TILE, 1);
+          if (ty === 1) ctx.fillRect(sx, sy + TILE - 1, TILE, 1);
+        }
+      } else if (biome.id === 'ember_sanctum') {
+        // Oxidized copper-teal sanctuary border seams + bronze accent rivets
+        if (ty === -2) {
+          ctx.fillStyle = 'rgba(204, 118, 56, 0.36)';
+          ctx.fillRect(sx, sy, TILE, 1);
+          ctx.fillStyle = biome.curbRgba;
+          ctx.fillRect(sx, sy + 2, TILE, 1);
+        } else if (ty === 2) {
+          ctx.fillStyle = 'rgba(204, 118, 56, 0.36)';
+          ctx.fillRect(sx, sy + TILE - 1, TILE, 1);
+          ctx.fillStyle = biome.curbRgba;
+          ctx.fillRect(sx, sy + TILE - 3, TILE, 1);
+        }
+        if (Math.abs(tx) % 4 === 0 && ty === 0) {
+          ctx.fillStyle = 'rgba(232, 122, 61, 0.32)';
+          ctx.fillRect(sx + 6, sy + 7, 4, 2);
+          ctx.fillRect(sx + 7, sy + 6, 2, 4);
+        }
+      } else {
+        // Dusk Iron Moor subtle cobble road edge and wind-blown rust leaf pixels
+        const laneCenter = Math.round(Math.sin(tx * 0.22) * 1.4);
+        if (ty === laneCenter - 1) {
+          ctx.fillStyle = biome.curbRgba;
+          ctx.fillRect(sx, sy, TILE, 1);
+        } else if (ty === laneCenter + 1) {
+          ctx.fillStyle = biome.curbRgba;
+          ctx.fillRect(sx, sy + TILE - 1, TILE, 1);
+        }
+        const leafRoll = h % 19;
+        if (leafRoll === 0 || leafRoll === 7) {
+          const lx = (h >> 3) % 12;
+          const ly = (h >> 7) % 12;
+          ctx.fillStyle = leafRoll === 0 ? '#b65438' : '#8d412d';
+          ctx.fillRect(sx + lx + 2, sy + ly + 2, 2, 1);
+        }
       }
     }
   }
+}
+
+/**
+ * Renders Cinder Trail / Inferno Wake ground flames clipped strictly to discrete
+ * walkable `16x16` tile cells unobstructed by non-breakable stone landmarks.
+ */
+function drawWalkableCinderZone(
+  ctx: CanvasRenderingContext2D,
+  state: Readonly<SimState>,
+  pr: ProjectileEntity,
+  camX: number,
+  camY: number,
+  viewW: number,
+  viewH: number,
+): void {
+  const r = pr.radius;
+  const ry = Math.max(10, Math.round(r * 0.76));
+  const minTx = Math.floor((pr.x - r) / TILE);
+  const maxTx = Math.floor((pr.x + r) / TILE);
+  const minTy = Math.floor((pr.y - ry) / TILE);
+  const maxTy = Math.floor((pr.y + ry) / TILE);
+  const lifeLeft = Math.max(0, 1 - pr.ageSec / Math.max(0.01, pr.lifetimeSec));
+  const alphaFade = lifeLeft < 0.22 ? lifeLeft / 0.22 : 1;
+  const animStep = Math.floor(state.tick / 6);
+
+  const prevAlpha = ctx.globalAlpha;
+  for (let ty = minTy; ty <= maxTy; ty += 1) {
+    const sy = Math.round(ty * TILE - camY);
+    if (sy + TILE < 0 || sy > viewH) continue;
+    const cellCenterY = ty * TILE + TILE * 0.5;
+    for (let tx = minTx; tx <= maxTx; tx += 1) {
+      const sx = Math.round(tx * TILE - camX);
+      if (sx + TILE < 0 || sx > viewW) continue;
+      if (!isWalkableTileCell(state.props, tx, ty)) continue;
+      const cellCenterX = tx * TILE + TILE * 0.5;
+      const nx = (cellCenterX - pr.x) / Math.max(1, r);
+      const ny = (cellCenterY - pr.y) / Math.max(1, ry);
+      const distNormSq = nx * nx + ny * ny;
+      if (distNormSq > 1.04) continue;
+
+      const cellHash = hashCoords2D(tx, ty, pr.id * 31 + 17);
+      const edgeTile = distNormSq > 0.56;
+      const pad = edgeTile ? 3 : 1;
+
+      // Subtle charred scorch & ember seam confined strictly inside this 16x16 walkable tile rect
+      ctx.globalAlpha = prevAlpha * alphaFade * (edgeTile ? 0.24 : 0.36);
+      ctx.fillStyle = '#2a0e12';
+      ctx.fillRect(sx + pad, sy + pad + 1, TILE - pad * 2, TILE - pad * 2 - 1);
+
+      ctx.globalAlpha = prevAlpha * alphaFade * (edgeTile ? 0.36 : 0.52);
+      ctx.fillStyle = pr.evolved ? '#b83b28' : '#9c2c23';
+      ctx.fillRect(sx + pad + 1, sy + pad + 3, TILE - (pad + 1) * 2, TILE - (pad + 2) * 2);
+      ctx.fillRect(sx + pad + 2, sy + pad + 1, TILE - (pad + 2) * 2, TILE - (pad + 1) * 2);
+
+      // Flickering ember crust flecks strictly inside tile bounds
+      ctx.globalAlpha = prevAlpha * alphaFade * (edgeTile ? 0.48 : 0.68);
+      ctx.fillStyle = pr.evolved ? PALETTE.accentAmber : '#d9532f';
+      const crustY = 4 + (cellHash % 5);
+      ctx.fillRect(sx + 2 + (cellHash % 3), sy + crustY, 4, 2);
+      ctx.fillRect(sx + 8 + ((cellHash >> 2) % 3), sy + Math.min(12, crustY + 4), 4, 2);
+
+      // 3 crisp tapered multi-tone pixel flame tongues clipped strictly to [sx+1..sx+15, sy+1..sy+15]
+      ctx.globalAlpha = prevAlpha * alphaFade * 0.94;
+      const flameCount = edgeTile ? 2 : 3;
+      for (let f = 0; f < flameCount; f += 1) {
+        const fx = 2 + ((cellHash + f * 5) % 10);
+        const phase = (animStep + cellHash + f * 3) & 3;
+        const fh = phase === 0 ? 5 : phase === 1 ? 8 : phase === 2 ? 6 : 4;
+        const baseY = 9 + ((cellHash >> (f + 1)) % 6);
+        const topY = Math.max(1, baseY - fh);
+        const drawH = Math.max(2, baseY - topY);
+        const sway = phase === 1 ? 1 : phase === 3 ? -1 : 0;
+        const tipX = Math.max(1, Math.min(TILE - 2, fx + 1 + sway));
+        // Outer ember body (3px base tapering to 1px tip)
+        ctx.fillStyle = pr.evolved ? PALETTE.accentEmber : '#d9532f';
+        ctx.fillRect(sx + fx, sy + Math.max(topY + 2, baseY - 3), 3, Math.min(3, drawH));
+        // Mid flame tongue
+        ctx.fillStyle = PALETTE.accentAmber;
+        ctx.fillRect(sx + fx, sy + Math.max(topY + 1, baseY - fh + 1), 2, Math.max(2, drawH - 1));
+        ctx.fillRect(sx + tipX, sy + topY, 1, 2);
+        // Incandescent core pixel
+        ctx.fillStyle = pr.evolved ? PALETTE.accentFrost : PALETTE.accentAmberBright;
+        ctx.fillRect(sx + fx + 1, sy + Math.max(topY + 1, baseY - 2), 1, Math.max(1, Math.min(2, drawH - 2)));
+      }
+    }
+  }
+  ctx.globalAlpha = prevAlpha;
+}
+
+/** Persistent rotating pixel rune ring while Ward Aura / Sanctum Pulse is equipped. */
+function drawPersistentWardAura(
+  ctx: CanvasRenderingContext2D,
+  state: Readonly<SimState>,
+  psx: number,
+  psy: number,
+): void {
+  const slot = state.player.weapons.find((w) => w.weaponId === 'ward_aura');
+  if (!slot) return;
+  const evo = slot.evolvedId !== null;
+  const { stats } = resolveSlotCurve(slot);
+  const area = stats.areaMul * state.player.areaMul;
+  const baseRadius = Math.round(36 * Math.min(2.6, Math.sqrt(area) * 1.12));
+  const pulseProj = state.projectiles.find((p) => p.kind === 'ward_ring');
+  const pulseBoost = pulseProj ? Math.round((1 - pulseProj.ageSec / Math.max(0.01, pulseProj.lifetimeSec)) * 3) : 0;
+  const breathe = (state.tick & 16) === 0 ? 0 : 1;
+  const radius = baseRadius + pulseBoost + breathe;
+  const ringColor = evo ? PALETTE.accentAmberBright : PALETTE.accentAmber;
+
+  drawSteppedLightPatch(
+    ctx,
+    psx,
+    psy,
+    radius,
+    Math.round(radius * 0.78),
+    evo ? PALETTE.accentAmberBright : PALETTE.accentArcane,
+    pulseProj ? 0.14 : 0.065,
+  );
+  drawPixelRing(ctx, psx, psy, radius, ringColor, pulseProj ? 0.82 : 0.42, 1, false);
+  drawPixelRing(ctx, psx, psy, Math.max(8, radius - 5), evo ? PALETTE.accentEmber : PALETTE.accentFrost, pulseProj ? 0.55 : 0.24, 1, true);
+
+  // 8 crisp orbiting rune diamonds snapped strictly to integer pixels
+  const prevA = ctx.globalAlpha;
+  ctx.globalAlpha = prevA * (pulseProj ? 0.92 : 0.62);
+  const rot = state.elapsedSec * (evo ? 1.55 : 0.95);
+  const glyphCount = evo ? 12 : 8;
+  for (let i = 0; i < glyphCount; i += 1) {
+    const ang = rot + (Math.PI * 2 * i) / glyphCount;
+    const gx = Math.round(psx + Math.cos(ang) * (radius - 2));
+    const gy = Math.round(psy + Math.sin(ang) * (radius - 2) * 0.78);
+    ctx.fillStyle = i % 2 === 0 ? ringColor : PALETTE.textPrimary;
+    ctx.fillRect(gx - 1, gy, 3, 1);
+    ctx.fillRect(gx, gy - 1, 1, 3);
+  }
+  ctx.globalAlpha = prevA;
 }
 
 function drawProjectile(
@@ -199,6 +357,8 @@ function drawProjectile(
   camX: number,
   camY: number,
   alpha: number,
+  viewW: number,
+  viewH: number,
 ): void {
   const pos = lerpTransform(p, alpha, true);
   const sx = Math.round(pos.x - camX);
@@ -223,7 +383,7 @@ function drawProjectile(
         const bx = sx + dir * Math.round((u * 2 - 1) * hw);
         const arcY = Math.round(Math.sin(u * Math.PI) * -7);
         const segW = Math.max(4, Math.ceil((hw * 2) / segments) + 1);
-        const thick = u > 0.25 && u < 0.88 ? 4 : 2;
+        const thick = u > 0.25 && u < 0.88 ? (p.evolved ? 5 : 4) : 2;
         ctx.fillStyle = outer;
         ctx.fillRect(bx - Math.floor(segW / 2), sy + arcY - Math.floor(thick / 2) - 1, segW, thick + 2);
         ctx.fillStyle = mid;
@@ -233,7 +393,6 @@ function drawProjectile(
           ctx.fillRect(bx - Math.floor(segW / 2), sy + arcY, segW, Math.max(1, thick - 2));
         }
       }
-      // Crisp trailing pixel tip sparks
       const tipX = sx + dir * Math.round((sweep * 2 - 1) * hw);
       ctx.fillStyle = core;
       ctx.fillRect(tipX, sy - 4, 2, 2);
@@ -248,14 +407,13 @@ function drawProjectile(
       const ny = p.vy / spd;
       const tailColor = p.evolved ? PALETTE.accentAmber : '#4f83f1';
       const bodyColor = p.evolved ? PALETTE.accentAmberBright : PALETTE.accentFrost;
-      for (let k = 3; k >= 1; k -= 1) {
+      for (let k = p.evolved ? 4 : 3; k >= 1; k -= 1) {
         const tx = Math.round(sx - nx * k * 4);
         const ty = Math.round(sy - ny * k * 4);
         const sz = k === 1 ? 3 : k === 2 ? 2 : 1;
-        ctx.fillStyle = k === 3 ? tailColor : bodyColor;
+        ctx.fillStyle = k >= 3 ? tailColor : bodyColor;
         ctx.fillRect(tx - Math.floor(sz / 2), ty - Math.floor(sz / 2), sz, sz);
       }
-      // Crisp dark-bordered glowing pixel arrowhead diamond
       ctx.fillStyle = '#0e101a';
       ctx.fillRect(sx - 3, sy - 2, 6, 4);
       ctx.fillRect(sx - 2, sy - 3, 4, 6);
@@ -269,40 +427,90 @@ function drawProjectile(
     case 'orbit_blade': {
       const quarter = (Math.floor(p.ageSec * 14) & 3) as 0 | 1 | 2 | 3;
       const key = p.evolved ? 'icon.evo.aegis_gyre' : 'icon.weapon.orbit_blades';
-      if (!drawAtlasSprite(ctx, atlas, key, 'icon', sx, sy, { quarterTurns: quarter })) {
-        break;
+      if (p.evolved) {
+        drawPixelRing(ctx, sx, sy, 9, PALETTE.accentAmberBright, 0.48, 1, true);
       }
+      drawAtlasSprite(ctx, atlas, key, 'icon', sx, sy, { quarterTurns: quarter });
       break;
     }
     case 'boomerang_cleaver': {
       const quarter = (Math.floor(p.ageSec * 18) & 3) as 0 | 1 | 2 | 3;
       const key = p.evolved ? 'icon.evo.eclipse_disc' : 'icon.weapon.boomerang_cleaver';
+      if (p.evolved) {
+        drawPixelRing(ctx, sx, sy, 10, PALETTE.accentArcane, 0.62, 1, false);
+      }
       drawAtlasSprite(ctx, atlas, key, 'icon', sx, sy, { quarterTurns: quarter });
       break;
     }
     case 'storm_bolt': {
-      const fade = 1 - t;
+      if (sx < -40 || sx > viewW + 40) break;
+      if (p.ageSec > 0.26) {
+        // Pending Tempest Spire second sky-strike crackling ground telegraph
+        if (p.aftershockTimerSec > 0) {
+          drawPixelRing(ctx, sx, sy, Math.round(p.radius * 0.9), PALETTE.accentArcane, 0.72, 1, true);
+          drawPixelRing(ctx, sx, sy, Math.round(p.radius * 0.45), PALETTE.accentAmberBright, 0.8, 1, false);
+        }
+        break;
+      }
+      const strikeT = Math.min(1, p.ageSec / 0.26);
+      const fade = 1 - strikeT;
       const prevA = ctx.globalAlpha;
       ctx.globalAlpha = fade;
+      const haloColor = p.evolved ? PALETTE.accentArcane : PALETTE.accentFrost;
+      const midColor = p.evolved ? PALETTE.accentAmberBright : '#bae6fd';
+      drawSteppedLightPatch(ctx, sx, sy, p.radius, Math.round(p.radius * 0.72), haloColor, 0.34);
       let curX = sx;
-      for (let y = 0; y < sy; y += 8) {
-        const jitter = ((hashCoords2D(p.id, y, 71) % 7) - 3) * 2;
-        const nextX = y + 8 >= sy ? sx : sx + jitter;
+      const targetY = Math.min(viewH + 16, Math.max(0, sy));
+      for (let y = 0; y < targetY; y += 8) {
+        const h = hashCoords2D(p.id, y, 71);
+        const jitter = ((h % 9) - 4) * 2;
+        const nextX = y + 8 >= targetY ? sx : sx + jitter;
         const segX = Math.min(curX, nextX);
-        const segW = Math.abs(nextX - curX) + 3;
-        ctx.fillStyle = p.evolved ? PALETTE.accentArcane : PALETTE.accentFrost;
+        const segW = Math.abs(nextX - curX) + (p.evolved ? 4 : 3);
+        ctx.fillStyle = haloColor;
+        ctx.fillRect(segX - 2, y, segW + 4, 8);
+        ctx.fillStyle = midColor;
         ctx.fillRect(segX - 1, y, segW + 2, 8);
         ctx.fillStyle = PALETTE.textPrimary;
         ctx.fillRect(segX, y, Math.max(2, segW - 1), 8);
+        // Secondary crisp pixel lightning fork branch
+        if (y > 24 && y < targetY - 24 && h % 5 === 0) {
+          const branchDir = h % 2 === 0 ? 1 : -1;
+          ctx.fillStyle = haloColor;
+          ctx.fillRect(nextX + branchDir * 3, y + 3, 6, 2);
+          ctx.fillRect(nextX + branchDir * 8, y + 6, 4, 2);
+        }
         curX = nextX;
+      }
+      drawPixelRing(ctx, sx, sy, Math.round(p.radius * (0.45 + strikeT * 0.55)), midColor, 0.9, 2, false);
+      ctx.globalAlpha = prevA;
+      break;
+    }
+    case 'frost_pulse': {
+      const fade = Math.max(0, 1 - t);
+      const curR = Math.max(10, Math.round(p.radius * (0.2 + t * 0.8)));
+      drawSteppedLightPatch(ctx, sx, sy, curR, Math.round(curR * 0.78), PALETTE.accentFrost, fade * 0.14);
+      drawPixelRing(ctx, sx, sy, curR, PALETTE.accentFrost, fade * 0.92, 2, false);
+      drawPixelRing(ctx, sx, sy, Math.max(6, curR - 6), PALETTE.textPrimary, fade * 0.65, 1, true);
+      const prevA = ctx.globalAlpha;
+      ctx.globalAlpha = prevA * fade;
+      const spikes = p.evolved ? 12 : 8;
+      for (let i = 0; i < spikes; i += 1) {
+        const ang = (Math.PI * 2 * i) / spikes + t * 0.35;
+        const ix = Math.round(sx + Math.cos(ang) * curR);
+        const iy = Math.round(sy + Math.sin(ang) * curR * 0.78);
+        ctx.fillStyle = PALETTE.textPrimary;
+        ctx.fillRect(ix - 2, iy, 5, 1);
+        ctx.fillRect(ix, iy - 2, 1, 5);
+        ctx.fillStyle = PALETTE.accentFrost;
+        ctx.fillRect(ix - 1, iy - 1, 3, 3);
       }
       ctx.globalAlpha = prevA;
       break;
     }
-    case 'frost_pulse':
     case 'ward_ring':
     case 'cinder_zone':
-      // Rendered as crisp stepped ground rings in background layer
+      // Rendered in grounded floor layer beneath entities
       break;
   }
 }
@@ -323,23 +531,30 @@ function damageColorForTier(tier: DamageNumberTier): string {
   }
 }
 
-function drawDamageNumbers(ctx: CanvasRenderingContext2D, state: SimState, camX: number, camY: number, hudTopSafe: number): void {
+function drawDamageNumbers(
+  ctx: CanvasRenderingContext2D,
+  state: Readonly<SimState>,
+  camX: number,
+  camY: number,
+  hudTopSafe: number,
+  viewW: number,
+  viewH: number,
+  safeBottom: number,
+): void {
   const marginX = 8;
-  const maxY = H - 14;
+  const maxY = viewH - 14 - safeBottom;
   for (let i = 0; i < state.damageNumbers.length; i += 1) {
     const n = state.damageNumbers[i]!;
     const progress = Math.min(1, n.ageSec / Math.max(0.01, n.lifetimeSec));
-    // Crisp spring-pop vertical recoil + integer scale accent for crits at early peak
     const popScale = n.tier === 'crit' && progress < 0.24 ? 2 : 1;
     const popLift = progress < 0.14 ? Math.round(Math.sin((progress / 0.14) * Math.PI * 0.5) * 4) : 4;
-    // Smooth late-fade with outline dissipating slightly faster to prevent muddy dark fringes
     const fade = progress < 0.62 ? 1 : Math.max(0, 1 - (progress - 0.62) / 0.38);
     const outlineAlpha = Math.pow(fade, 1.45);
 
     const textW = measurePixelText(n.text, popScale);
     const rawX = Math.round(n.x - camX - textW / 2);
     const rawY = Math.round(n.y - camY - popLift);
-    const clampedX = Math.max(marginX, Math.min(W - marginX - textW, rawX));
+    const clampedX = Math.max(marginX, Math.min(viewW - marginX - textW, rawX));
     const clampedY = Math.max(hudTopSafe, Math.min(maxY, rawY));
 
     drawPixelText(ctx, n.text, clampedX, clampedY, {
@@ -359,7 +574,7 @@ function formatClock(elapsedSec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function findActiveBoss(state: SimState): EnemyEntity | null {
+function findActiveBoss(state: Readonly<SimState>): EnemyEntity | null {
   for (let i = state.enemies.length - 1; i >= 0; i -= 1) {
     const e = state.enemies[i]!;
     if (e.category === 'boss' && e.hp > 0) {
@@ -369,73 +584,102 @@ function findActiveBoss(state: SimState): EnemyEntity | null {
   return null;
 }
 
-function computeHudTopSafe(state: Readonly<SimState>): number {
+function computeHudTopSafe(state: Readonly<SimState>, safeTop: number): number {
   const hasBoss = findActiveBoss(state) !== null;
   const hasBanner = state.bannerTimerSec > 0 && Boolean(state.bannerText) && state.mode === 'playing';
-  if (hasBoss && hasBanner) return 64;
-  if (hasBoss || hasBanner) return 50;
-  return 38;
+  if (hasBoss && hasBanner) return safeTop + 66;
+  if (hasBoss || hasBanner) return safeTop + 52;
+  return safeTop + 40;
 }
 
-function drawHud(ctx: CanvasRenderingContext2D, atlas: LoadedAtlas, state: SimState): number {
+function drawHud(
+  ctx: CanvasRenderingContext2D,
+  atlas: LoadedAtlas,
+  state: Readonly<SimState>,
+  biome: BiomeDefinition,
+  viewport: AdaptiveViewportMetrics,
+): number {
+  const W = viewport.logicalWidth;
+  const HALF_W = Math.round(W / 2);
+  const safeTop = viewport.safeTopLogical;
+  const safeLeft = viewport.safeLeftLogical;
+  const safeRight = viewport.safeRightLogical;
+  const compact = W < 460;
   const p = state.player;
 
-  // 1. Full-width top XP bar (6px tall, crisp stepped cyan-azure gleam)
+  // 1. Safe-area header strip (only when inset > 0) + full-width top XP bar (6px tall)
+  if (safeTop > 0) {
+    ctx.fillStyle = 'rgba(9, 11, 19, 0.72)';
+    ctx.fillRect(0, 0, W, safeTop);
+  }
   const xpH = 6;
+  const xpY = safeTop;
   ctx.fillStyle = '#090b13';
-  ctx.fillRect(0, 0, W, xpH);
+  ctx.fillRect(0, xpY, W, xpH);
   const xpRatio = Math.max(0, Math.min(1, p.xp / Math.max(1, p.xpToNext)));
   const fillW = Math.round((W - 2) * xpRatio);
   if (fillW > 0) {
     ctx.fillStyle = PALETTE.xpDiamond;
-    ctx.fillRect(1, 1, fillW, xpH - 2);
+    ctx.fillRect(1, xpY + 1, fillW, xpH - 2);
     ctx.fillStyle = PALETTE.accentFrost;
-    ctx.fillRect(1, 1, fillW, 1);
+    ctx.fillRect(1, xpY + 1, fillW, 1);
     if (fillW >= 3) {
       ctx.fillStyle = PALETTE.textPrimary;
-      ctx.fillRect(fillW - 1, 1, 2, xpH - 2);
+      ctx.fillRect(fillW - 1, xpY + 1, 2, xpH - 2);
     }
   }
   ctx.fillStyle = PALETTE.hudBorder;
-  ctx.fillRect(0, xpH, W, 1);
+  ctx.fillRect(0, xpY + xpH, W, 1);
+
+  const topY = xpY + xpH + 4;
 
   // 2. Centered crisp timer plaque (`MM:SS`)
   const clock = formatClock(state.elapsedSec);
   const clockW = measurePixelText(clock, 2);
   const plaqueW = clockW + 14;
   const plaqueX = Math.round((W - plaqueW) / 2);
-  const plaqueY = 10;
-  drawPanelPatch(ctx, plaqueX, plaqueY, plaqueW, 18, PALETTE.hudBorder);
-  // Subtle warm amber top corner ticks
-  ctx.fillStyle = PALETTE.accentAmber;
-  ctx.fillRect(plaqueX + 1, plaqueY + 1, 2, 1);
-  ctx.fillRect(plaqueX + plaqueW - 3, plaqueY + 1, 2, 1);
-  drawPixelText(ctx, clock, HALF_W, plaqueY + 3, {
+  drawPanelPatch(ctx, plaqueX, topY, plaqueW, 18, PALETTE.hudBorder);
+  ctx.fillStyle = biome.accentHex;
+  ctx.fillRect(plaqueX + 1, topY + 1, 2, 1);
+  ctx.fillRect(plaqueX + plaqueW - 3, topY + 1, 2, 1);
+  drawPixelText(ctx, clock, HALF_W, topY + 3, {
     color: PALETTE.textPrimary,
     scale: 2,
     align: 'center',
     outlineColor: '#070910',
   });
 
-  // 3. Top-left compact weapon & passive slot grid (exact native 20x20 icons!)
+  // 3. Top-left 6 Weapon + 6 Passive HUD slots (exact 20x20 native atlas icons)
   const slotSize = 22;
   const slotGap = 2;
-  const slotStartX = 6;
-  const slotStartY = 10;
-  for (let i = 0; i < 4; i += 1) {
-    const sx = slotStartX + i * (slotSize + slotGap);
+  const cols = compact ? 3 : BASE_HERO_STATS.maxWeaponSlots;
+  const slotStartX = 6 + safeLeft;
+
+  for (let i = 0; i < BASE_HERO_STATS.maxWeaponSlots; i += 1) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const sx = slotStartX + col * (slotSize + slotGap);
+    const sy = topY + row * (slotSize + slotGap);
     const slot = p.weapons[i];
     const border = slot?.evolvedId
       ? PALETTE.accentAmberBright
       : slot
         ? PALETTE.accentAmber
         : '#2b3044';
-    drawPanelPatch(ctx, sx, slotStartY, slotSize, slotSize, border, slot ? 'rgba(14,16,26,0.9)' : 'rgba(14,16,26,0.52)');
+    drawPanelPatch(
+      ctx,
+      sx,
+      sy,
+      slotSize,
+      slotSize,
+      border,
+      slot ? 'rgba(14, 16, 26, 0.92)' : 'rgba(14, 16, 26, 0.45)',
+    );
     if (slot) {
       const iconKey = slot.evolvedId ? `icon.evo.${slot.evolvedId}` : `icon.weapon.${slot.weaponId}`;
-      drawAtlasSprite(ctx, atlas, iconKey, 'icon', sx + 11, slotStartY + 11);
+      drawAtlasSprite(ctx, atlas, iconKey, 'icon', sx + 11, sy + 11);
       const tag = slot.evolvedId ? `E${slot.level}` : `${slot.level}`;
-      drawPixelText(ctx, tag, sx + slotSize - 2, slotStartY + slotSize - 7, {
+      drawPixelText(ctx, tag, sx + slotSize - 2, sy + slotSize - 7, {
         color: slot.evolvedId ? PALETTE.accentAmberBright : PALETTE.textPrimary,
         scale: 1,
         align: 'right',
@@ -443,41 +687,41 @@ function drawHud(ctx: CanvasRenderingContext2D, atlas: LoadedAtlas, state: SimSt
       });
     }
   }
-  // Extra weapon slots 5-6 if unlocked
-  for (let i = 4; i < p.weapons.length; i += 1) {
-    const sx = slotStartX + i * (slotSize + slotGap);
-    const slot = p.weapons[i]!;
-    drawPanelPatch(ctx, sx, slotStartY, slotSize, slotSize, PALETTE.accentAmber);
-    const iconKey = slot.evolvedId ? `icon.evo.${slot.evolvedId}` : `icon.weapon.${slot.weaponId}`;
-    drawAtlasSprite(ctx, atlas, iconKey, 'icon', sx + 11, slotStartY + 11);
-    drawPixelText(ctx, `${slot.level}`, sx + slotSize - 2, slotStartY + slotSize - 7, {
-      color: PALETTE.textPrimary,
-      scale: 1,
-      align: 'right',
-      outlineColor: '#070910',
-    });
-  }
 
-  // Passive relics strip (compact row right below weapon slots when collected)
-  let leftBottom = slotStartY + slotSize + 3;
-  if (p.passives.length > 0) {
-    for (let i = 0; i < p.passives.length; i += 1) {
-      const pas = p.passives[i]!;
-      const sx = slotStartX + i * (slotSize + slotGap);
-      drawPanelPatch(ctx, sx, leftBottom, slotSize, slotSize, PALETTE.accentArcane);
-      drawAtlasSprite(ctx, atlas, `icon.passive.${pas.passiveId}`, 'icon', sx + 11, leftBottom + 11);
-      drawPixelText(ctx, `${pas.level}`, sx + slotSize - 2, leftBottom + slotSize - 7, {
+  const weaponRows = Math.ceil(BASE_HERO_STATS.maxWeaponSlots / cols);
+  const passiveStartY = topY + weaponRows * (slotSize + slotGap) + 1;
+  const passiveSlotCount = compact ? (p.passives.length > 3 ? 6 : 3) : BASE_HERO_STATS.maxPassiveSlots;
+  for (let i = 0; i < passiveSlotCount; i += 1) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const sx = slotStartX + col * (slotSize + slotGap);
+    const sy = passiveStartY + row * (slotSize + slotGap);
+    const pas = p.passives[i];
+    drawPanelPatch(
+      ctx,
+      sx,
+      sy,
+      slotSize,
+      slotSize,
+      pas ? PALETTE.accentArcane : '#262b3d',
+      pas ? 'rgba(14, 16, 26, 0.9)' : 'rgba(14, 16, 26, 0.36)',
+    );
+    if (pas) {
+      drawAtlasSprite(ctx, atlas, `icon.passive.${pas.passiveId}`, 'icon', sx + 11, sy + 11);
+      drawPixelText(ctx, `${pas.level}`, sx + slotSize - 2, sy + slotSize - 7, {
         color: '#c4b5fd',
         scale: 1,
         align: 'right',
         outlineColor: '#070910',
       });
     }
-    leftBottom += slotSize + 3;
   }
 
-  // Compact HP readout strip below slots
-  const hpBarW = 94;
+  const passiveRows = Math.ceil(passiveSlotCount / cols);
+  const leftBottom = passiveStartY + passiveRows * (slotSize + slotGap) + 2;
+
+  // Compact HP readout strip directly beneath the 6+6 slot block
+  const hpBarW = cols * (slotSize + slotGap) - slotGap;
   const hpBarH = 10;
   drawPanelPatch(ctx, slotStartX, leftBottom, hpBarW, hpBarH, state.godMode ? PALETTE.accentAmberBright : PALETTE.hudBorder);
   const hpRatio = Math.max(0, Math.min(1, p.hp / Math.max(1, p.maxHp)));
@@ -485,49 +729,47 @@ function drawHud(ctx: CanvasRenderingContext2D, atlas: LoadedAtlas, state: SimSt
   ctx.fillRect(slotStartX + 1, leftBottom + 1, hpBarW - 2, hpBarH - 2);
   ctx.fillStyle = state.godMode ? PALETTE.accentAmber : PALETTE.hpFill;
   ctx.fillRect(slotStartX + 1, leftBottom + 1, Math.round((hpBarW - 2) * hpRatio), hpBarH - 2);
-  const hpLabel = state.godMode ? 'GOD MODE' : `HP ${Math.ceil(p.hp)}/${p.maxHp}`;
-  drawPixelText(ctx, hpLabel, slotStartX + hpBarW / 2, leftBottom + 2, {
+  const hpLabel = state.godMode ? 'GOD' : compact ? `${Math.ceil(p.hp)}/${p.maxHp}` : `HP ${Math.ceil(p.hp)}/${p.maxHp}`;
+  drawPixelText(ctx, hpLabel, slotStartX + Math.round(hpBarW / 2), leftBottom + 2, {
     color: PALETTE.textPrimary,
     scale: 1,
     align: 'center',
     outlineColor: '#070910',
   });
 
-  // 4. Top-right telemetry patches: LV, KILLS, GOLD, and tappable Pause chip (`II`)
-  const pauseW = 20;
-  const pauseX = W - pauseW - 6;
-  const topY = 10;
-  drawPanelPatch(ctx, pauseX, topY, pauseW, 14, PALETTE.hudBorder);
-  ctx.fillStyle = PALETTE.textPrimary;
-  ctx.fillRect(pauseX + 7, topY + 4, 2, 6);
-  ctx.fillRect(pauseX + 11, topY + 4, 2, 6);
-
+  // 4. Top-right telemetry patches positioned cleanly clear of floating Pause & Tools buttons
+  const rightEdge = W - 6 - safeRight;
+  const telemetryTop = compact ? topY + 26 : topY + 19;
   const lvText = `LV ${p.level}`;
-  const lvW = measurePixelText(lvText, 1) + 10;
-  const lvX = pauseX - lvW - 3;
-  drawPanelPatch(ctx, lvX, topY, lvW, 14, PALETTE.accentFrost);
-  drawPixelText(ctx, lvText, lvX + lvW / 2, topY + 4, {
+  const killText = String(state.kills);
+  const goldText = String(state.gold);
+  const statW = Math.max(
+    compact ? 54 : 60,
+    measurePixelText(lvText, 1) + 12,
+    measurePixelText(killText, 1) + 18,
+    measurePixelText(goldText, 1) + 18,
+  );
+  const statX = rightEdge - statW;
+
+  drawPanelPatch(ctx, statX, telemetryTop, statW, 13, PALETTE.accentFrost);
+  drawPixelText(ctx, lvText, statX + Math.round(statW / 2), telemetryTop + 4, {
     color: PALETTE.accentFrost,
     scale: 1,
     align: 'center',
     outlineColor: '#070910',
   });
 
-  const killText = String(state.kills);
-  const goldText = String(state.gold);
-  const statW = Math.max(measurePixelText(killText, 1), measurePixelText(goldText, 1)) + 16;
-  const statX = W - statW - 6;
-  const statY = topY + 17;
-  drawPanelPatch(ctx, statX, statY, statW, 13, '#2f354d');
-  drawMicroSkull(ctx, statX + 4, statY + 4);
-  drawPixelText(ctx, killText, statX + statW - 4, statY + 4, {
+  const killY = telemetryTop + 15;
+  drawPanelPatch(ctx, statX, killY, statW, 13, '#2f354d');
+  drawMicroSkull(ctx, statX + 4, killY + 4);
+  drawPixelText(ctx, killText, statX + statW - 4, killY + 4, {
     color: PALETTE.textPrimary,
     scale: 1,
     align: 'right',
     outlineColor: '#070910',
   });
 
-  const goldY = statY + 15;
+  const goldY = killY + 15;
   drawPanelPatch(ctx, statX, goldY, statW, 13, '#2f354d');
   drawMicroCoin(ctx, statX + 4, goldY + 4);
   drawPixelText(ctx, goldText, statX + statW - 4, goldY + 4, {
@@ -537,15 +779,15 @@ function drawHud(ctx: CanvasRenderingContext2D, atlas: LoadedAtlas, state: SimSt
     outlineColor: '#070910',
   });
 
-  // 5. Boss HP bar if an active boss stalks the courtyard
-  let hudTopSafe = 38;
+  // 5. Boss HP bar (or quiet stage tag beneath timer plaque when clear)
+  let hudTopSafe = topY + 28;
   const boss = findActiveBoss(state);
   if (boss) {
-    const bw = 200;
-    const bh = 8;
+    const bw = Math.min(236, W - (compact ? 16 : 220));
+    const bh = 9;
     const bx = Math.round((W - bw) / 2);
-    const by = 33;
-    drawPanelPatch(ctx, bx - 1, by - 1, bw + 2, bh + 2, PALETTE.accentAmber);
+    const by = compact ? Math.max(leftBottom + hpBarH + 6, goldY + 18) : topY + 23;
+    drawPanelPatch(ctx, bx - 1, by - 1, bw + 2, bh + 2, biome.accentHex);
     ctx.fillStyle = '#241019';
     ctx.fillRect(bx, by, bw, bh);
     const ratio = Math.max(0, Math.min(1, boss.hp / Math.max(1, boss.maxHp)));
@@ -553,13 +795,22 @@ function drawHud(ctx: CanvasRenderingContext2D, atlas: LoadedAtlas, state: SimSt
     ctx.fillRect(bx, by, Math.round(bw * ratio), bh);
     ctx.fillStyle = '#ff8b7b';
     ctx.fillRect(bx, by, Math.round(bw * ratio), 1);
-    drawPixelText(ctx, boss.name, HALF_W, by + 1, {
+    drawPixelText(ctx, boss.name, HALF_W, by + 2, {
       color: PALETTE.textPrimary,
       scale: 1,
       align: 'center',
       outlineColor: '#070910',
     });
-    hudTopSafe = 50;
+    hudTopSafe = by + 16;
+  } else if (!state.bannerTimerSec || !state.bannerText) {
+    const stageTag = `${biome.stageRoman} ${biome.shortName.toUpperCase()}`;
+    drawPixelText(ctx, stageTag, HALF_W, topY + 21, {
+      color: biome.accentHex,
+      scale: 1,
+      align: 'center',
+      outlineColor: '#070910',
+      alpha: 0.78,
+    });
   }
 
   // 6. Brief zone / milestone announcement banner
@@ -568,8 +819,9 @@ function drawHud(ctx: CanvasRenderingContext2D, atlas: LoadedAtlas, state: SimSt
     const prevA = ctx.globalAlpha;
     ctx.globalAlpha = fade;
     const tw = measurePixelText(state.bannerText, 1);
-    const by = boss ? 46 : 33;
-    drawPanelPatch(ctx, HALF_W - tw / 2 - 8, by, tw + 16, 13, PALETTE.accentAmber, 'rgba(14,16,26,0.82)');
+    const by = boss ? (compact ? hudTopSafe : topY + 37) : topY + 23;
+    const bw = Math.min(W - 12, tw + 16);
+    drawPanelPatch(ctx, HALF_W - Math.round(bw / 2), by, bw, 13, biome.accentHex, 'rgba(14, 16, 26, 0.84)');
     drawPixelText(ctx, state.bannerText, HALF_W, by + 4, {
       color: PALETTE.accentAmberBright,
       scale: 1,
@@ -594,8 +846,15 @@ export function renderFrame(
   state: Readonly<SimState>,
   alpha: number,
   titleDriftSec: number,
+  viewport: AdaptiveViewportMetrics,
 ): void {
   ctx.imageSmoothingEnabled = DISPLAY_CONTRACT.imageSmoothingEnabled;
+
+  const W = viewport.logicalWidth;
+  const H = viewport.logicalHeight;
+  const HALF_W = W / 2;
+  const HALF_H = H / 2;
+  const biome = getBiomeById(state.biomeId);
 
   const p = state.player;
   const playerPos = lerpTransform(p, alpha, true);
@@ -609,32 +868,33 @@ export function renderFrame(
     shakeY *= mag;
   }
 
-  const focusX = state.mode === 'title' ? Math.sin(titleDriftSec * 0.22) * 44 : playerPos.x;
-  const focusY = state.mode === 'title' ? Math.cos(titleDriftSec * 0.16) * 24 : playerPos.y;
+  const focusX = state.mode === 'title' ? Math.sin(titleDriftSec * 0.22) * 52 : playerPos.x;
+  const focusY = state.mode === 'title' ? Math.cos(titleDriftSec * 0.16) * 26 : playerPos.y;
   const camX = Math.round(focusX - HALF_W + shakeX);
   const camY = Math.round(focusY - HALF_H + shakeY);
 
-  // 1. Seamless dark indigo-slate Moonlit Ashwood Courtyard tiles
-  drawGroundFloor(ctx, atlas, camX, camY);
+  // 1. Biome-themed seamless 1x pixel tiled arena floor
+  drawGroundFloor(ctx, atlas, biome, camX, camY, W, H);
 
-  // 2. Crisp pixel-stepped ambient lantern pools (under fire props + player)
+  // 2. Crisp pixel-stepped ambient light pools under fire props + player
   const flicker = (state.tick & 8) === 0 ? 0 : 2;
   for (let i = 0; i < state.props.length; i += 1) {
     const prop = state.props[i]!;
     if (!prop.emitsFire) continue;
     const sx = prop.x - camX;
     const sy = prop.y - camY - 2;
-    if (sx < -48 || sx > W + 48 || sy < -48 || sy > H + 48) continue;
-    drawSteppedLightPatch(ctx, sx, sy, 28 + flicker, 18 + Math.floor(flicker / 2), PALETTE.accentAmber, 0.055);
-    drawSteppedLightPatch(ctx, sx, sy, 15 + flicker, 10, PALETTE.accentAmberBright, 0.065);
+    if (sx < -52 || sx > W + 52 || sy < -52 || sy > H + 52) continue;
+    drawSteppedLightPatch(ctx, sx, sy, 32 + flicker, 20 + Math.floor(flicker / 2), biome.lightColor, 0.068);
+    drawSteppedLightPatch(ctx, sx, sy, 16 + flicker, 11, biome.lightSecondaryColor, 0.075);
   }
   if (state.mode !== 'title') {
     const psx = playerPos.x - camX;
     const psy = playerPos.y - camY - 2;
-    drawSteppedLightPatch(ctx, psx, psy, 30, 20, PALETTE.accentFrost, 0.04);
+    drawSteppedLightPatch(ctx, psx, psy, 32, 22, biome.accentHex, 0.045);
+    drawPersistentWardAura(ctx, state, psx, psy);
   }
 
-  // 3. Faint dashed orbit path guide while Orbit Blades are active + ground zones
+  // 3. Faint dashed orbit guide while Orbit Blades are active + walkable-tile-clipped Cinder zones
   const hasOrbit = state.projectiles.find((pr) => pr.kind === 'orbit_blade');
   if (hasOrbit) {
     drawPixelRing(
@@ -642,8 +902,8 @@ export function renderFrame(
       playerPos.x - camX,
       playerPos.y - camY - 5,
       hasOrbit.orbitRadius,
-      hasOrbit.evolved ? PALETTE.accentAmber : PALETTE.accentArcane,
-      0.24,
+      hasOrbit.evolved ? PALETTE.accentAmberBright : PALETTE.accentArcane,
+      hasOrbit.evolved ? 0.36 : 0.24,
       1,
       true,
     );
@@ -651,10 +911,7 @@ export function renderFrame(
   for (let i = 0; i < state.projectiles.length; i += 1) {
     const pr = state.projectiles[i]!;
     if (pr.kind === 'cinder_zone') {
-      const sx = pr.x - camX;
-      const sy = pr.y - camY;
-      drawSteppedLightPatch(ctx, sx, sy, pr.radius, Math.round(pr.radius * 0.72), PALETTE.accentEmber, 0.24);
-      drawPixelRing(ctx, sx, sy, pr.radius, PALETTE.accentAmber, 0.65, 1, true);
+      drawWalkableCinderZone(ctx, state, pr, camX, camY, W, H);
     }
   }
 
@@ -708,7 +965,15 @@ export function renderFrame(
     queue.push({
       sortY: cp.y,
       draw: () => {
-        drawSteppedLightPatch(ctx, sx, sy - 2, 16, 10, PALETTE.accentAmberBright, 0.14);
+        drawSteppedLightPatch(
+          ctx,
+          sx,
+          sy - 2,
+          18,
+          11,
+          chest.spriteKey === 'chest.arcane' ? PALETTE.accentArcane : PALETTE.accentAmberBright,
+          0.18,
+        );
         drawContactShadow(ctx, sx, sy + 1, 10, 3);
         drawAtlasSprite(ctx, atlas, chest.spriteKey, 'chest', sx, sy - pulse);
       },
@@ -735,17 +1000,19 @@ export function renderFrame(
     const ep = lerpTransform(e, alpha, true);
     const sx = ep.x - camX;
     const sy = ep.y - camY;
-    if (sx < -40 || sx > W + 40 || sy < -52 || sy > H + 40) continue;
-    const bobAmp = e.category === 'swarmer' ? 2 : e.category === 'boss' ? 1 : 2;
+    if (sx < -44 || sx > W + 44 || sy < -56 || sy > H + 44) continue;
+    const isFrozen = e.freezeSec > 0 || state.wave.globalFreezeSec > 0;
+    const bobAmp = isFrozen ? 0 : e.category === 'boss' ? 1 : 2;
     const bob = -Math.round(Math.abs(Math.sin(e.walkPhase)) * bobAmp);
     queue.push({
       sortY: ep.y,
       draw: () => {
         const shadowRx = e.category === 'boss' ? 16 : e.category === 'elite' ? 12 : e.category === 'standard' ? 8 : 6;
         if (e.category === 'boss') {
-          drawPixelRing(ctx, sx, sy, 19, PALETTE.accentEmber, 0.62, 1, false);
+          drawSteppedLightPatch(ctx, sx, sy, 24, 15, biome.accentHex, 0.14);
+          drawPixelRing(ctx, sx, sy, 20, PALETTE.accentEmber, 0.72, 1, false);
         } else if (e.isElite) {
-          drawPixelRing(ctx, sx, sy, 13, PALETTE.accentAmber, 0.45, 1, true);
+          drawPixelRing(ctx, sx, sy, 13, PALETTE.accentAmber, 0.48, 1, true);
         }
         drawContactShadow(ctx, sx, sy + 1, shadowRx, e.category === 'boss' ? 5 : 3);
         const variant: SpriteVariant =
@@ -753,7 +1020,7 @@ export function renderFrame(
             ? e.hitFlashCrit
               ? 'flash_crit'
               : 'flash_white'
-            : e.freezeSec > 0 || state.wave.globalFreezeSec > 0
+            : isFrozen
               ? 'frozen'
               : e.isElite && e.category !== 'boss'
                 ? 'elite'
@@ -762,6 +1029,15 @@ export function renderFrame(
           flipX: !e.faceRight,
           variant,
         });
+        if (isFrozen) {
+          // Crisp cyan chill crystal pips beneath & flanking frozen foes
+          ctx.fillStyle = PALETTE.accentFrost;
+          ctx.fillRect(sx - shadowRx + 1, sy - 1, 2, 2);
+          ctx.fillRect(sx + shadowRx - 3, sy - 2, 2, 2);
+          ctx.fillStyle = PALETTE.textPrimary;
+          ctx.fillRect(sx - shadowRx + 2, sy - 10, 1, 1);
+          ctx.fillRect(sx + shadowRx - 2, sy - 7, 1, 1);
+        }
         if (e.isElite && e.category !== 'boss' && e.hp < e.maxHp) {
           const bw = 20;
           const by = sy + 4;
@@ -788,7 +1064,6 @@ export function renderFrame(
           flipX: !p.faceRight,
           variant,
         });
-        // Crisp grounded world-space player HP gauge tucked neatly beneath shadow
         const bw = 22;
         const bx = sx - bw / 2;
         const by = sy + 5;
@@ -808,9 +1083,9 @@ export function renderFrame(
     queue[i]!.draw();
   }
 
-  // 5. Crisp pixel-stepped weapon projectiles & pulses
+  // 5. Crisp pixel-stepped weapon projectiles & sky strikes
   for (let i = 0; i < state.projectiles.length; i += 1) {
-    drawProjectile(ctx, atlas, state.projectiles[i]!, camX, camY, alpha);
+    drawProjectile(ctx, atlas, state.projectiles[i]!, camX, camY, alpha, W, H);
   }
 
   // 6. Crisp pixel particles & atlas sprite burst VFX
@@ -837,8 +1112,8 @@ export function renderFrame(
     }
   }
 
-  // 7. Subtle stepped indigo edge border vignette framing the courtyard
-  ctx.fillStyle = 'rgba(10, 12, 22, 0.28)';
+  // 7. Subtle stepped biome edge border vignette
+  ctx.fillStyle = biome.vignetteRgba;
   ctx.fillRect(0, 0, W, 6);
   ctx.fillRect(0, H - 8, W, 8);
   ctx.fillRect(0, 0, 6, H);
@@ -849,16 +1124,20 @@ export function renderFrame(
   }
 
   // 8. Clamped, HUD-dodging floating damage numbers beneath crisp in-canvas pixel HUD
-  const hudTopSafe = computeHudTopSafe(state);
-  drawDamageNumbers(ctx, state, camX, camY, hudTopSafe);
-  drawHud(ctx, atlas, state);
+  const hudTopSafe = computeHudTopSafe(state, viewport.safeTopLogical);
+  drawDamageNumbers(ctx, state, camX, camY, hudTopSafe, W, H, viewport.safeBottomLogical);
+  drawHud(ctx, atlas, state, biome, viewport);
 
-  // Brief unobtrusive controls prompt at run start
+  // Brief unobtrusive controls hint at run start
   if (state.mode === 'playing' && state.elapsedSec < 5.5) {
     const fade = state.elapsedSec > 4.2 ? Math.max(0, (5.5 - state.elapsedSec) / 1.3) : 0.85;
-    drawPixelText(ctx, 'WASD / DRAG / STICK   ESC PAUSE   F9 TOOLS', 8, H - 12, {
+    const hint = viewport.isPortrait
+      ? 'TOUCH & DRAG ANYWHERE TO MOVE'
+      : 'WASD / DRAG / STICK   ESC PAUSE   F9 TOOLS';
+    drawPixelText(ctx, hint, Math.round(W / 2), H - 12 - viewport.safeBottomLogical, {
       color: PALETTE.textMuted,
       scale: 1,
+      align: 'center',
       outlineColor: '#070910',
       alpha: fade,
     });

@@ -6,7 +6,7 @@ import {
   type AtlasManifestEntry,
 } from '../contracts/index.ts';
 
-export type SpriteVariant = 'base' | 'flash_white' | 'flash_crit' | 'frozen' | 'elite';
+export type SpriteVariant = 'base' | 'flash_white' | 'flash_crit' | 'frozen' | 'elite' | 'tile_ember' | 'tile_moor';
 
 export interface LoadedAtlas {
   readonly manifest: AtlasManifest;
@@ -26,6 +26,8 @@ export function createEmptyLoadedAtlas(): LoadedAtlas {
       flash_crit: null,
       frozen: null,
       elite: null,
+      tile_ember: null,
+      tile_moor: null,
     },
   };
 }
@@ -122,6 +124,92 @@ function bakeEliteVariant(src: ImageData, entries: readonly AtlasManifestEntry[]
   return canvas;
 }
 
+const EMBER_TEAL_TILES = new Set(['tile.cobble_c', 'tile.grate_d', 'tile.ashwood_flag']);
+const EMBER_ASH_TILES = new Set(['tile.dusk_stone', 'tile.ash_leaves']);
+const MOOR_PLUM_TILES = new Set(['tile.dusk_stone', 'tile.cobble_c', 'tile.grate_d']);
+const MOOR_RUST_TILES = new Set(['tile.ash_leaves', 'tile.obsidian_slab']);
+
+function bakeBiomeTileVariant(
+  src: ImageData,
+  entries: readonly AtlasManifestEntry[],
+  mode: 'ember' | 'moor',
+): HTMLCanvasElement {
+  const { width, height } = src;
+  const { canvas, ctx } = makeCanvas(width, height);
+  const out = new ImageData(new Uint8ClampedArray(src.data), width, height);
+  const s = src.data;
+  const d = out.data;
+
+  for (let eIdx = 0; eIdx < entries.length; eIdx += 1) {
+    const entry = entries[eIdx]!;
+    if (entry.category !== 'tile') {
+      continue;
+    }
+    const { x: fx, y: fy, w: fw, h: fh } = entry.frame;
+    for (let ly = 0; ly < fh; ly += 1) {
+      const py = fy + ly;
+      for (let lx = 0; lx < fw; lx += 1) {
+        const px = fx + lx;
+        const idx = (py * width + px) * 4;
+        if ((s[idx + 3] ?? 0) < 128) continue;
+        const sr = s[idx] ?? 0;
+        const sg = s[idx + 1] ?? 0;
+        const sb = s[idx + 2] ?? 0;
+        const lum = Math.max(0, Math.min(1, (sr * 0.299 + sg * 0.587 + sb * 0.114) / 255));
+        const norm = Math.max(0, Math.min(1, (lum - 0.08) / 0.34));
+        const isWarmFleck = sr > sb + 16 && sr > 68;
+
+        if (mode === 'ember') {
+          if (isWarmFleck) {
+            d[idx] = 148;
+            d[idx + 1] = 66;
+            d[idx + 2] = 36;
+          } else if (EMBER_TEAL_TILES.has(entry.key)) {
+            // Oxidized copper-teal sanctuary stonework (strictly blue >= green, anti-green safe)
+            d[idx] = Math.round(18 + norm * 30);
+            d[idx + 1] = Math.round(37 + norm * 46);
+            d[idx + 2] = Math.round(45 + norm * 52);
+          } else if (EMBER_ASH_TILES.has(entry.key)) {
+            d[idx] = Math.round(36 + norm * 40);
+            d[idx + 1] = Math.round(25 + norm * 28);
+            d[idx + 2] = Math.round(26 + norm * 26);
+          } else {
+            // Warm charcoal basalt stone
+            d[idx] = Math.round(25 + norm * 34);
+            d[idx + 1] = Math.round(21 + norm * 28);
+            d[idx + 2] = Math.round(27 + norm * 32);
+          }
+        } else {
+          // Dusk Iron Moor: dark umber earth, plum-slate stone, rust-leaf gravel
+          if (MOOR_RUST_TILES.has(entry.key)) {
+            const leafHash = ((lx * 43 + ly * 89 + fx * 13) & 127);
+            if (isWarmFleck || leafHash === 7 || leafHash === 53) {
+              d[idx] = leafHash % 2 === 0 ? 136 : 108;
+              d[idx + 1] = leafHash % 2 === 0 ? 60 : 46;
+              d[idx + 2] = 36;
+            } else {
+              d[idx] = Math.round(34 + norm * 34);
+              d[idx + 1] = Math.round(24 + norm * 25);
+              d[idx + 2] = Math.round(22 + norm * 23);
+            }
+          } else if (MOOR_PLUM_TILES.has(entry.key)) {
+            d[idx] = Math.round(40 + norm * 40);
+            d[idx + 1] = Math.round(31 + norm * 30);
+            d[idx + 2] = Math.round(52 + norm * 46);
+          } else {
+            d[idx] = Math.round(42 + norm * 42);
+            d[idx + 1] = Math.round(30 + norm * 30);
+            d[idx + 2] = Math.round(24 + norm * 24);
+          }
+        }
+        d[idx + 3] = 255;
+      }
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  return canvas;
+}
+
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -202,6 +290,8 @@ export async function loadRuntimeAtlas(basePath = './art'): Promise<LoadedAtlas>
       flash_crit: bakeSolidSilhouette(pixels, 255, 209, 140),
       frozen: bakeFrozenTint(pixels),
       elite: bakeEliteVariant(pixels, entries),
+      tile_ember: bakeBiomeTileVariant(pixels, entries, 'ember'),
+      tile_moor: bakeBiomeTileVariant(pixels, entries, 'moor'),
     },
   };
 }

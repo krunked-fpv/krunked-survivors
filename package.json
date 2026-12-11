@@ -7,7 +7,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "check:boundaries": "node --experimental-strip-types scripts/check-boundaries.mjs",
-    "test": "node --experimental-strip-types --test src/contracts/*.test.ts src/sim/*.test.ts src/input/*.test.ts",
+    "test": "node --experimental-strip-types --test src/contracts/*.test.ts src/sim/*.test.ts src/input/*.test.ts src/render/*.test.ts",
     "build": "vite build",
     "preview": "vite preview",
     "verify": "node scripts/verify.mjs"

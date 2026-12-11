@@ -8,6 +8,7 @@ import type {
   PassiveId,
   WeaponId,
 } from '../contracts/index.ts';
+import type { BiomeId } from './biomes.ts';
 import type { HeroId } from './heroes.ts';
 
 export type GameMode = 'title' | 'playing' | 'paused' | 'level_up' | 'chest' | 'gameover' | 'victory';
@@ -148,6 +149,10 @@ export interface ProjectileEntity extends InterpolatedTransform {
   tickIntervalSec: number;
   faceRight: boolean;
   cursed: boolean;
+  aftershockTimerSec: number;
+  lifestealLeft: number;
+  shatterRatio: number;
+  followsPlayer: boolean;
   hitCooldowns: Record<number, number>;
 }
 
@@ -232,6 +237,8 @@ export interface PerkOffer {
   readonly nextLevel: number;
   readonly deltaLines: readonly string[];
   readonly accentHex: string;
+  readonly synergyTag: string | null;
+  readonly synergyIconKey: string | null;
 }
 
 export interface ChestRewardEntry {
@@ -241,6 +248,8 @@ export interface ChestRewardEntry {
   readonly badge: string;
   readonly accentHex: string;
   readonly goldBonus: number;
+  readonly isEvolution: boolean;
+  readonly evolutionFormula: string | null;
 }
 
 export interface ChestRevealState {
@@ -249,6 +258,7 @@ export interface ChestRevealState {
   readonly rewards: readonly ChestRewardEntry[];
   readonly totalGold: number;
   readonly openAgeSec: number;
+  readonly hasEvolution: boolean;
 }
 
 export interface WaveTrackerState {
@@ -274,6 +284,7 @@ export interface SimState {
   rngState: number;
   elapsedSec: number;
   heroId: HeroId;
+  biomeId: BiomeId;
   nextEntityId: number;
   kills: number;
   gold: number;
@@ -308,4 +319,7 @@ export type PlaytestCommand =
   | { readonly type: 'spawn_chest'; readonly count: ChestItemCount }
   | { readonly type: 'warp_minute'; readonly deltaMinutes: number }
   | { readonly type: 'spawn_boss' }
-  | { readonly type: 'kill_all' };
+  | { readonly type: 'kill_all' }
+  | { readonly type: 'switch_biome'; readonly biomeId: BiomeId }
+  | { readonly type: 'max_weapon_and_relic'; readonly weaponId?: WeaponId }
+  | { readonly type: 'spawn_evolution_chest'; readonly count?: ChestItemCount };

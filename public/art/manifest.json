@@ -205,8 +205,8 @@
       "anchorX": 0.5,
       "anchorY": 0.88
     },
-    "enemy.lich_lord": {
-      "key": "enemy.lich_lord",
+    "enemy.ashwood_necrolord": {
+      "key": "enemy.ashwood_necrolord",
       "sheet": "main",
       "category": "boss",
       "frame": {
@@ -219,8 +219,8 @@
       "anchorX": 0.5,
       "anchorY": 0.9
     },
-    "enemy.dread_warden": {
-      "key": "enemy.dread_warden",
+    "enemy.cathedral_warden": {
+      "key": "enemy.cathedral_warden",
       "sheet": "main",
       "category": "boss",
       "frame": {
@@ -233,8 +233,8 @@
       "anchorX": 0.5,
       "anchorY": 0.9
     },
-    "enemy.ashwood_necrolord": {
-      "key": "enemy.ashwood_necrolord",
+    "enemy.crimson_moon_matriarch": {
+      "key": "enemy.crimson_moon_matriarch",
       "sheet": "main",
       "category": "boss",
       "frame": {

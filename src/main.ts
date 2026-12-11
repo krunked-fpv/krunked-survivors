@@ -2,25 +2,31 @@ import {
   DISPLAY_CONTRACT,
   FPS_CAP_LIST,
   INPUT_CONTRACT,
-  computeIntegerBackingScale,
   fpsCapToFrameMs,
   type FpsCap,
   type InputSnapshot,
+  type PassiveId,
   type Point2D,
+  type WeaponId,
 } from './contracts/index.ts';
 import { createEmptyLoadedAtlas, loadRuntimeAtlas, type LoadedAtlas } from './assets/atlas.ts';
 import { createAudioStub } from './audio/audioStub.ts';
 import { createInputManager } from './input/inputManager.ts';
 import { renderFrame } from './render/renderer.ts';
+import { computeAdaptiveViewport, type AdaptiveViewportMetrics, type SafeAreaInsetsCss } from './render/viewport.ts';
 import {
   applyPerkChoice,
   applyPlaytestCommand,
   createInitialState,
   createSeededRng,
   dismissChestReveal,
-  getHeroById,
+  grantPassiveToPlayer,
+  grantWeaponToPlayer,
+  openChestReveal,
+  setTitleBiome,
   startRun,
   stepSim,
+  type BiomeId,
   type HeroId,
   type PlaytestCommand,
   type SimState,
@@ -32,10 +38,10 @@ const rawViewport = document.getElementById('viewport');
 const rawCanvas = document.getElementById('game-canvas');
 const stickEl = document.getElementById('touch-stick');
 const stickKnobEl = document.getElementById('touch-stick-knob');
-const portraitGuideEl = document.getElementById('portrait-guide');
-const portraitHeroTag = document.getElementById('portrait-hero-tag');
-const btnPortraitPause = document.getElementById('btn-portrait-pause');
-const btnPortraitTools = document.getElementById('btn-portrait-tools');
+const hudActionsEl = document.getElementById('hud-top-actions');
+const btnHudPause = document.getElementById('btn-hud-pause');
+const btnHudTools = document.getElementById('btn-hud-tools');
+const safeProbeEl = document.getElementById('safe-area-probe');
 
 if (!(rawViewport instanceof HTMLElement) || !(rawCanvas instanceof HTMLCanvasElement)) {
   throw new Error('Missing #viewport or #game-canvas boot mount elements.');
@@ -51,8 +57,8 @@ const context: CanvasRenderingContext2D = rawContext;
 
 let atlas: LoadedAtlas = createEmptyLoadedAtlas();
 let rng = createSeededRng(20261210);
-let state: SimState = createInitialState('lantern_knight', rng.seed);
-let backingScale = 1;
+let state: SimState = createInitialState('lantern_knight', rng.seed, 'ashwood_courtyard');
+let viewport: AdaptiveViewportMetrics = computeAdaptiveViewport(window.innerWidth || 1280, window.innerHeight || 720, window.devicePixelRatio || 1);
 let fpsCapIndex = FPS_CAP_LIST.indexOf(DISPLAY_CONTRACT.defaultFpsCap);
 if (fpsCapIndex < 0) fpsCapIndex = 1;
 
@@ -75,33 +81,51 @@ function currentFpsCap(): FpsCap {
   return FPS_CAP_LIST[fpsCapIndex] ?? DISPLAY_CONTRACT.defaultFpsCap;
 }
 
-function resizeCanvas(): void {
-  const vw = Math.max(1, viewportEl.clientWidth);
-  const vh = Math.max(1, viewportEl.clientHeight);
-  const portraitMode = vh > vw * 1.25;
-  const availH = portraitMode && state.mode !== 'title' ? Math.floor(vh * 0.52) : vh;
-
-  backingScale = computeIntegerBackingScale(vw, availH, window.devicePixelRatio || 1);
-  canvasElement.width = DISPLAY_CONTRACT.logicalWidth * backingScale;
-  canvasElement.height = DISPLAY_CONTRACT.logicalHeight * backingScale;
-
-  const fit = Math.min(vw / DISPLAY_CONTRACT.logicalWidth, availH / DISPLAY_CONTRACT.logicalHeight);
-  canvasElement.style.width = `${Math.max(1, Math.floor(DISPLAY_CONTRACT.logicalWidth * fit))}px`;
-  canvasElement.style.height = `${Math.max(1, Math.floor(DISPLAY_CONTRACT.logicalHeight * fit))}px`;
-
-  context.setTransform(backingScale, 0, 0, backingScale, 0, 0);
-  context.imageSmoothingEnabled = DISPLAY_CONTRACT.imageSmoothingEnabled;
-  viewportEl.classList.toggle('is-playing', state.mode !== 'title');
+function readSafeAreaInsetsCss(): SafeAreaInsetsCss {
+  if (!safeProbeEl) {
+    return {};
+  }
+  const style = window.getComputedStyle(safeProbeEl);
+  return {
+    top: Number.parseFloat(style.paddingTop) || 0,
+    right: Number.parseFloat(style.paddingRight) || 0,
+    bottom: Number.parseFloat(style.paddingBottom) || 0,
+    left: Number.parseFloat(style.paddingLeft) || 0,
+  };
 }
 
-function launchHeroRun(heroId: HeroId, seed?: number): void {
+function syncHudActionButtons(): void {
+  if (!hudActionsEl) return;
+  const visible = state.mode === 'playing';
+  hudActionsEl.classList.toggle('is-visible', visible);
+  hudActionsEl.setAttribute('aria-hidden', visible ? 'false' : 'true');
+}
+
+function resizeCanvas(): void {
+  const vw = Math.max(1, viewportEl.clientWidth || window.innerWidth);
+  const vh = Math.max(1, viewportEl.clientHeight || window.innerHeight);
+  viewport = computeAdaptiveViewport(vw, vh, window.devicePixelRatio || 1, readSafeAreaInsetsCss());
+
+  canvasElement.width = viewport.logicalWidth * viewport.backingScale;
+  canvasElement.height = viewport.logicalHeight * viewport.backingScale;
+  canvasElement.style.width = `${viewport.cssWidth}px`;
+  canvasElement.style.height = `${viewport.cssHeight}px`;
+
+  context.setTransform(viewport.backingScale, 0, 0, viewport.backingScale, 0, 0);
+  context.imageSmoothingEnabled = DISPLAY_CONTRACT.imageSmoothingEnabled;
+  viewportEl.classList.toggle('is-playing', state.mode !== 'title');
+  viewportEl.classList.toggle('is-portrait', viewport.isPortrait);
+  syncHudActionButtons();
+}
+
+function launchHeroRun(heroId: HeroId, biomeId?: BiomeId, seed?: number): void {
+  const chosenBiome = biomeId ?? overlays.getSelectedBiome();
   const nextSeed = seed ?? ((state.seed + 7919) >>> 0);
   rng = createSeededRng(nextSeed);
-  state = startRun(heroId, rng);
+  state = startRun(heroId, rng, chosenBiome);
+  overlays.setSelectedHero(heroId);
+  overlays.setSelectedBiome(chosenBiome);
   accumulatorSec = 0;
-  if (portraitHeroTag) {
-    portraitHeroTag.textContent = `${getHeroById(heroId).name.toUpperCase()} · 480X270`;
-  }
   resizeCanvas();
   inputManager.restoreAfterInterrupt();
   overlays.sync(state, atlas);
@@ -110,15 +134,18 @@ function launchHeroRun(heroId: HeroId, seed?: number): void {
 function togglePause(): void {
   if (state.mode === 'playing') {
     state.mode = 'paused';
+    syncHudActionButtons();
     overlays.sync(state, atlas);
   } else if (state.mode === 'paused') {
     state.mode = 'playing';
     accumulatorSec = 0;
     inputManager.restoreAfterInterrupt();
+    syncHudActionButtons();
     overlays.sync(state, atlas);
   } else if (state.mode === 'chest') {
     dismissChestReveal(state, rng);
     inputManager.restoreAfterInterrupt();
+    syncHudActionButtons();
     overlays.sync(state, atlas);
   }
 }
@@ -126,7 +153,11 @@ function togglePause(): void {
 const drawer = createPlaytestDrawer(document.body, {
   onCommand(cmd: PlaytestCommand) {
     applyPlaytestCommand(state, cmd, rng);
+    if (cmd.type === 'switch_biome') {
+      overlays.setSelectedBiome(cmd.biomeId);
+    }
     audio.playCues(state.audioCues);
+    syncHudActionButtons();
     overlays.sync(state, atlas);
     pushDrawerTelemetry();
   },
@@ -145,18 +176,23 @@ const overlays = createOverlayController(document.body, {
   onSelectHero(heroId) {
     state.heroId = heroId;
   },
-  onStartRun(heroId) {
-    launchHeroRun(heroId);
+  onSelectBiome(biomeId) {
+    setTitleBiome(state, biomeId);
+  },
+  onStartRun(heroId, biomeId) {
+    launchHeroRun(heroId, biomeId);
   },
   onChoosePerk(index) {
     if (applyPerkChoice(state, index, rng)) {
       inputManager.restoreAfterInterrupt();
+      syncHudActionButtons();
       overlays.sync(state, atlas);
     }
   },
   onDismissChest() {
     if (dismissChestReveal(state, rng)) {
       inputManager.restoreAfterInterrupt();
+      syncHudActionButtons();
       overlays.sync(state, atlas);
     }
   },
@@ -165,11 +201,12 @@ const overlays = createOverlayController(document.body, {
       state.mode = 'playing';
       accumulatorSec = 0;
       inputManager.restoreAfterInterrupt();
+      syncHudActionButtons();
       overlays.sync(state, atlas);
     }
   },
   onReturnTitle() {
-    state = createInitialState(overlays.getSelectedHero(), rng.seed);
+    state = createInitialState(overlays.getSelectedHero(), rng.seed, overlays.getSelectedBiome());
     resizeCanvas();
     overlays.sync(state, atlas);
   },
@@ -184,7 +221,8 @@ const inputManager = createInputManager(viewportEl, canvasElement, {
   isOverlayTarget: (target) =>
     drawer.containsTarget(target) ||
     overlays.containsTarget(target) ||
-    (target instanceof HTMLElement && target.closest('.portrait-deck-bar') !== null),
+    (target instanceof HTMLElement && target.closest('#hud-top-actions') !== null),
+  getLogicalSize: () => ({ width: viewport.logicalWidth, height: viewport.logicalHeight }),
   onTogglePause: togglePause,
   onToggleDrawer: () => {
     const nowOpen = drawer.toggle();
@@ -194,6 +232,7 @@ const inputManager = createInputManager(viewportEl, canvasElement, {
   },
   onMenuNav: (action) => {
     overlays.handleNav(action, state);
+    syncHudActionButtons();
     overlays.sync(state, atlas);
   },
   onFirstGesture: () => {
@@ -201,14 +240,24 @@ const inputManager = createInputManager(viewportEl, canvasElement, {
   },
 });
 
-btnPortraitPause?.addEventListener('click', () => {
+btnHudPause?.addEventListener('pointerdown', (event) => {
+  event.stopPropagation();
+});
+btnHudTools?.addEventListener('pointerdown', (event) => {
+  event.stopPropagation();
+});
+btnHudPause?.addEventListener('click', (event) => {
+  event.stopPropagation();
   audio.unlock();
   togglePause();
+  btnHudPause.blur();
 });
-btnPortraitTools?.addEventListener('click', () => {
+btnHudTools?.addEventListener('click', (event) => {
+  event.stopPropagation();
   audio.unlock();
   const opened = drawer.toggle();
   if (opened) pushDrawerTelemetry();
+  btnHudTools.blur();
 });
 
 function syncTouchStickVisual(): void {
@@ -216,9 +265,6 @@ function syncTouchStickVisual(): void {
   const stick = inputManager.getThumbstick();
   const visible = stick.active && state.mode === 'playing';
   stickEl.classList.toggle('is-active', visible);
-  if (portraitGuideEl) {
-    portraitGuideEl.style.opacity = visible ? '0' : '0.55';
-  }
   if (!visible) return;
   stickEl.style.left = `${Math.round(stick.originX)}px`;
   stickEl.style.top = `${Math.round(stick.originY)}px`;
@@ -239,6 +285,7 @@ function pushDrawerTelemetry(): void {
     inputMode: inputManager.getSource(),
     godMode: state.godMode,
     fpsCap: currentFpsCap(),
+    biomeId: state.biomeId,
     minute: Math.floor(state.elapsedSec / 60),
     tick: state.tick,
     stateHash: state.lastStateHash,
@@ -275,8 +322,9 @@ function frame(nowMs: number): void {
   const shouldRender = minFrameMs <= 0 || nowMs - lastRenderMs >= minFrameMs - 0.5;
   if (shouldRender) {
     lastRenderMs = nowMs;
-    context.setTransform(backingScale, 0, 0, backingScale, 0, 0);
-    renderFrame(context, atlas, state, accumulatorSec / DISPLAY_CONTRACT.fixedTickDtSec, titleDriftSec);
+    context.setTransform(viewport.backingScale, 0, 0, viewport.backingScale, 0, 0);
+    renderFrame(context, atlas, state, accumulatorSec / DISPLAY_CONTRACT.fixedTickDtSec, titleDriftSec, viewport);
+    syncHudActionButtons();
     overlays.sync(state, atlas);
     syncTouchStickVisual();
     framesInWindow += 1;
@@ -301,6 +349,8 @@ interface KrunkedDebugBridge {
     tick: number;
     elapsedSec: number;
     heroId: HeroId;
+    biomeId: BiomeId;
+    viewport: AdaptiveViewportMetrics;
     hash: string;
     player: {
       x: number;
@@ -318,6 +368,7 @@ interface KrunkedDebugBridge {
       weapons: { weaponId: string; level: number; evolvedId: string | null }[];
       passives: { passiveId: string; level: number }[];
     };
+    bosses: { name: string; spriteKey: string; x: number; y: number; hp: number }[];
     enemies: number;
     gems: number;
     chests: number;
@@ -338,15 +389,19 @@ interface KrunkedDebugBridge {
     audioUnlocked: boolean;
   };
   selectHero: (heroId: HeroId) => void;
-  startRun: (heroId: HeroId, seed?: number) => void;
+  selectBiome: (biomeId: BiomeId) => void;
+  startRun: (heroId: HeroId, seed?: number, biomeId?: BiomeId) => void;
   toggleDrawer: (open?: boolean) => boolean;
   setPaused: (paused: boolean) => void;
   command: (cmd: PlaytestCommand) => void;
   choosePerk: (index: number) => boolean;
+  openChestNow: (count?: 1 | 3 | 5) => void;
   dismissChest: () => boolean;
+  positionBossNearPlayer: (offsetX: number, offsetY: number) => void;
   stepTicks: (count: number) => void;
   setVirtualTouch: (active: boolean, ox: number, oy: number, cx: number, cy: number) => void;
-  grantWeapon: (weaponId: SimState['player']['weapons'][number]['weaponId'], level?: number) => void;
+  grantWeapon: (weaponId: WeaponId, level?: number) => void;
+  grantPassive: (passiveId: PassiveId, level?: number) => void;
 }
 
 const debugBridge: KrunkedDebugBridge = {
@@ -356,6 +411,8 @@ const debugBridge: KrunkedDebugBridge = {
       tick: state.tick,
       elapsedSec: state.elapsedSec,
       heroId: state.heroId,
+      biomeId: state.biomeId,
+      viewport,
       hash: state.lastStateHash,
       player: {
         x: state.player.x,
@@ -373,6 +430,9 @@ const debugBridge: KrunkedDebugBridge = {
         weapons: state.player.weapons.map((w) => ({ weaponId: w.weaponId, level: w.level, evolvedId: w.evolvedId })),
         passives: state.player.passives.map((p) => ({ passiveId: p.passiveId, level: p.level })),
       },
+      bosses: state.enemies
+        .filter((e) => e.category === 'boss')
+        .map((e) => ({ name: e.name, spriteKey: e.spriteKey, x: e.x, y: e.y, hp: e.hp })),
       enemies: state.enemies.length,
       gems: state.gems.length,
       chests: state.chests.length,
@@ -398,9 +458,13 @@ const debugBridge: KrunkedDebugBridge = {
     state.heroId = heroId;
     overlays.sync(state, atlas);
   },
-  startRun(heroId, seed) {
-    overlays.setSelectedHero(heroId);
-    launchHeroRun(heroId, seed);
+  selectBiome(biomeId) {
+    overlays.setSelectedBiome(biomeId);
+    setTitleBiome(state, biomeId);
+    overlays.sync(state, atlas);
+  },
+  startRun(heroId, seed, biomeId) {
+    launchHeroRun(heroId, biomeId, seed);
   },
   toggleDrawer(open) {
     const next = open === undefined ? drawer.toggle() : (drawer.setOpen(open), drawer.isOpen());
@@ -410,16 +474,22 @@ const debugBridge: KrunkedDebugBridge = {
   setPaused(paused) {
     if (paused && state.mode === 'playing') {
       state.mode = 'paused';
+      syncHudActionButtons();
       overlays.sync(state, atlas);
     } else if (!paused && state.mode === 'paused') {
       state.mode = 'playing';
       accumulatorSec = 0;
       inputManager.restoreAfterInterrupt();
+      syncHudActionButtons();
       overlays.sync(state, atlas);
     }
   },
   command(cmd) {
     applyPlaytestCommand(state, cmd, rng);
+    if (cmd.type === 'switch_biome') {
+      overlays.setSelectedBiome(cmd.biomeId);
+    }
+    syncHudActionButtons();
     overlays.sync(state, atlas);
     pushDrawerTelemetry();
   },
@@ -427,25 +497,43 @@ const debugBridge: KrunkedDebugBridge = {
     const ok = applyPerkChoice(state, index, rng);
     if (ok) {
       inputManager.restoreAfterInterrupt();
+      syncHudActionButtons();
       overlays.sync(state, atlas);
     }
     return ok;
+  },
+  openChestNow(count = 3) {
+    openChestReveal(state, 'standard_late', count, rng);
+    syncHudActionButtons();
+    overlays.sync(state, atlas);
   },
   dismissChest() {
     const ok = dismissChestReveal(state, rng);
     if (ok) {
       inputManager.restoreAfterInterrupt();
+      syncHudActionButtons();
       overlays.sync(state, atlas);
     }
     return ok;
+  },
+  positionBossNearPlayer(offsetX, offsetY) {
+    const boss = state.enemies.find((e) => e.category === 'boss');
+    if (boss) {
+      boss.x = state.player.x + offsetX;
+      boss.y = state.player.y + offsetY;
+      boss.prevX = boss.x;
+      boss.prevY = boss.y;
+      boss.faceRight = state.player.x >= boss.x;
+    }
   },
   stepTicks(count) {
     const steps = Math.max(0, Math.min(6000, Math.floor(count)));
     for (let i = 0; i < steps; i += 1) {
       stepFixed(DISPLAY_CONTRACT.fixedTickDtSec, false);
     }
-    context.setTransform(backingScale, 0, 0, backingScale, 0, 0);
-    renderFrame(context, atlas, state, 0, titleDriftSec);
+    context.setTransform(viewport.backingScale, 0, 0, viewport.backingScale, 0, 0);
+    renderFrame(context, atlas, state, 0, titleDriftSec, viewport);
+    syncHudActionButtons();
     overlays.sync(state, atlas);
     syncTouchStickVisual();
     pushDrawerTelemetry();
@@ -455,22 +543,10 @@ const debugBridge: KrunkedDebugBridge = {
     syncTouchStickVisual();
   },
   grantWeapon(weaponId, level = 1) {
-    const existing = state.player.weapons.find((w) => w.weaponId === weaponId);
-    if (existing) {
-      existing.level = Math.max(1, Math.min(8, level));
-      existing.cooldownSec = 0.02;
-    } else {
-      state.player.weapons.push({
-        weaponId,
-        level: Math.max(1, Math.min(8, level)),
-        evolvedId: null,
-        cooldownSec: 0.02,
-        pendingRepeats: 0,
-        repeatTimerSec: 0,
-        orbitPhase: 0,
-        orbitActiveSec: 0,
-      });
-    }
+    grantWeaponToPlayer(state, weaponId, level);
+  },
+  grantPassive(passiveId, level = 1) {
+    grantPassiveToPlayer(state, passiveId, level);
   },
 };
 

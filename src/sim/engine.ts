@@ -1,7 +1,6 @@
 import {
   BASE_HERO_STATS,
   CORE_WEAPONS,
-  DISPLAY_CONTRACT,
   EVOLVED_WEAPONS,
   JUICE_CURVES,
   PALETTE,
@@ -22,6 +21,7 @@ import {
   type SeededRng,
   type WeaponId,
 } from '../contracts/index.ts';
+import { getBiomeById, type BiomeId } from './biomes.ts';
 import { getHeroById, type HeroId } from './heroes.ts';
 import { hashCoords2D } from './rng.ts';
 import type {
@@ -45,16 +45,20 @@ import type {
 import { stepProjectiles, stepWeapons, type WeaponCombatHooks } from './weapons.ts';
 
 const MAX_DAMAGE_NUMBERS = 96;
-const MAX_PARTICLES = 200;
+const MAX_PARTICLES = 220;
 const SPATIAL_CELL_PX = 28;
-const CORE_STARTER_IDS: readonly WeaponId[] = [
-  'arc_whip',
-  'homing_bolt',
-  'orbit_blades',
-  'boomerang_cleaver',
-];
 const ALL_WEAPON_IDS: readonly WeaponId[] = Object.keys(CORE_WEAPONS) as WeaponId[];
 const ALL_PASSIVE_IDS: readonly PassiveId[] = Object.keys(PASSIVE_RELICS) as PassiveId[];
+
+function findPairedWeaponForPassive(passiveId: PassiveId): WeaponId | null {
+  for (let i = 0; i < ALL_WEAPON_IDS.length; i += 1) {
+    const wid = ALL_WEAPON_IDS[i]!;
+    if (CORE_WEAPONS[wid].pairedPassiveId === passiveId) {
+      return wid;
+    }
+  }
+  return null;
+}
 
 function allocId(state: SimState): number {
   const id = state.nextEntityId;
@@ -350,8 +354,9 @@ function spawnEnemyByArchetype(
   rng: SeededRng,
 ): EnemyEntity {
   const wave = getWaveForTimeSec(state.elapsedSec);
+  const biome = getBiomeById(state.biomeId);
   const x = state.player.x + Math.cos(angle) * distance;
-  const y = state.player.y + Math.sin(angle) * distance * 0.7;
+  const y = state.player.y + Math.sin(angle) * distance * 0.68;
 
   let spriteKey = 'enemy.bat';
   let category: EnemyTierCategory = 'swarmer';
@@ -362,58 +367,29 @@ function spawnEnemyByArchetype(
   let isElite = false;
 
   if (archetype === 'swarmer') {
-    const pick = rng.nextInt(0, 3);
-    if (pick === 0) {
-      spriteKey = 'enemy.bat';
-      name = 'Dusk Bat';
-      spdMul = 1.04;
-    } else if (pick === 1) {
-      spriteKey = 'enemy.spider';
-      name = 'Crypt Spider';
-      spdMul = 0.94;
-    } else {
-      spriteKey = 'enemy.rat';
-      name = 'Ash Rat';
-      spdMul = 0.98;
-    }
+    const picked = biome.swarmers[rng.nextInt(0, biome.swarmers.length)]!;
+    spriteKey = picked.spriteKey;
+    name = picked.name;
+    hpMul = picked.hpMul;
+    spdMul = picked.spdMul;
     category = 'swarmer';
     radius = 6;
   } else if (archetype === 'standard') {
-    const pick = rng.nextInt(0, 5);
-    if (pick === 0) {
-      spriteKey = 'enemy.ghoul';
-      name = 'Pale Ghoul';
-      hpMul = 1.15;
-    } else if (pick === 1) {
-      spriteKey = 'enemy.skeleton_archer';
-      name = 'Bone Marksman';
-      hpMul = 1.05;
-    } else if (pick === 2) {
-      spriteKey = 'enemy.halberd_guard';
-      name = 'Crypt Halberdier';
-      hpMul = 1.3;
-      spdMul = 0.9;
-    } else if (pick === 3) {
-      spriteKey = 'enemy.wraith';
-      name = 'Moon Wraith';
-      hpMul = 0.95;
-      spdMul = 1.1;
-    } else {
-      spriteKey = 'enemy.bone_hound';
-      name = 'Ashen Hound';
-      hpMul = 1.05;
-      spdMul = 1.22;
-    }
+    const picked = biome.standards[rng.nextInt(0, biome.standards.length)]!;
+    spriteKey = picked.spriteKey;
+    name = picked.name;
+    hpMul = picked.hpMul;
+    spdMul = picked.spdMul;
     category = 'standard';
     radius = 8;
   } else {
-    const pick = rng.nextInt(0, 2);
-    spriteKey = pick === 0 ? 'enemy.gargoyle' : 'enemy.iron_brute';
-    name = pick === 0 ? 'Stone Gargoyle' : 'Iron Executioner';
+    const picked = biome.elites[rng.nextInt(0, biome.elites.length)]!;
+    spriteKey = picked.spriteKey;
+    name = picked.name;
     category = 'elite';
     radius = 12;
-    hpMul = archetype === 'mini_boss' ? 2.0 : 1.35;
-    spdMul = 0.88;
+    hpMul = archetype === 'mini_boss' ? picked.hpMul * 1.45 : picked.hpMul;
+    spdMul = picked.spdMul;
     isElite = true;
   }
 
@@ -463,30 +439,32 @@ export function spawnBossEntity(
   chestProfile: ChestProfileId | null,
   rng: SeededRng,
 ): EnemyEntity {
+  const biome = getBiomeById(state.biomeId);
   const ang = rng.nextFloat() * Math.PI * 2;
-  const dist = 165;
+  const dist = 175;
   const x = state.player.x + Math.cos(ang) * dist;
-  const y = state.player.y + Math.sin(ang) * dist * 0.62;
+  const y = state.player.y + Math.sin(ang) * dist * 0.56;
 
-  let spriteKey = 'enemy.ashwood_necrolord';
+  let spriteKey = biome.bossSpriteKey;
   let category: EnemyTierCategory = 'boss';
-  let name = 'Ashwood Necrolord';
+  let name = biome.bossName;
   let radius = 17;
 
   if (role === 'field_elite') {
-    spriteKey = rng.nextFloat() < 0.5 ? 'enemy.gargoyle' : 'enemy.iron_brute';
+    const elite = biome.elites[rng.nextInt(0, biome.elites.length)]!;
+    spriteKey = elite.spriteKey;
     category = 'elite';
-    name = spriteKey === 'enemy.gargoyle' ? 'Gilded Gargoyle' : 'Dread Executioner';
+    name = elite.name;
     radius = 13;
   } else if (role === 'heavy_warden') {
-    spriteKey = 'enemy.dread_warden';
+    spriteKey = biome.heavyWardenSpriteKey;
     category = 'boss';
-    name = 'Dread Warden';
+    name = biome.heavyWardenName;
     radius = 17;
   } else if (role === 'overtime_warden') {
-    spriteKey = 'enemy.lich_lord';
+    spriteKey = 'enemy.crimson_moon_matriarch';
     category = 'boss';
-    name = 'Overtime Archlich';
+    name = 'Overtime Matriarch';
     radius = 18;
   }
 
@@ -527,34 +505,16 @@ export function spawnBossEntity(
   return boss;
 }
 
-function seedCourtyardProps(state: SimState): void {
-  // Hand-framed Moonlit Ashwood Courtyard sanctum opening around (0, 0)
-  const anchors: readonly { key: string; x: number; y: number; breakable: boolean; fire: boolean; size: 16 | 32; r: number }[] = [
-    { key: 'prop.brazier', x: -86, y: -48, breakable: true, fire: true, size: 32, r: 9 },
-    { key: 'prop.brazier', x: 86, y: -48, breakable: true, fire: true, size: 32, r: 9 },
-    { key: 'prop.brazier', x: -86, y: 54, breakable: true, fire: true, size: 32, r: 9 },
-    { key: 'prop.brazier', x: 86, y: 54, breakable: true, fire: true, size: 32, r: 9 },
-    { key: 'prop.crates', x: -136, y: 12, breakable: true, fire: false, size: 16, r: 8 },
-    { key: 'prop.crates', x: 138, y: -6, breakable: true, fire: false, size: 16, r: 8 },
-    { key: 'prop.candelabra', x: -42, y: -88, breakable: true, fire: true, size: 32, r: 7 },
-    { key: 'prop.candelabra', x: 48, y: 88, breakable: true, fire: true, size: 32, r: 7 },
-    { key: 'prop.rune_obelisk', x: 0, y: -116, breakable: false, fire: false, size: 32, r: 10 },
-    { key: 'prop.gravestone', x: -168, y: -76, breakable: false, fire: false, size: 32, r: 9 },
-    { key: 'prop.gravestone', x: 174, y: 74, breakable: false, fire: false, size: 32, r: 9 },
-    { key: 'prop.lamppost', x: 156, y: -86, breakable: false, fire: true, size: 32, r: 6 },
-    { key: 'prop.lamppost', x: -158, y: 84, breakable: false, fire: true, size: 32, r: 6 },
-    { key: 'prop.well', x: -230, y: -12, breakable: false, fire: false, size: 32, r: 12 },
-    { key: 'prop.gargoyle_statue', x: 228, y: 14, breakable: false, fire: false, size: 32, r: 10 },
-    { key: 'prop.sarcophagus', x: 0, y: 148, breakable: false, fire: false, size: 32, r: 13 },
-  ];
-
-  for (let i = 0; i < anchors.length; i += 1) {
-    const a = anchors[i]!;
+function seedBiomeProps(state: SimState, originX = 0, originY = 0): void {
+  const biome = getBiomeById(state.biomeId);
+  state.props = [];
+  for (let i = 0; i < biome.openingProps.length; i += 1) {
+    const a = biome.openingProps[i]!;
     state.props.push({
       id: allocId(state),
       spriteKey: a.key,
-      x: a.x,
-      y: a.y,
+      x: Math.round(originX + a.x),
+      y: Math.round(originY + a.y),
       radius: a.r,
       breakable: a.breakable,
       emitsFire: a.fire,
@@ -567,10 +527,11 @@ function seedCourtyardProps(state: SimState): void {
 }
 
 function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng): void {
+  const biome = getBiomeById(state.biomeId);
   const px = state.player.x;
   const py = state.player.y;
-  // Cull far-away props so active list stays lean
-  state.props = state.props.filter((prop) => Math.hypot(prop.x - px, prop.y - py) < 420);
+  // Cull far-away props so active list stays lean across 640x360 and tall portrait viewports
+  state.props = state.props.filter((prop) => Math.hypot(prop.x - px, prop.y - py) < 580);
 
   let breakableCount = 0;
   for (let i = 0; i < state.props.length; i += 1) {
@@ -589,7 +550,7 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
           vx: (rng.nextFloat() * 2 - 1) * 6,
           vy: -12 - rng.nextFloat() * 10,
           size: 1,
-          color: rng.nextFloat() < 0.55 ? PALETTE.accentAmberBright : PALETTE.accentAmber,
+          color: rng.nextFloat() < 0.55 ? biome.lightSecondaryColor : biome.lightColor,
           ageSec: 0,
           lifetimeSec: 0.45,
           kind: 'pixel',
@@ -603,18 +564,13 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
   state.wave.propSpawnTimerSec -= dtSec;
   if (state.wave.propSpawnTimerSec <= 0) {
     state.wave.propSpawnTimerSec = 1.6;
-    if (breakableCount < 10) {
+    if (breakableCount < 12) {
       const ang = rng.nextFloat() * Math.PI * 2;
-      const dist = 195 + rng.nextFloat() * 95;
+      const dist = 260 + rng.nextFloat() * 120;
       const nx = Math.round(px + Math.cos(ang) * dist);
       const ny = Math.round(py + Math.sin(ang) * dist * 0.72);
-      const pick = hashCoords2D(nx, ny, state.seed) % 3;
-      const spec =
-        pick === 0
-          ? { key: 'prop.brazier', fire: true, size: 32 as const, r: 9 }
-          : pick === 1
-            ? { key: 'prop.crates', fire: false, size: 16 as const, r: 8 }
-            : { key: 'prop.candelabra', fire: true, size: 32 as const, r: 7 };
+      const pick = hashCoords2D(nx, ny, state.seed) % biome.breakableProps.length;
+      const spec = biome.breakableProps[pick]!;
       state.props.push({
         id: allocId(state),
         spriteKey: spec.key,
@@ -629,25 +585,24 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
         sizePx: spec.size,
       });
     }
-    if (state.props.length < 18) {
+    if (state.props.length < 22) {
       const ang = rng.nextFloat() * Math.PI * 2;
-      const dist = 240 + rng.nextFloat() * 100;
+      const dist = 320 + rng.nextFloat() * 120;
       const nx = Math.round(px + Math.cos(ang) * dist);
       const ny = Math.round(py + Math.sin(ang) * dist * 0.72);
-      const decorKeys = ['prop.gravestone', 'prop.rune_obelisk', 'prop.lamppost', 'prop.gargoyle_statue', 'prop.sarcophagus'] as const;
-      const chosen = decorKeys[rng.nextInt(0, decorKeys.length)]!;
+      const chosen = biome.decorProps[rng.nextInt(0, biome.decorProps.length)]!;
       state.props.push({
         id: allocId(state),
-        spriteKey: chosen,
+        spriteKey: chosen.key,
         x: nx,
         y: ny,
-        radius: 9,
+        radius: chosen.r,
         breakable: false,
-        emitsFire: chosen === 'prop.lamppost',
+        emitsFire: chosen.fire,
         hp: 999,
         maxHp: 999,
         hitFlashSec: 0,
-        sizePx: 32,
+        sizePx: chosen.size,
       });
     }
   }
@@ -656,6 +611,9 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
 function describeWeaponDelta(weaponId: WeaponId, currentLevel: number): string[] {
   const next = getWeaponLevelStats(weaponId, currentLevel + 1);
   if (currentLevel === 0) {
+    if (next.damage === 0 && next.freezeDurationMs > 0) {
+      return [`FREEZE ${(next.freezeDurationMs / 1000).toFixed(1)}S`, `CD ${(next.cooldownMs / 1000).toFixed(2)}S`];
+    }
     return [`DMG ${next.damage}  AMT ${next.amount}`, `CD ${(next.cooldownMs / 1000).toFixed(2)}S`];
   }
   const prev = getWeaponLevelStats(weaponId, currentLevel);
@@ -680,6 +638,9 @@ function describeWeaponDelta(weaponId: WeaponId, currentLevel: number): string[]
   }
   if (next.durationMs > prev.durationMs) {
     lines.push(`DUR +${((next.durationMs - prev.durationMs) / 1000).toFixed(1)}S`);
+  }
+  if (next.freezeDurationMs > prev.freezeDurationMs && next.damage === 0) {
+    lines.unshift(`FREEZE +${((next.freezeDurationMs - prev.freezeDurationMs) / 1000).toFixed(1)}S`);
   }
   if (lines.length === 0) {
     lines.push(`POWER LV ${currentLevel + 1}`);
@@ -718,6 +679,15 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
     const wid = ALL_WEAPON_IDS[i]!;
     const spec = CORE_WEAPONS[wid];
     const owned = p.weapons.find((w) => w.weaponId === wid);
+    const pairedPassiveSpec = PASSIVE_RELICS[spec.pairedPassiveId];
+    const hasPairedPassive = p.passives.some((item) => item.passiveId === spec.pairedPassiveId);
+    const weaponSynergyTag = hasPairedPassive
+      ? owned && owned.level === 7
+        ? `EVO READY: ${EVOLVED_WEAPONS[spec.evolutionId].name.toUpperCase()}`
+        : `SYN: ${pairedPassiveSpec.name.toUpperCase()}`
+      : null;
+    const weaponSynergyIcon = hasPairedPassive ? `icon.passive.${spec.pairedPassiveId}` : null;
+
     if (owned) {
       if (owned.evolvedId) {
         if (owned.level < 8) {
@@ -734,6 +704,8 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
               nextLevel: owned.level + 1,
               deltaLines: ['EVOLVED MASTERY', `RANK ${owned.level} -> ${owned.level + 1}`],
               accentHex: PALETTE.accentAmberBright,
+              synergyTag: `FROM ${spec.name.toUpperCase()}`,
+              synergyIconKey: `icon.passive.${spec.pairedPassiveId}`,
             },
             weight: 120,
           });
@@ -751,12 +723,13 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
             nextLevel: owned.level + 1,
             deltaLines: describeWeaponDelta(wid, owned.level),
             accentHex: PALETTE.accentAmber,
+            synergyTag: weaponSynergyTag,
+            synergyIconKey: weaponSynergyIcon,
           },
           weight: spec.rarityWeight * 1.45,
         });
       }
     } else if (p.weapons.length < BASE_HERO_STATS.maxWeaponSlots) {
-      const starterBoost = CORE_STARTER_IDS.includes(wid) ? 1.55 : 0.72;
       pool.push({
         offer: {
           id: `wpn:${wid}`,
@@ -769,8 +742,10 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
           nextLevel: 1,
           deltaLines: describeWeaponDelta(wid, 0),
           accentHex: PALETTE.accentFrost,
+          synergyTag: weaponSynergyTag,
+          synergyIconKey: weaponSynergyIcon,
         },
-        weight: spec.rarityWeight * starterBoost,
+        weight: spec.rarityWeight * (hasPairedPassive ? 1.25 : 1.0),
       });
     }
   }
@@ -786,6 +761,16 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
     if (!owned && p.passives.length >= BASE_HERO_STATS.maxPassiveSlots) {
       continue;
     }
+    const pairedWid = findPairedWeaponForPassive(pid);
+    const ownedPairedWeapon = pairedWid
+      ? p.weapons.find((w) => w.weaponId === pairedWid && !w.evolvedId)
+      : undefined;
+    const passiveSynergyTag = ownedPairedWeapon && pairedWid
+      ? ownedPairedWeapon.level >= 8
+        ? `EVO READY: ${EVOLVED_WEAPONS[CORE_WEAPONS[pairedWid].evolutionId].name.toUpperCase()}`
+        : `EVOLVES ${CORE_WEAPONS[pairedWid].name.toUpperCase()}`
+      : null;
+    const passiveSynergyIcon = ownedPairedWeapon && pairedWid ? `icon.weapon.${pairedWid}` : null;
     pool.push({
       offer: {
         id: `pas:${pid}`,
@@ -797,9 +782,11 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
         currentLevel: curLv,
         nextLevel: curLv + 1,
         deltaLines: describePassiveDelta(pid, curLv),
-        accentHex: PALETTE.accentArcane,
+        accentHex: passiveSynergyTag ? PALETTE.accentAmberBright : PALETTE.accentArcane,
+        synergyTag: passiveSynergyTag,
+        synergyIconKey: passiveSynergyIcon,
       },
-      weight: spec.rarityWeight * (owned ? 1.25 : 0.9),
+      weight: spec.rarityWeight * (owned ? 1.25 : 0.95) * (passiveSynergyTag ? 1.25 : 1.0),
     });
   }
 
@@ -835,6 +822,8 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
       nextLevel: 1,
       deltaLines: isHeal ? ['HEAL +30 HP', 'RESTORE VIGOR'] : ['GOLD +25', 'TREASURY SPOILS'],
       accentHex: PALETTE.accentAmberBright,
+      synergyTag: null,
+      synergyIconKey: null,
     });
   }
 
@@ -907,6 +896,7 @@ export function openChestReveal(
   const rewards: ChestRewardEntry[] = [];
   let totalGold = 0;
 
+  const biome = getBiomeById(state.biomeId);
   for (let i = 0; i < count; i += 1) {
     const goldBonus = 15 + rng.nextInt(5, 22) * (count === 5 ? 2 : 1);
     totalGold += goldBonus;
@@ -925,16 +915,21 @@ export function openChestReveal(
 
     if (evoCandidate) {
       const core = CORE_WEAPONS[evoCandidate.weaponId];
+      const passive = PASSIVE_RELICS[core.pairedPassiveId];
       const evo = EVOLVED_WEAPONS[core.evolutionId];
       evoCandidate.evolvedId = evo.id;
       evoCandidate.level = 1;
-      rewards.push({
+      evoCandidate.cooldownSec = 0.05;
+      evoCandidate.orbitActiveSec = 0;
+      rewards.unshift({
         title: evo.name,
         subtitle: `EVOLVED FROM ${core.name.toUpperCase()}`,
         iconKey: `icon.evo.${evo.id}`,
         badge: 'EVOLUTION!',
         accentHex: PALETTE.accentAmberBright,
         goldBonus,
+        isEvolution: true,
+        evolutionFormula: `${core.name.toUpperCase()} LV.8 + ${passive.name.toUpperCase()}`,
       });
       requestHitStop(state, JUICE_CURVES.hitStop.evolutionTriggerMs);
       continue;
@@ -953,9 +948,11 @@ export function openChestReveal(
         title: label,
         subtitle: `UPGRADED TO LV ${upgradeWeapon.level}`,
         iconKey,
-        badge: `LV ${upgradeWeapon.level}`,
-        accentHex: PALETTE.accentAmber,
+        badge: upgradeWeapon.evolvedId ? `EVO ${upgradeWeapon.level}` : `LV ${upgradeWeapon.level}`,
+        accentHex: upgradeWeapon.evolvedId ? PALETTE.accentAmberBright : PALETTE.accentAmber,
         goldBonus,
+        isEvolution: false,
+        evolutionFormula: null,
       });
       continue;
     }
@@ -972,12 +969,14 @@ export function openChestReveal(
         badge: `LV ${upgradePassive.level}`,
         accentHex: PALETTE.accentArcane,
         goldBonus,
+        isEvolution: false,
+        evolutionFormula: null,
       });
       continue;
     }
 
-    // Unlock a random missing core weapon or grant a rich coin pouch
-    const missing = CORE_STARTER_IDS.find((wid) => !p.weapons.some((w) => w.weaponId === wid));
+    // Unlock a missing core weapon across the full 8-weapon roster or grant coin spoils
+    const missing = ALL_WEAPON_IDS.find((wid) => !p.weapons.some((w) => w.weaponId === wid));
     if (missing && p.weapons.length < BASE_HERO_STATS.maxWeaponSlots) {
       p.weapons.push(createInitialWeaponSlot(missing));
       rewards.push({
@@ -987,43 +986,93 @@ export function openChestReveal(
         badge: 'NEW!',
         accentHex: PALETTE.accentFrost,
         goldBonus,
+        isEvolution: false,
+        evolutionFormula: null,
       });
     } else {
-      const extraGold = 35;
+      const extraGold = count === 5 ? 60 : 35;
       totalGold += extraGold;
       rewards.push({
         title: 'Royal Coin Spoils',
-        subtitle: 'ASHWOOD TREASURY',
+        subtitle: biome.treasuryLabel,
         iconKey: 'icon.passive.gilded_die',
         badge: `+${extraGold + goldBonus}G`,
         accentHex: PALETTE.accentAmberBright,
         goldBonus: extraGold + goldBonus,
+        isEvolution: false,
+        evolutionFormula: null,
       });
     }
   }
 
+  const hasEvolution = rewards.some((r) => r.isEvolution);
   state.gold += totalGold;
   const reveal: ChestRevealState = {
-    tierSprite: chestSpriteForCount(count, canEvolve),
+    tierSprite: hasEvolution ? 'chest.arcane' : chestSpriteForCount(count, canEvolve),
     count,
     rewards,
     totalGold,
     openAgeSec: 0,
+    hasEvolution,
   };
   state.chestReveal = reveal;
   state.mode = 'chest';
   emitCue(state, 'chest');
+  const burstCount = count === 5 ? 46 : count === 3 ? 28 : 16;
   pushPixelBurst(
     state,
     state.player.x,
     state.player.y - 8,
-    18,
-    [PALETTE.accentAmberBright, PALETTE.accentAmber, PALETTE.accentFrost, PALETTE.textPrimary],
-    35,
-    110,
-    0.55,
+    burstCount,
+    hasEvolution
+      ? [PALETTE.accentAmberBright, PALETTE.accentArcane, PALETTE.accentFrost, PALETTE.textPrimary]
+      : [PALETTE.accentAmberBright, PALETTE.accentAmber, PALETTE.accentFrost, PALETTE.textPrimary],
+    38,
+    count === 5 ? 148 : 112,
+    count === 5 ? 0.78 : 0.56,
     rng,
   );
+  state.particles.push({
+    x: state.player.x,
+    y: state.player.y - 14,
+    vx: 0,
+    vy: -8,
+    size: 20,
+    color: PALETTE.accentAmberBright,
+    ageSec: 0,
+    lifetimeSec: 0.48,
+    kind: 'sprite_burst',
+    spriteKey: 'pickup.vfx_spark_gold',
+    maxRadius: 28,
+  });
+  if (count >= 3 || hasEvolution) {
+    state.particles.push({
+      x: state.player.x - 16,
+      y: state.player.y - 10,
+      vx: -18,
+      vy: -22,
+      size: 20,
+      color: PALETTE.accentAmber,
+      ageSec: 0,
+      lifetimeSec: 0.55,
+      kind: 'sprite_burst',
+      spriteKey: 'pickup.vfx_coins',
+      maxRadius: 24,
+    });
+    state.particles.push({
+      x: state.player.x + 16,
+      y: state.player.y - 10,
+      vx: 18,
+      vy: -22,
+      size: 20,
+      color: PALETTE.accentAmber,
+      ageSec: 0,
+      lifetimeSec: 0.55,
+      kind: 'sprite_burst',
+      spriteKey: 'pickup.vfx_coins',
+      maxRadius: 24,
+    });
+  }
   state.rngState = rng.getState();
   state.lastStateHash = computeStateHash(state);
   return reveal;
@@ -1068,8 +1117,8 @@ export function enforceFloorGemClusterMerge(state: SimState): boolean {
   }
   const px = state.player.x;
   const py = state.player.y;
-  const halfW = DISPLAY_CONTRACT.logicalWidth * 0.5 + 14;
-  const halfH = DISPLAY_CONTRACT.logicalHeight * 0.5 + 14;
+  const halfW = 334;
+  const halfH = 194;
 
   const candidates: XpGemEntity[] = [];
   for (let i = 0; i < state.gems.length; i += 1) {
@@ -1380,7 +1429,7 @@ function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
       state.wave.rushTimerSec = 0.14;
       state.wave.rushRemaining -= 1;
       const ang = rng.nextFloat() * Math.PI * 2;
-      spawnEnemyByArchetype(state, mix[0]!, ang, 235 + rng.nextFloat() * 35, rng);
+      spawnEnemyByArchetype(state, mix[0]!, ang, 295 + rng.nextFloat() * 48, rng);
     }
   }
 
@@ -1393,7 +1442,7 @@ function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
       for (let b = 0; b < batch && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; b += 1) {
         const arch = mix[rng.nextInt(0, mix.length)]!;
         const ang = rng.nextFloat() * Math.PI * 2;
-        spawnEnemyByArchetype(state, arch, ang, 230 + rng.nextFloat() * 48, rng);
+        spawnEnemyByArchetype(state, arch, ang, 290 + rng.nextFloat() * 62, rng);
       }
     }
   }
@@ -1423,10 +1472,10 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
     const dist = Math.hypot(dx, dy) || 1;
 
     // Recycle stragglers very far behind player back onto perimeter
-    if (dist > 390 && e.category !== 'boss') {
+    if (dist > 520 && e.category !== 'boss') {
       const wrapAng = rng.nextFloat() * Math.PI * 2;
-      e.x = player.x + Math.cos(wrapAng) * 240;
-      e.y = player.y + Math.sin(wrapAng) * 165;
+      e.x = player.x + Math.cos(wrapAng) * 320;
+      e.y = player.y + Math.sin(wrapAng) * 200;
       snapshotPrevTransform(e);
       live.push(e);
       continue;
@@ -1689,6 +1738,7 @@ export function computeStateHash(state: Readonly<SimState>): string {
   mix(Math.round(state.elapsedSec * 1000));
   mix(state.mode.length);
   mix(state.mode.charCodeAt(0));
+  mix(getBiomeById(state.biomeId).stageNumber);
   mix(state.rngState);
   mix(Math.round(state.player.x * 16));
   mix(Math.round(state.player.y * 16));
@@ -1721,7 +1771,59 @@ export function computeStateHash(state: Readonly<SimState>): string {
   return h.toString(16).padStart(8, '0');
 }
 
-export function createInitialState(heroId: HeroId = 'lantern_knight', seed = 20261210): SimState {
+export function grantWeaponToPlayer(state: SimState, weaponId: WeaponId, level = 1): WeaponSlotState {
+  const clampedLv = Math.max(1, Math.min(8, Math.floor(level)));
+  const existing = state.player.weapons.find((w) => w.weaponId === weaponId);
+  if (existing) {
+    existing.evolvedId = null;
+    existing.level = clampedLv;
+    existing.cooldownSec = 0.02;
+    existing.orbitActiveSec = 0;
+    return existing;
+  }
+  const slot = createInitialWeaponSlot(weaponId);
+  slot.level = clampedLv;
+  slot.cooldownSec = 0.02;
+  state.player.weapons.push(slot);
+  return slot;
+}
+
+export function grantPassiveToPlayer(state: SimState, passiveId: PassiveId, level = 1): void {
+  const spec = PASSIVE_RELICS[passiveId];
+  const clampedLv = Math.max(1, Math.min(spec.maxLevel, Math.floor(level)));
+  const existing = state.player.passives.find((item) => item.passiveId === passiveId);
+  if (existing) {
+    existing.level = clampedLv;
+  } else {
+    if (state.player.passives.length >= BASE_HERO_STATS.maxPassiveSlots) {
+      const pairedSet = new Set(state.player.weapons.map((w) => CORE_WEAPONS[w.weaponId].pairedPassiveId));
+      let replaceIdx = state.player.passives.length - 1;
+      for (let i = state.player.passives.length - 1; i >= 0; i -= 1) {
+        if (!pairedSet.has(state.player.passives[i]!.passiveId)) {
+          replaceIdx = i;
+          break;
+        }
+      }
+      state.player.passives[replaceIdx] = { passiveId, level: clampedLv };
+    } else {
+      state.player.passives.push({ passiveId, level: clampedLv });
+    }
+  }
+  recalcPassiveDerivedStats(state);
+}
+
+export function setTitleBiome(state: SimState, biomeId: BiomeId): void {
+  if (state.biomeId === biomeId) return;
+  state.biomeId = biomeId;
+  seedBiomeProps(state, 0, 0);
+  state.lastStateHash = computeStateHash(state);
+}
+
+export function createInitialState(
+  heroId: HeroId = 'lantern_knight',
+  seed = 20261210,
+  biomeId: BiomeId = 'ashwood_courtyard',
+): SimState {
   const state: SimState = {
     mode: 'title',
     tick: 0,
@@ -1729,6 +1831,7 @@ export function createInitialState(heroId: HeroId = 'lantern_knight', seed = 202
     rngState: seed >>> 0,
     elapsedSec: 0,
     heroId,
+    biomeId,
     nextEntityId: 1,
     kills: 0,
     gold: 0,
@@ -1767,21 +1870,26 @@ export function createInitialState(heroId: HeroId = 'lantern_knight', seed = 202
     lastStateHash: '00000000',
     mergedGemEvents: 0,
   };
-  seedCourtyardProps(state);
+  seedBiomeProps(state, 0, 0);
   state.lastStateHash = computeStateHash(state);
   return state;
 }
 
-export function startRun(heroId: HeroId, rng: SeededRng): SimState {
-  const state = createInitialState(heroId, rng.seed);
+export function startRun(
+  heroId: HeroId,
+  rng: SeededRng,
+  biomeId: BiomeId = 'ashwood_courtyard',
+): SimState {
+  const state = createInitialState(heroId, rng.seed, biomeId);
+  const biome = getBiomeById(biomeId);
   state.mode = 'playing';
-  state.bannerText = 'MOONLIT ASHWOOD COURTYARD';
+  state.bannerText = biome.name.toUpperCase();
   state.bannerTimerSec = 2.4;
 
   // Immediate dramatic starting ring per UNIT_SCALE.startingSpawns (10)
   for (let i = 0; i < UNIT_SCALE.startingSpawns; i += 1) {
     const ang = (Math.PI * 2 * i) / UNIT_SCALE.startingSpawns + (rng.nextFloat() - 0.5) * 0.25;
-    const dist = 122 + rng.nextFloat() * 54;
+    const dist = 148 + rng.nextFloat() * 62;
     const arch: EnemyArchetype = i % 4 === 0 ? 'standard' : 'swarmer';
     spawnEnemyByArchetype(state, arch, ang, dist, rng);
   }
@@ -1848,6 +1956,49 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
       enforceFloorGemClusterMerge(state);
       emitCue(state, 'kill');
       break;
+    case 'switch_biome': {
+      const biome = getBiomeById(cmd.biomeId);
+      state.biomeId = biome.id;
+      seedBiomeProps(state, state.player.x, state.player.y);
+      for (let i = 0; i < state.enemies.length; i += 1) {
+        const e = state.enemies[i]!;
+        if (e.bossRole === 'stage_boss') {
+          e.spriteKey = biome.bossSpriteKey;
+          e.name = biome.bossName;
+        }
+      }
+      state.bannerText = `STAGE ${biome.stageRoman}: ${biome.name.toUpperCase()}`;
+      state.bannerTimerSec = 2.4;
+      break;
+    }
+    case 'max_weapon_and_relic': {
+      const targetSlot = cmd.weaponId
+        ? grantWeaponToPlayer(state, cmd.weaponId, 8)
+        : (state.player.weapons.find((w) => !w.evolvedId) ?? grantWeaponToPlayer(state, 'arc_whip', 8));
+      targetSlot.level = 8;
+      targetSlot.evolvedId = null;
+      const core = CORE_WEAPONS[targetSlot.weaponId];
+      grantPassiveToPlayer(state, core.pairedPassiveId, Math.max(1, state.player.passives.find((p) => p.passiveId === core.pairedPassiveId)?.level ?? 1));
+      const passive = PASSIVE_RELICS[core.pairedPassiveId];
+      state.bannerText = `EVO READY: ${core.name.toUpperCase()} + ${passive.name.toUpperCase()}`;
+      state.bannerTimerSec = 2.6;
+      emitCue(state, 'levelup');
+      break;
+    }
+    case 'spawn_evolution_chest': {
+      if (state.mode === 'playing' || state.mode === 'paused') {
+        const dir = state.player.faceRight ? 1 : -1;
+        spawnChestAt(state, state.player.x + dir * 26, state.player.y + 2, 'standard_late', cmd.count ?? 3, rng);
+        const latest = state.chests[state.chests.length - 1];
+        if (latest) {
+          latest.spriteKey = 'chest.arcane';
+        }
+        state.bannerText = 'EVOLUTION CHEST APPEARED!';
+        state.bannerTimerSec = 2.0;
+        emitCue(state, 'chest');
+      }
+      break;
+    }
   }
   state.rngState = rng.getState();
   state.lastStateHash = computeStateHash(state);

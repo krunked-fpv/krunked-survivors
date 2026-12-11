@@ -5,15 +5,22 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import {
+  CORE_WEAPONS,
   DISPLAY_CONTRACT,
+  EVOLVED_WEAPONS,
   INITIAL_GAMEPAD_BASELINE,
   INITIAL_TOUCH_THUMBSTICK,
   JUICE_CURVES,
+  PASSIVE_RELICS,
   hasSprite,
+  isDisallowedGrassGreenHex,
   type AtlasManifest,
   type InputSnapshot,
+  type PassiveId,
+  type WeaponId,
 } from '../contracts/index.ts';
 import {
+  BIOME_ROSTER,
   HERO_ROSTER,
   applyPerkChoice,
   applyPlaytestCommand,
@@ -21,7 +28,11 @@ import {
   createSeededRng,
   dismissChestReveal,
   enforceFloorGemClusterMerge,
+  grantPassiveToPlayer,
+  grantWeaponToPlayer,
+  isWalkableTileCell,
   openChestReveal,
+  rollPerkOffers,
   startRun,
   stepSim,
 } from './index.ts';
@@ -228,5 +239,196 @@ describe('Wave 1 deterministic simulation', () => {
         assert.ok(alpha === 0 || alpha === 255, `semi-transparent alpha=${alpha} at (${x},${y})`);
       }
     }
+  });
+
+  it('maps each stage boss to its verified 48x48 atlas coordinates', () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const manifest = JSON.parse(
+      readFileSync(path.resolve(dir, '../../public/art/manifest.json'), 'utf8'),
+    ) as AtlasManifest;
+
+    assert.deepEqual(manifest.sprites['enemy.ashwood_necrolord']?.frame, { x: 366, y: 2, w: 48, h: 48 });
+    assert.deepEqual(manifest.sprites['enemy.cathedral_warden']?.frame, { x: 316, y: 2, w: 48, h: 48 });
+    assert.deepEqual(manifest.sprites['enemy.crimson_moon_matriarch']?.frame, { x: 266, y: 2, w: 48, h: 48 });
+    for (const biome of BIOME_ROSTER) {
+      assert.equal(hasSprite(manifest, biome.bossSpriteKey, 'boss'), true);
+    }
+  });
+
+  it('activates all 8 core weapons including storm_strike, frost_nova chill, ward_aura, and cinder_trail walkable clipping', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    const allWeapons = Object.keys(CORE_WEAPONS) as WeaponId[];
+    assert.equal(allWeapons.length, 8);
+
+    for (const wid of allWeapons) {
+      const rng = createSeededRng(2026);
+      const state = startRun('lantern_knight', rng);
+      state.player.weapons = [];
+      grantWeaponToPlayer(state, wid, 3);
+      state.props = [{ id: 99, spriteKey: 'prop.rune_obelisk', x: 8, y: 8, radius: 12, breakable: false, emitsFire: false, hp: 999, maxHp: 999, hitFlashSec: 0, sizePx: 32 }];
+      const target = state.enemies[0]!;
+      target.x = 26;
+      target.y = 0;
+      target.prevX = 26;
+      target.prevY = 0;
+      target.hp = 120;
+      target.maxHp = 120;
+      target.speed = 0;
+      state.enemies = [target];
+      state.godMode = true;
+
+      let sawProjectile = false;
+      let affectedEnemy = false;
+      for (let i = 0; i < 180; i += 1) {
+        stepSim(state, makeInput({ facingX: 1, facingY: 0 }), dt, rng);
+        if (state.projectiles.some((p) => p.weaponId === wid)) {
+          sawProjectile = true;
+        }
+        if (wid === 'cinder_trail') {
+          for (const p of state.projectiles) {
+            if (p.kind === 'cinder_zone') {
+              assert.equal(
+                isWalkableTileCell(state.props, Math.floor(p.x / 16), Math.floor(p.y / 16)),
+                true,
+                'cinder_zone must snap strictly onto a walkable tile cell',
+              );
+              affectedEnemy = true;
+            }
+          }
+        }
+        if (target.hp < 120 || target.freezeSec > 0) {
+          affectedEnemy = true;
+        }
+        if (sawProjectile && affectedEnemy) break;
+      }
+      assert.equal(sawProjectile, true, `expected ${wid} to emit projectile/zone`);
+      assert.equal(affectedEnemy, true, `expected ${wid} to damage, freeze, or deploy walkable flames`);
+    }
+
+    // Non-breakable stone landmark occupies tile (0, 0) while open neighbor (3, 3) remains walkable
+    const solidProps = [{ x: 8, y: 8, radius: 12, breakable: false }];
+    assert.equal(isWalkableTileCell(solidProps, 0, 0), false);
+    assert.equal(isWalkableTileCell(solidProps, 3, 3), true);
+  });
+
+  it('evolves all 8 Lv.8 weapons with their 8 paired passives through treasure chests and surfaces evolution traits', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    const allWeapons = Object.keys(CORE_WEAPONS) as WeaponId[];
+    const allPassives = Object.keys(PASSIVE_RELICS) as PassiveId[];
+    assert.equal(allPassives.length, 8);
+    assert.equal(Object.keys(EVOLVED_WEAPONS).length, 8);
+
+    for (const wid of allWeapons) {
+      const core = CORE_WEAPONS[wid];
+      const rng = createSeededRng(7007);
+      const state = startRun('lantern_knight', rng);
+      state.player.weapons = [];
+      state.player.passives = [];
+      grantWeaponToPlayer(state, wid, 8);
+      grantPassiveToPlayer(state, core.pairedPassiveId, 1);
+
+      const reveal = openChestReveal(state, 'standard_late', 3, rng);
+      assert.equal(reveal.hasEvolution, true, `expected chest to trigger evolution for ${wid}`);
+      assert.equal(reveal.rewards[0]?.isEvolution, true);
+      assert.equal(reveal.rewards[0]?.iconKey, `icon.evo.${core.evolutionId}`);
+      assert.equal(state.player.weapons[0]?.evolvedId, core.evolutionId);
+      dismissChestReveal(state, rng);
+    }
+
+    // Verify Absolute Zero shatter damage + Tempest Spire delayed aftershock
+    const rngAz = createSeededRng(88);
+    const stAz = startRun('lantern_knight', rngAz);
+    stAz.player.weapons = [];
+    grantWeaponToPlayer(stAz, 'frost_nova', 8);
+    grantPassiveToPlayer(stAz, 'prism_lens', 1);
+    openChestReveal(stAz, 'standard_late', 1, rngAz);
+    dismissChestReveal(stAz, rngAz);
+    const enemy = stAz.enemies[0]!;
+    enemy.x = 24;
+    enemy.y = 0;
+    enemy.hp = 200;
+    enemy.maxHp = 200;
+    enemy.speed = 0;
+    stAz.enemies = [enemy];
+    stAz.godMode = true;
+    for (let i = 0; i < 40; i += 1) {
+      stepSim(stAz, makeInput(), dt, rngAz);
+    }
+    assert.ok(enemy.freezeSec > 0 && enemy.hp <= 100, 'Absolute Zero should freeze and shatter half enemy HP');
+
+    // Verify Tempest Spire triggers its delayed double-strike aftershock
+    const rngTs = createSeededRng(99);
+    const stTs = startRun('lantern_knight', rngTs);
+    stTs.player.weapons = [];
+    grantWeaponToPlayer(stTs, 'storm_strike', 8);
+    grantPassiveToPlayer(stTs, 'echo_prism', 1);
+    openChestReveal(stTs, 'standard_late', 1, rngTs);
+    dismissChestReveal(stTs, rngTs);
+    const seenStrikeIds = new Set<number>();
+    stTs.godMode = true;
+    for (let i = 0; i < 60; i += 1) {
+      stepSim(stTs, makeInput(), dt, rngTs);
+      for (const proj of stTs.projectiles) {
+        if (proj.kind === 'storm_bolt') {
+          seenStrikeIds.add(proj.id);
+        }
+      }
+    }
+    assert.ok(seenStrikeIds.size >= 8, `expected Tempest Spire double-strikes, saw ${seenStrikeIds.size}`);
+
+    // Verify synergy badge appears on Level-Up card for relic paired with owned Lv.8 weapon
+    const rngSyn = createSeededRng(101);
+    const stSyn = startRun('lantern_knight', rngSyn);
+    stSyn.player.weapons = [];
+    for (const wid of allWeapons.slice(0, 6)) {
+      grantWeaponToPlayer(stSyn, wid, 8);
+    }
+    for (const pid of allPassives) {
+      if (pid !== 'vital_vessel' && stSyn.player.passives.length < 5) {
+        grantPassiveToPlayer(stSyn, pid, PASSIVE_RELICS[pid].maxLevel);
+      }
+    }
+    grantPassiveToPlayer(stSyn, 'vital_vessel', 1);
+    const offers = rollPerkOffers(stSyn, rngSyn);
+    const vesselOffer = offers.find((o) => o.targetId === 'vital_vessel');
+    assert.ok(vesselOffer?.synergyTag?.includes('CRIMSON LASH'), 'paired relic offer must advertise synergy badge');
+  });
+
+  it('supports all 3 anti-green biomes, stage bosses, and wave-2 playtest drawer commands', () => {
+    assert.equal(BIOME_ROSTER.length, 3);
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const manifest = JSON.parse(
+      readFileSync(path.resolve(dir, '../../public/art/manifest.json'), 'utf8'),
+    ) as AtlasManifest;
+
+    for (const biome of BIOME_ROSTER) {
+      for (const hex of [biome.bgDeep, biome.tileFallbackPrimary, biome.tileFallbackSecondary, biome.accentHex, ...biome.swatches]) {
+        assert.equal(isDisallowedGrassGreenHex(hex), false, `${biome.id} color ${hex} tripped anti-green rule`);
+      }
+      const rng = createSeededRng(303);
+      const state = startRun('lantern_knight', rng, biome.id);
+      assert.equal(state.biomeId, biome.id);
+      assert.ok(state.props.length >= 16);
+      for (const prop of state.props) {
+        assert.equal(hasSprite(manifest, prop.spriteKey, 'prop'), true, `missing prop sprite ${prop.spriteKey}`);
+      }
+      applyPlaytestCommand(state, { type: 'spawn_boss' }, rng);
+      const boss = state.enemies.find((e) => e.category === 'boss');
+      assert.equal(boss?.name, biome.bossName);
+      assert.equal(boss?.spriteKey, biome.bossSpriteKey);
+    }
+
+    const rng = createSeededRng(404);
+    const state = startRun('dusk_gunslinger', rng);
+    applyPlaytestCommand(state, { type: 'switch_biome', biomeId: 'ember_sanctum' }, rng);
+    assert.equal(state.biomeId, 'ember_sanctum');
+    applyPlaytestCommand(state, { type: 'switch_biome', biomeId: 'dusk_iron_moor' }, rng);
+    assert.equal(state.biomeId, 'dusk_iron_moor');
+    applyPlaytestCommand(state, { type: 'max_weapon_and_relic' }, rng);
+    assert.equal(state.player.weapons[0]?.level, 8);
+    assert.ok(state.player.passives.some((p) => p.passiveId === 'chrono_tome'));
+    applyPlaytestCommand(state, { type: 'spawn_evolution_chest', count: 5 }, rng);
+    assert.equal(state.chests.length, 1);
+    assert.equal(state.chests[0]?.spriteKey, 'chest.arcane');
   });
 });

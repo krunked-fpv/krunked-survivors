@@ -61,6 +61,20 @@ const GLYPHS: Readonly<Record<string, readonly string[]>> = {
 
 export const PIXEL_FONT_HEIGHT = 6;
 
+// Reusable 1-byte coverage bitmap for deduplicated semi-transparent pixel outlines
+// (eliminates double-alpha cross-hatch seams during late fade with zero per-frame allocations).
+let outlineMask = new Uint8Array(256 * 24);
+
+function acquireOutlineMask(width: number, height: number): Uint8Array {
+  const needed = width * height;
+  if (needed > outlineMask.length) {
+    outlineMask = new Uint8Array(needed);
+  } else {
+    outlineMask.fill(0, 0, needed);
+  }
+  return outlineMask;
+}
+
 export function measurePixelText(text: string, scale = 1): number {
   const s = Math.max(1, Math.round(scale));
   const upper = text.toUpperCase();
@@ -107,10 +121,28 @@ export function drawPixelText(
   const strokeAlpha = options.outlineAlpha ?? fillAlpha;
   const prevAlpha = ctx.globalAlpha;
 
-  if (options.outlineColor && strokeAlpha > 0.01) {
-    ctx.globalAlpha = prevAlpha * strokeAlpha;
-    ctx.fillStyle = options.outlineColor;
-    let cursorX = startX;
+  if (options.outlineColor && strokeAlpha > 0.01 && totalW > 0) {
+    const ox = 1;
+    const oy = 1;
+    const extraDrop = !options.shadowOnly && s >= 2 ? 1 : 0;
+    const padRight = options.shadowOnly ? s : 1;
+    const padBottom = options.shadowOnly ? s : 1 + extraDrop;
+    const bufW = ox + totalW + padRight;
+    const bufH = oy + PIXEL_FONT_HEIGHT * s + padBottom;
+    const mask = acquireOutlineMask(bufW, bufH);
+
+    const markRect = (rx: number, ry: number, rw: number, rh: number, val: number): void => {
+      const yEnd = ry + rh;
+      const xEnd = rx + rw;
+      for (let my = ry; my < yEnd; my += 1) {
+        const rowOff = my * bufW;
+        for (let mx = rx; mx < xEnd; mx += 1) {
+          mask[rowOff + mx] = val;
+        }
+      }
+    };
+
+    let cursorX = ox;
     for (let i = 0; i < upper.length; i += 1) {
       const glyph = GLYPHS[upper[i]!] ?? GLYPHS[' ']!;
       const gw = glyph[0]?.length ?? 2;
@@ -119,17 +151,37 @@ export function drawPixelText(
         for (let col = 0; col < gw; col += 1) {
           if (line.charCodeAt(col) !== 49) continue;
           const px = cursorX + col * s;
-          const py = startY + row * s;
+          const py = oy + row * s;
           if (options.shadowOnly) {
-            ctx.fillRect(px, py + s, s, s);
-            ctx.fillRect(px + s, py + s, s, s);
+            markRect(px, py + s, s * 2, s, 1);
           } else {
-            ctx.fillRect(px - 1, py, s + 2, s);
-            ctx.fillRect(px, py - 1, s, s + 2);
+            markRect(px - 1, py, s + 2, s, 1);
+            markRect(px, py - 1, s, s + 2 + extraDrop, 1);
           }
         }
       }
       cursorX += (gw + 1) * s;
+    }
+
+    ctx.globalAlpha = prevAlpha * strokeAlpha;
+    ctx.fillStyle = options.outlineColor;
+    const baseDrawX = startX - ox;
+    const baseDrawY = startY - oy;
+    for (let my = 0; my < bufH; my += 1) {
+      const rowOff = my * bufW;
+      let mx = 0;
+      while (mx < bufW) {
+        if (mask[rowOff + mx] !== 1) {
+          mx += 1;
+          continue;
+        }
+        const spanStart = mx;
+        mx += 1;
+        while (mx < bufW && mask[rowOff + mx] === 1) {
+          mx += 1;
+        }
+        ctx.fillRect(baseDrawX + spanStart, baseDrawY + my, mx - spanStart, 1);
+      }
     }
   }
 

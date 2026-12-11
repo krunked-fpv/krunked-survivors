@@ -24,10 +24,35 @@ import {
   type SimState,
 } from '../sim/index.ts';
 import { drawPixelText, measurePixelText } from './pixelFont.ts';
+import {
+  drawBiomeForegroundAtmosphere,
+  drawBiomeGroundAtmosphere,
+  drawBoltGlowAndMuzzle,
+  drawBossGroundPresence,
+  drawChestBeaconBack,
+  drawChestBeaconFront,
+  drawCinderAmbientSpill,
+  drawEnemyHitStarburst,
+  drawFrozenCrystalGlints,
+  drawGemFloorGlint,
+  drawGemSpecularTwinkle,
+  drawPickupSpecularTwinkle,
+  drawPlayerLanternPool,
+  drawPropLightPool,
+  drawPropUpperGlowAndMotes,
+  drawSparkleGlint,
+  drawSpinningWeaponGlint,
+  drawStormStrikeFlash,
+  drawWhipCastFlash,
+  syncHoneyVfxFrame,
+} from './honeyVfx.ts';
 import type { AdaptiveViewportMetrics } from './viewport.ts';
 
 const TILE = WALKABLE_TILE_SIZE;
 const GOLDEN_ANGLE = 2.399963229728653;
+const FROST_CLUSTER_DX = 118;
+const FROST_CLUSTER_DY = 86;
+const placedDamageIdSet = new Set<number>();
 
 /** Snaps a logical coordinate strictly onto the integer display-scaled backing grid (zero mixels). */
 export function quantizeToBackingGrid(value: number, backingScale: number): number {
@@ -524,6 +549,7 @@ function drawProjectile(
       const core = p.evolved ? PALETTE.accentAmberBright : PALETTE.textPrimary;
       const sweep = Math.min(1, t * 2.8);
       const fade = t > 0.58 ? Math.max(0, 1 - (t - 0.58) / 0.42) : 1;
+      drawWhipCastFlash(ctx, sx, sy, hw, dir, sweep, t, p.evolved);
       const prevA = ctx.globalAlpha;
       ctx.globalAlpha = fade;
       const segments = 14;
@@ -555,6 +581,7 @@ function drawProjectile(
       const spd = Math.hypot(p.vx, p.vy) || 1;
       const nx = p.vx / spd;
       const ny = p.vy / spd;
+      drawBoltGlowAndMuzzle(ctx, sx, sy, nx, ny, interpAge, p.evolved);
       const tailColor = p.evolved ? PALETTE.accentAmber : '#4f83f1';
       const bodyColor = p.evolved ? PALETTE.accentAmberBright : PALETTE.accentFrost;
       for (let k = p.evolved ? 4 : 3; k >= 1; k -= 1) {
@@ -577,6 +604,7 @@ function drawProjectile(
     case 'orbit_blade': {
       const quarter = (Math.floor(p.ageSec * 14) & 3) as 0 | 1 | 2 | 3;
       const key = p.evolved ? 'icon.evo.aegis_gyre' : 'icon.weapon.orbit_blades';
+      drawSpinningWeaponGlint(ctx, sx, sy, p, true);
       if (p.evolved) {
         drawPixelRing(ctx, sx, sy, 9, PALETTE.accentAmberBright, 0.48, 1, true);
       }
@@ -586,6 +614,7 @@ function drawProjectile(
     case 'boomerang_cleaver': {
       const quarter = (Math.floor(p.ageSec * 18) & 3) as 0 | 1 | 2 | 3;
       const key = p.evolved ? 'icon.evo.eclipse_disc' : 'icon.weapon.boomerang_cleaver';
+      drawSpinningWeaponGlint(ctx, sx, sy, p, false);
       if (p.evolved) {
         drawPixelRing(ctx, sx, sy, 10, PALETTE.accentArcane, 0.62, 1, false);
       }
@@ -634,6 +663,7 @@ function drawProjectile(
       }
       drawPixelRing(ctx, sx, sy, Math.round(p.radius * (0.45 + strikeT * 0.55)), midColor, 0.9, 2, false);
       ctx.globalAlpha = prevA;
+      drawStormStrikeFlash(ctx, sx, sy, p.radius, strikeT, p.evolved);
       break;
     }
     case 'frost_pulse': {
@@ -654,6 +684,13 @@ function drawProjectile(
         ctx.fillRect(ix, iy - 2, 1, 5);
         ctx.fillStyle = PALETTE.accentFrost;
         ctx.fillRect(ix - 1, iy - 1, 3, 3);
+        if (curR >= 22) {
+          const trailAng = ang - 0.18;
+          const tx = Math.round(sx + Math.cos(trailAng) * (curR - 11));
+          const ty = Math.round(sy + Math.sin(trailAng) * (curR - 11) * 0.78);
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillRect(tx, ty, 1, 1);
+        }
       }
       ctx.globalAlpha = prevA;
       break;
@@ -714,22 +751,48 @@ export function layoutDamageNumbers(
 ): PlacedDamageNumber[] {
   const marginX = 8;
   const maxY = viewH - 14 - safeBottom;
+  const maxFrostLabels = viewW < 420 ? 1 : 2;
   const ordered = [...entries].sort((a, b) => {
     const aStatus = a.isStatus ? 1 : 0;
     const bStatus = b.isStatus ? 1 : 0;
     if (aStatus !== bStatus) return aStatus - bStatus;
-    return a.ageSec - b.ageSec || b.id - a.id;
+    if (Math.abs(a.ageSec - b.ageSec) > 0.02) return a.ageSec - b.ageSec;
+    return b.id - a.id;
   });
 
   const placed: PlacedDamageNumber[] = [];
+  let placedFrostCount = 0;
   for (let i = 0; i < ordered.length; i += 1) {
     const n = ordered[i]!;
     const pos = lerpTransform(n, alpha, false);
     const progress = Math.min(1, n.ageSec / Math.max(0.01, n.lifetimeSec));
-    const popScale = !n.isStatus && n.tier === 'crit' && progress < 0.24 ? 2 : 1;
-    const popLift = progress < 0.14 ? Math.sin((progress / 0.14) * Math.PI * 0.5) * 4 : 4;
-    const fade = progress < 0.62 ? 1 : Math.max(0, 1 - (progress - 0.62) / 0.38);
-    const outlineAlpha = Math.pow(fade, 1.45);
+    const isFrostWord = n.isStatus && n.text.toUpperCase() === 'FROST';
+    const rawX = Math.round(pos.x - camX);
+    const rawY = Math.round(pos.y - camY);
+
+    if (isFrostWord) {
+      if (placedFrostCount >= maxFrostLabels) continue;
+      let crowded = false;
+      for (let j = 0; j < placed.length; j += 1) {
+        const other = placed[j]!;
+        if (
+          other.isStatus &&
+          other.text.toUpperCase() === 'FROST' &&
+          Math.abs(other.x + other.width * 0.5 - rawX) <= FROST_CLUSTER_DX &&
+          Math.abs(other.y + other.height * 0.5 - rawY) <= FROST_CLUSTER_DY
+        ) {
+          crowded = true;
+          break;
+        }
+      }
+      if (crowded) continue;
+    }
+
+    const popScale = !n.isStatus && n.tier === 'crit' && progress < 0.28 ? 2 : 1;
+    const popLift = progress < 0.16 ? Math.sin((progress / 0.16) * Math.PI * 0.5) * (popScale > 1 ? 6 : 4) : popScale > 1 ? 6 : 4;
+    const rawFade = progress < 0.58 ? 1 : Math.max(0, 1 - (progress - 0.58) / 0.42);
+    const fade = rawFade * rawFade * (3 - 2 * rawFade);
+    const outlineAlpha = Math.pow(fade, 1.65);
 
     const textW = measurePixelText(n.text, popScale);
     const textH = 7 * popScale;
@@ -777,6 +840,9 @@ export function layoutDamageNumbers(
       }
     }
 
+    if (isFrostWord) {
+      placedFrostCount += 1;
+    }
     placed.push({
       id: n.id,
       entityId: n.entityId,
@@ -808,8 +874,10 @@ function drawDamageNumbers(
   safeBottom: number,
 ): void {
   const placed = layoutDamageNumbers(state.damageNumbers, alpha, camX, camY, hudTopSafe, viewW, viewH, safeBottom);
+  placedDamageIdSet.clear();
   for (let i = 0; i < placed.length; i += 1) {
     const item = placed[i]!;
+    placedDamageIdSet.add(item.id);
     drawPixelText(ctx, item.text, item.x, item.y, {
       color: damageColorForTier(item.tier),
       scale: item.scale,
@@ -817,6 +885,19 @@ function drawDamageNumbers(
       alpha: item.alpha,
       outlineAlpha: item.outlineAlpha,
     });
+  }
+  // Substitute crisp transient frost diamond glints wherever duplicate adjacent FROST popups were condensed
+  for (let i = 0; i < state.damageNumbers.length; i += 1) {
+    const n = state.damageNumbers[i]!;
+    if (!n.isStatus || n.ageSec > 0.32 || placedDamageIdSet.has(n.id) || n.text.toUpperCase() !== 'FROST') {
+      continue;
+    }
+    const pos = lerpTransform(n, alpha, false);
+    const gx = Math.round(pos.x - camX);
+    const gy = Math.round(pos.y - camY + 6);
+    if (gx < 4 || gx > viewW - 4 || gy < hudTopSafe || gy > viewH - 8 - safeBottom) continue;
+    const fade = 1 - n.ageSec / 0.32;
+    drawSparkleGlint(ctx, gx, gy, fade > 0.45 ? 3 : 2, PALETTE.accentFrost, PALETTE.textPrimary, fade * 0.88);
   }
 }
 
@@ -842,7 +923,7 @@ function computeHudTopSafe(state: Readonly<SimState>, safeTop: number): number {
   const hasBanner = state.bannerTimerSec > 0 && Boolean(state.bannerText) && state.mode === 'playing';
   if (hasBoss && hasBanner) return safeTop + 66;
   if (hasBoss || hasBanner) return safeTop + 52;
-  return safeTop + 40;
+  return safeTop + 44;
 }
 
 function drawHud(
@@ -1110,6 +1191,8 @@ export function renderFrame(
   const HALF_W = W / 2;
   const HALF_H = H / 2;
   const biome = getBiomeById(state.biomeId);
+  const animTimeSec = state.mode === 'title' ? titleDriftSec : state.elapsedSec;
+  syncHoneyVfxFrame(state);
 
   const p = state.player;
   const playerPos = lerpTransform(p, clampedAlpha, false);
@@ -1135,22 +1218,16 @@ export function renderFrame(
 
   // 1. Biome-themed seamless 1x pixel tiled arena floor quantized to the integer backing grid
   drawGroundFloor(ctx, atlas, biome, rawCamX, rawCamY, W, H, scale);
+  drawBiomeGroundAtmosphere(ctx, biome.id, qCamX, qCamY, W, H, animTimeSec);
 
-  // 2. Crisp pixel-stepped ambient light pools under fire props + player
-  const flicker = (state.tick & 8) === 0 ? 0 : 2;
+  // 2. Crisp pixel-stepped ambient light pools under fire/obelisk props + active hero
   for (let i = 0; i < state.props.length; i += 1) {
-    const prop = state.props[i]!;
-    if (!prop.emitsFire) continue;
-    const sx = prop.x - qCamX;
-    const sy = prop.y - qCamY - 2;
-    if (sx < -52 || sx > W + 52 || sy < -52 || sy > H + 52) continue;
-    drawSteppedLightPatch(ctx, sx, sy, 32 + flicker, 20 + Math.floor(flicker / 2), biome.lightColor, 0.068);
-    drawSteppedLightPatch(ctx, sx, sy, 16 + flicker, 11, biome.lightSecondaryColor, 0.075);
+    drawPropLightPool(ctx, state.props[i]!, biome, qCamX, qCamY, W, H, state.tick);
   }
   if (state.mode !== 'title') {
     const psx = playerScreenX;
     const psy = playerScreenY - 2;
-    drawSteppedLightPatch(ctx, psx, psy, 32, 22, biome.accentHex, 0.045);
+    drawPlayerLanternPool(ctx, psx, psy, biome, state.tick);
     drawPersistentWardAura(ctx, state, psx, psy);
   }
 
@@ -1171,6 +1248,10 @@ export function renderFrame(
   for (let i = 0; i < state.projectiles.length; i += 1) {
     const pr = state.projectiles[i]!;
     if (pr.kind === 'cinder_zone') {
+      const cp = lerpTransform(pr, clampedAlpha, false);
+      const lifeLeft = Math.max(0, 1 - Math.max(0, pr.ageSec) / Math.max(0.01, pr.lifetimeSec));
+      const fade = Math.min(1, pr.ageSec / 0.14) * (lifeLeft < 0.24 ? lifeLeft / 0.24 : 1);
+      drawCinderAmbientSpill(ctx, cp.x - qCamX, cp.y - qCamY, pr.radius, pr.evolved, fade, state.tick);
       drawWalkableCinderZone(ctx, state, pr, clampedAlpha, rawCamX, rawCamY, W, H, scale);
     }
   }
@@ -1188,13 +1269,10 @@ export function renderFrame(
     queue.push({
       sortY: gp.y - 2,
       draw: () => {
+        drawGemFloorGlint(ctx, sx, sy, g, state.tick);
         drawContactShadow(ctx, sx, sy + 4, g.tier === 'vault_cluster' ? 6 : 3, 2, scale);
         drawAtlasSprite(ctx, atlas, g.spriteKey, 'pickup', sx, sy + bob, { backingScale: scale });
-        if (g.tier === 'vault_cluster' && (state.tick & 4) === 0) {
-          ctx.fillStyle = PALETTE.textPrimary;
-          ctx.fillRect(sx - 5, sy - 6 + bob, 1, 1);
-          ctx.fillRect(sx + 5, sy - 4 + bob, 1, 1);
-        }
+        drawGemSpecularTwinkle(ctx, sx, sy, g, bob, animTimeSec);
       },
     });
   }
@@ -1211,6 +1289,7 @@ export function renderFrame(
       draw: () => {
         drawContactShadow(ctx, sx, sy + 5, 5, 2, scale);
         drawAtlasSprite(ctx, atlas, item.spriteKey, 'pickup', sx, sy + bob, { backingScale: scale });
+        drawPickupSpecularTwinkle(ctx, sx, sy, item, bob, animTimeSec);
       },
     });
   }
@@ -1220,22 +1299,15 @@ export function renderFrame(
     const cp = lerpTransform(chest, clampedAlpha, false);
     const sx = quantizeToBackingGrid(cp.x - qCamX, scale);
     const sy = quantizeToBackingGrid(cp.y - qCamY, scale);
-    if (sx < -24 || sx > W + 24 || sy < -24 || sy > H + 24) continue;
+    if (sx < -28 || sx > W + 28 || sy < -32 || sy > H + 164) continue;
     const pulse = (state.tick & 8) === 0 ? 1 : 0;
     queue.push({
       sortY: cp.y,
       draw: () => {
-        drawSteppedLightPatch(
-          ctx,
-          sx,
-          sy - 2,
-          18,
-          11,
-          chest.spriteKey === 'chest.arcane' ? PALETTE.accentArcane : PALETTE.accentAmberBright,
-          0.18,
-        );
+        drawChestBeaconBack(ctx, sx, sy, chest, state.tick, animTimeSec);
         drawContactShadow(ctx, sx, sy + 1, 10, 3, scale);
         drawAtlasSprite(ctx, atlas, chest.spriteKey, 'chest', sx, sy - pulse, { backingScale: scale });
+        drawChestBeaconFront(ctx, sx, sy, chest, pulse, animTimeSec);
       },
     });
   }
@@ -1251,6 +1323,7 @@ export function renderFrame(
         drawContactShadow(ctx, sx, sy + 1, prop.radius + 1, 3, scale);
         const variant: SpriteVariant = prop.hitFlashSec > 0 ? 'flash_white' : 'base';
         drawAtlasSprite(ctx, atlas, prop.spriteKey, 'prop', sx, sy, { variant, backingScale: scale });
+        drawPropUpperGlowAndMotes(ctx, prop, biome.id, sx, sy, state.tick, animTimeSec);
       },
     });
   }
@@ -1273,8 +1346,7 @@ export function renderFrame(
       draw: () => {
         const shadowRx = e.category === 'boss' ? 16 : e.category === 'elite' ? 12 : e.category === 'standard' ? 8 : 6;
         if (e.category === 'boss') {
-          drawSteppedLightPatch(ctx, sx, sy, 24, 15, biome.accentHex, 0.14);
-          drawPixelRing(ctx, sx, sy, 20, PALETTE.accentEmber, 0.72, 1, false);
+          drawBossGroundPresence(ctx, sx, sy, e, biome, animTimeSec, state.tick);
         } else if (e.isElite) {
           drawPixelRing(ctx, sx, sy, 13, PALETTE.accentAmber, 0.48, 1, true);
         }
@@ -1297,14 +1369,9 @@ export function renderFrame(
           backingScale: scale,
         });
         if (isFrozen) {
-          // Crisp cyan chill crystal pips beneath & flanking frozen foes
-          ctx.fillStyle = PALETTE.accentFrost;
-          ctx.fillRect(sx - shadowRx + 1, sy - 1, 2, 2);
-          ctx.fillRect(sx + shadowRx - 3, sy - 2, 2, 2);
-          ctx.fillStyle = PALETTE.textPrimary;
-          ctx.fillRect(sx - shadowRx + 2, sy - 10, 1, 1);
-          ctx.fillRect(sx + shadowRx - 2, sy - 7, 1, 1);
+          drawFrozenCrystalGlints(ctx, sx, sy, shadowRx, e, animTimeSec);
         }
+        drawEnemyHitStarburst(ctx, drawX, drawY + bob, e, animTimeSec);
         if (e.isElite && e.category !== 'boss' && e.hp < e.maxHp) {
           const bw = 20;
           const by = sy + 4;
@@ -1387,12 +1454,8 @@ export function renderFrame(
     }
   }
 
-  // 7. Subtle stepped biome edge border vignette
-  ctx.fillStyle = biome.vignetteRgba;
-  ctx.fillRect(0, 0, W, 6);
-  ctx.fillRect(0, H - 8, W, 8);
-  ctx.fillRect(0, 0, 6, H);
-  ctx.fillRect(W - 6, 0, 6, H);
+  // 7. Ambient biome drifting motes & pixel-stepped atmospheric mood vignette
+  drawBiomeForegroundAtmosphere(ctx, biome.id, qCamX, qCamY, W, H, state.tick, animTimeSec);
 
   const snapshot: RenderInterpolationSnapshot = {
     tick: state.tick,

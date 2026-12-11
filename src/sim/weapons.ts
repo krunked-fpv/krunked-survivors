@@ -115,10 +115,14 @@ function snapToWalkableTileCenter(
   return { x: Math.round(rawX), y: Math.round(rawY) };
 }
 
+const STARTER_KNOCKBACK_MUL = 1.35;
+const ORBIT_BASE_ANGULAR_SPEED = 4.65;
+
 export interface WeaponCombatHooks {
   readonly damageEnemy: (
     state: SimState,
     enemy: EnemyEntity,
+    weaponId: WeaponId,
     rawDamage: number,
     critChance: number,
     critMul: number,
@@ -281,12 +285,35 @@ function fireSingleRepeat(
   switch (slot.weaponId) {
     case 'arc_whip': {
       const flip = repeatIndex % 2 === 1;
-      const right = flip ? !player.faceRight : player.faceRight;
+      const halfW = Math.round(42 * area);
+      const halfH = Math.round(14 * area);
+      let baseRight = player.faceRight;
+      if (repeatIndex === 0 && stats.amount + player.bonusAmount === 1) {
+        const reachX = halfW * 2 + 16;
+        const reachY = halfH + 34;
+        let hasAhead = false;
+        let hasBehind = false;
+        for (let i = 0; i < state.enemies.length; i += 1) {
+          const e = state.enemies[i]!;
+          if (e.hp <= 0) continue;
+          const dx = e.x - player.x;
+          const dy = Math.abs(e.y - e.radius * 0.55 - player.y);
+          if (dy > reachY || Math.abs(dx) > reachX) continue;
+          if ((baseRight && dx >= -4) || (!baseRight && dx <= 4)) {
+            hasAhead = true;
+            break;
+          }
+          hasBehind = true;
+        }
+        if (!hasAhead && hasBehind) {
+          baseRight = !baseRight;
+        }
+      }
+      const right = flip ? !baseRight : baseRight;
       const dir = right ? 1 : -1;
-      const halfW = Math.round(34 * area);
-      const halfH = Math.round(11 * area);
       const offsetY = repeatIndex >= 2 ? -10 * (repeatIndex - 1) : -2 - (repeatIndex % 2) * 5;
-      const sx = player.x + dir * (halfW + 4);
+      // Overlap hero center slightly so bats hugging the sprite never slip into a melee blind spot
+      const sx = player.x + dir * (halfW - 4);
       const sy = player.y + offsetY;
       const proj = makeBaseProjectile(
         state,
@@ -297,10 +324,10 @@ function fireSingleRepeat(
         dmg,
         critChance,
         critMultiplier,
-        stats.knockback,
+        stats.knockback * STARTER_KNOCKBACK_MUL,
         freezeSec,
         -1,
-        0.19,
+        0.21,
       );
       proj.faceRight = right;
       proj.halfW = halfW;
@@ -313,7 +340,7 @@ function fireSingleRepeat(
       break;
     }
     case 'homing_bolt': {
-      const target = findNearestEnemy(state, player.x, player.y, 310, repeatIndex);
+      const target = findNearestEnemy(state, player.x, player.y, 330, repeatIndex);
       let dx = player.facingX || (player.faceRight ? 1 : -1);
       let dy = player.facingY;
       if (target) {
@@ -326,7 +353,7 @@ function fireSingleRepeat(
         dy = Math.sin(baseAng);
       }
       const len = Math.hypot(dx, dy) || 1;
-      const speed = 158 * speedMul;
+      const speed = 185 * speedMul;
       const proj = makeBaseProjectile(
         state,
         slot,
@@ -336,29 +363,29 @@ function fireSingleRepeat(
         dmg,
         critChance,
         critMultiplier,
-        stats.knockback,
+        stats.knockback * STARTER_KNOCKBACK_MUL,
         freezeSec,
         stats.pierce,
-        1.8,
+        1.85,
       );
       proj.vx = (dx / len) * speed;
       proj.vy = (dy / len) * speed;
       proj.angle = Math.atan2(dy, dx);
-      proj.radius = Math.max(4, Math.round(5 * area));
+      proj.radius = Math.max(5, Math.round(5.5 * area));
       proj.tickIntervalSec = 0.28;
       state.projectiles.push(proj);
       hooks.emitCue(state, evo ? 'bolt_evo' : 'bolt');
       break;
     }
     case 'boomerang_cleaver': {
-      const target = findNearestEnemy(state, player.x, player.y, 280, repeatIndex);
+      const target = findNearestEnemy(state, player.x, player.y, 320, repeatIndex);
       let ang = Math.atan2(player.facingY, player.facingX || (player.faceRight ? 1 : -1));
       if (target) {
         ang = Math.atan2(target.y - player.y, target.x - player.x);
       } else {
         ang += repeatIndex * 0.48;
       }
-      const launchSpeed = 148 * speedMul;
+      const launchSpeed = 178 * speedMul;
       const dx = Math.cos(ang);
       const dy = Math.sin(ang);
       const proj = makeBaseProjectile(
@@ -370,17 +397,17 @@ function fireSingleRepeat(
         dmg,
         critChance,
         critMultiplier,
-        stats.knockback,
+        stats.knockback * STARTER_KNOCKBACK_MUL,
         freezeSec,
         -1,
-        2.35,
+        2.55,
       );
       proj.vx = dx * launchSpeed;
       proj.vy = dy * launchSpeed;
-      proj.accelX = -dx * launchSpeed * 1.45;
-      proj.accelY = -dy * launchSpeed * 1.45;
-      proj.radius = Math.max(7, Math.round(8 * area));
-      proj.tickIntervalSec = 0.28;
+      proj.accelX = -dx * launchSpeed * 1.12;
+      proj.accelY = -dy * launchSpeed * 1.12;
+      proj.radius = Math.max(8, Math.round(9 * area));
+      proj.tickIntervalSec = 0.24;
       state.projectiles.push(proj);
       hooks.emitCue(state, evo ? 'cleaver_evo' : 'cleaver');
       break;
@@ -582,9 +609,9 @@ function spawnOrbitRing(state: SimState, slot: WeaponSlotState, hooks: WeaponCom
   const player = state.player;
   const { stats, critChance, critMultiplier } = resolveSlotCurve(slot);
   const count = Math.max(1, stats.amount + player.bonusAmount);
-  const radius = Math.round(34 * stats.areaMul * player.areaMul);
+  const radius = Math.round(40 * stats.areaMul * player.areaMul);
   const durSec = Math.max(0.1, (stats.durationMs / 1000) * player.durationMul);
-  const angularSpeed = 3.55 * stats.speedMul;
+  const angularSpeed = ORBIT_BASE_ANGULAR_SPEED * stats.speedMul;
   const dmg = Math.max(1, Math.round(stats.damage * player.mightMul));
 
   // Clear previous ring belonging to this slot before launching fresh blades
@@ -611,8 +638,8 @@ function spawnOrbitRing(state: SimState, slot: WeaponSlotState, hooks: WeaponCom
     proj.orbitRadius = radius;
     proj.orbitAngle = startAngle;
     proj.orbitSpeed = angularSpeed;
-    proj.radius = Math.max(7, Math.round(8 * stats.areaMul));
-    proj.tickIntervalSec = 0.48;
+    proj.radius = Math.max(10, Math.round(11 * stats.areaMul));
+    proj.tickIntervalSec = 0.36;
     state.projectiles.push(proj);
   }
   slot.orbitActiveSec = durSec;
@@ -634,7 +661,7 @@ export function stepWeapons(
     const slot = player.weapons[i]!;
     const { stats, continuousOrbit } = resolveSlotCurve(slot);
     const cooldownPeriodSec = Math.max(0.1, (stats.cooldownMs / 1000) * cdMul);
-    slot.orbitPhase += dtSec * 3.55 * stats.speedMul;
+    slot.orbitPhase += dtSec * ORBIT_BASE_ANGULAR_SPEED * stats.speedMul;
 
     if (slot.weaponId === 'orbit_blades') {
       if (slot.orbitActiveSec > 0) {
@@ -724,7 +751,7 @@ export function stepProjectiles(
 
     if (p.kind === 'whip_slash') {
       const dir = p.faceRight ? 1 : -1;
-      p.x = player.x + dir * (p.halfW + 4);
+      p.x = player.x + dir * (p.halfW - 4);
       // Slight subtle rise during slash snap
       p.y += dtSec * -4;
     } else if (p.kind === 'orbit_blade') {
@@ -740,13 +767,13 @@ export function stepProjectiles(
       p.angle += dtSec * 15;
     } else if (p.kind === 'homing_bolt') {
       // Gentle homing curve toward nearest enemy ahead (tighter arc for Starfall Barrage)
-      const target = findNearestEnemy(state, p.x, p.y, p.evolved ? 190 : 140, 0);
+      const target = findNearestEnemy(state, p.x, p.y, p.evolved ? 215 : 175, 0);
       if (target) {
-        const spd = Math.hypot(p.vx, p.vy) || 150;
+        const spd = Math.hypot(p.vx, p.vy) || 180;
         const tx = target.x - p.x;
         const ty = target.y - 4 - p.y;
         const tlen = Math.hypot(tx, ty) || 1;
-        const blend = Math.min(1, dtSec * (p.evolved ? 6.4 : 4.2));
+        const blend = Math.min(1, dtSec * (p.evolved ? 7.2 : 5.6));
         const nx = p.vx / spd + ((tx / tlen) - p.vx / spd) * blend;
         const ny = p.vy / spd + ((ty / tlen) - p.vy / spd) * blend;
         const nlen = Math.hypot(nx, ny) || 1;
@@ -895,6 +922,7 @@ export function stepProjectiles(
       hooks.damageEnemy(
         state,
         e,
+        p.weaponId,
         hitDamage,
         p.critChance,
         p.critMultiplier,

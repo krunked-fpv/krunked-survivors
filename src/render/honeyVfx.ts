@@ -726,7 +726,12 @@ export function drawPickupSpecularTwinkle(
   if (slot > 2) return;
   const ox = slot === 0 ? -3 : 3;
   const oy = slot === 0 ? -4 : -2;
-  const tint = item.kind === 'magnet' ? PALETTE.accentFrost : PALETTE.accentAmberBright;
+  const tint =
+    item.kind === 'rosary'
+      ? PALETTE.textPrimary
+      : item.kind === 'magnet'
+        ? PALETTE.accentFrost
+        : PALETTE.accentAmberBright;
   drawSparkleGlint(ctx, sx + ox, sy + oy + bob, slot === 1 ? 2 : 1, tint, PALETTE.textPrimary, slot === 1 ? 0.9 : 0.6);
 }
 

@@ -21,7 +21,14 @@ export type DamageNumberTier = 'normal' | 'crit' | 'frost' | 'curse' | 'heal';
 
 export type XpGemVisualTier = 'shard' | 'diamond' | 'prism' | 'vault_cluster';
 
-export type PickupKind = 'gold_pouch' | 'roast' | 'magnet' | 'stopwatch';
+export type PickupKind = 'gold_pouch' | 'roast' | 'magnet' | 'stopwatch' | 'rosary';
+
+export interface WeaponRunStats {
+  /** Total effective (non-overkill) HP damage dealt by this weapon during the current run. */
+  damage: number;
+  /** Total enemies defeated by this weapon during the current run. */
+  kills: number;
+}
 
 export type ChestSpriteTier = 'chest.wood' | 'chest.iron' | 'chest.royal' | 'chest.arcane';
 
@@ -327,6 +334,9 @@ export interface SimState {
   godMode: boolean;
   screenShakeSec: number;
   screenShakeMag: number;
+  screenFlashSec: number;
+  screenFlashColor: string;
+  weaponStats: Partial<Record<WeaponId, WeaponRunStats>>;
   bannerText: string;
   bannerTimerSec: number;
   camera: InterpolatedTransform;

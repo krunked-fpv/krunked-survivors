@@ -28,6 +28,9 @@ import {
   CAMERA_DEADBAND_PX,
   ENEMY_SPEED_PARITY_MUL,
   HERO_ROSTER,
+  PLAYER_BASE_REGEN_PER_SEC,
+  PLAYER_CONTACT_INVULN_SEC,
+  ROAST_HEAL_AMOUNT,
   STAGE_VICTORY_TIME_SEC,
   applyPerkChoice,
   applyPlaytestCommand,
@@ -45,6 +48,8 @@ import {
   startRun,
   stepCameraFollow,
   stepSim,
+  triggerRosaryWipe,
+  type BiomeId,
 } from './index.ts';
 
 function makeInput(overrides: Partial<InputSnapshot> = {}): InputSnapshot {
@@ -957,5 +962,349 @@ describe('Wave 1 deterministic simulation', () => {
     }
     assert.equal(enforceFloorGemClusterMerge(stGem), true);
     assert.ok(stGem.gems.some((g) => g.id === 1), 'onscreen portrait gem must not be merged ahead of offscreen gems');
+  });
+
+  it('spawns the initial starting ring as swarmers strictly outside landscape and portrait viewports', () => {
+    const viewports = [
+      { width: 640, height: 360 },
+      { width: 800, height: 360 },
+      { width: 320, height: 692 },
+      { width: 320, height: 820 },
+    ] as const;
+
+    const assertOffscreen = (
+      x: number,
+      y: number,
+      px: number,
+      py: number,
+      width: number,
+      height: number,
+      label: string,
+    ) => {
+      const offX = Math.abs(x - px) >= width * 0.5 + 32;
+      const offTop = y - py <= -(height * 0.5 + 32);
+      const offBottom = y - py >= height * 0.5 + 48;
+      assert.ok(
+        offX || offTop || offBottom,
+        `${label} inside ${width}x${height} viewport at (${(x - px).toFixed(1)}, ${(y - py).toFixed(1)})`,
+      );
+    };
+
+    for (const vp of viewports) {
+      const direct = startRun('lantern_knight', createSeededRng(1001 + vp.width), 'ashwood_courtyard', vp.width, vp.height);
+      assert.equal(direct.enemies.length, UNIT_SCALE.startingSpawns);
+      for (const e of direct.enemies) {
+        assert.equal(e.category, 'swarmer', 'Minute 0 opening ring should contain swarmers only');
+        assertOffscreen(e.x, e.y, direct.player.x, direct.player.y, vp.width, vp.height, 'direct startRun');
+      }
+
+      const resized = startRun('lantern_knight', createSeededRng(2002 + vp.height), 'ashwood_courtyard');
+      setSimViewport(resized, vp.width, vp.height);
+      for (const e of resized.enemies) {
+        assertOffscreen(e.x, e.y, resized.player.x, resized.player.y, vp.width, vp.height, 'tick-0 resized startRun');
+      }
+    }
+  });
+
+  it('enforces 350ms global contact i-frames, radial non-boss pushback, Minute 0-1 chip damage, and natural regen', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    const rng = createSeededRng(5150);
+    const state = startRun('lantern_knight', rng, 'ashwood_courtyard');
+    assert.equal(state.godMode, false);
+    assert.equal(PLAYER_CONTACT_INVULN_SEC, 0.35);
+    assert.equal(PLAYER_BASE_REGEN_PER_SEC, 0.25);
+
+    const template = state.enemies[0]!;
+    assert.ok(template.contactDamage >= 3 && template.contactDamage <= 5, `Min 0 dmg=${template.contactDamage}`);
+
+    // Minute 1 spawned enemy contact damage also stays in the 3-5 chip range
+    const m1Rng = createSeededRng(5151);
+    const m1 = startRun('lantern_knight', m1Rng, 'ashwood_courtyard');
+    m1.godMode = true;
+    m1.enemies = [];
+    m1.player.weapons = [];
+    m1.elapsedSec = 65;
+    m1.wave.lastMinuteTriggered = 1;
+    m1.wave.spawnTimerSec = 0;
+    stepSim(m1, makeInput(), dt, m1Rng);
+    assert.ok(m1.enemies.length > 0);
+    for (const e of m1.enemies) {
+      assert.ok(e.contactDamage >= 3 && e.contactDamage <= 5, `Min 1 dmg=${e.contactDamage}`);
+    }
+
+    // Five overlapping swarmers deal only a single hit and are pushed radially outward
+    state.player.weapons = [];
+    const startHp = state.player.hp;
+    const overlap = Array.from({ length: 5 }, (_, idx) => ({
+      ...template,
+      id: 900 + idx,
+      prevX: idx === 0 ? 0 : Math.cos(idx) * 2,
+      prevY: idx === 0 ? 0 : Math.sin(idx) * 2,
+      x: idx === 0 ? 0 : Math.cos(idx) * 2,
+      y: idx === 0 ? 0 : Math.sin(idx) * 2,
+      kbVx: 0,
+      kbVy: 0,
+      speed: 0,
+    }));
+    state.enemies = overlap;
+    stepSim(state, makeInput(), dt, rng);
+    assert.equal(state.player.hp, startHp - template.contactDamage);
+    assert.equal(state.player.invulnSec, PLAYER_CONTACT_INVULN_SEC);
+    for (const e of overlap) {
+      assert.ok(Math.hypot(e.kbVx, e.kbVy) > 20, `expected outward radial pushback for enemy ${e.id}`);
+    }
+
+    // Remaining ~300 ms inside the i-frame window absorbs sustained contact without stacking damage
+    const afterFirstHitHp = state.player.hp;
+    for (let tick = 0; tick < 18; tick += 1) {
+      overlap[0]!.x = state.player.x;
+      overlap[0]!.y = state.player.y;
+      stepSim(state, makeInput(), dt, rng);
+    }
+    assert.equal(state.player.hp, afterFirstHitHp);
+
+    // Boss contact still respects immunity from radial pushback
+    applyPlaytestCommand(state, { type: 'spawn_boss' }, rng);
+    const boss = state.enemies.find((e) => e.category === 'boss')!;
+    boss.x = state.player.x;
+    boss.y = state.player.y;
+    boss.speed = 0;
+    boss.kbVx = 0;
+    boss.kbVy = 0;
+    state.enemies = [boss];
+    state.player.invulnSec = 0;
+    stepSim(state, makeInput(), dt, rng);
+    assert.equal(boss.kbVx, 0);
+    assert.equal(boss.kbVy, 0);
+
+    // Natural 0.25 HP/s base recovery restores +1 HP over ~4 seconds
+    state.enemies = [];
+    state.player.hp = 80;
+    state.player.regenAccum = 0;
+    for (let tick = 0; tick < 245; tick += 1) {
+      stepSim(state, makeInput(), dt, rng);
+    }
+    assert.equal(state.player.hp, 81);
+  });
+
+  it('wires packed pickup.rosary rare drop, Roast Meat healing drops, non-boss screen wipe, and per-weapon run stats', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const manifest = JSON.parse(
+      readFileSync(path.resolve(dir, '../../public/art/manifest.json'), 'utf8'),
+    ) as AtlasManifest;
+    assert.equal(hasSprite(manifest, 'pickup.rosary', 'pickup'), true);
+
+    // Seeded breakable prop drops emit both generous Roast Meat (+35 HP) and rare Rosary pickups
+    let sawRoast = false;
+    let sawRosary = false;
+    for (let seed = 1; seed <= 200 && (!sawRoast || !sawRosary); seed += 1) {
+      const pRng = createSeededRng(seed);
+      const pState = startRun('lantern_knight', pRng);
+      pState.godMode = true;
+      pState.enemies = [];
+      pState.player.hp = Math.round(pState.player.maxHp * 0.6);
+      pState.props = [
+        { id: 1, spriteKey: 'prop.crates', x: 28, y: 0, radius: 8, breakable: true, emitsFire: false, hp: 1, maxHp: 1, hitFlashSec: 0, sizePx: 16 },
+      ];
+      for (let tick = 0; tick < 30 && pState.props.length > 0; tick += 1) {
+        stepSim(pState, makeInput({ facingX: 1, facingY: 0 }), dt, pRng);
+      }
+      for (const item of pState.pickups) {
+        if (item.kind === 'roast' && item.value === ROAST_HEAL_AMOUNT) sawRoast = true;
+        if (item.kind === 'rosary' && item.spriteKey === 'pickup.rosary') sawRosary = true;
+      }
+    }
+    assert.equal(sawRoast, true, 'expected breakable props to drop Roast Meat healing pickup');
+    assert.equal(sawRosary, true, 'expected breakable props to drop rare Rosary pickup');
+
+    // Per-weapon stats record effective non-overkill damage and kills accurately
+    const rng = createSeededRng(6262);
+    const state = startRun('dusk_gunslinger', rng);
+    state.godMode = true;
+    state.player.weapons = [];
+    state.weaponStats = {};
+    grantWeaponToPlayer(state, 'homing_bolt', 1);
+    const dummy = { ...state.enemies[0]!, id: 700, x: 40, y: 0, prevX: 40, prevY: 0, hp: 20, maxHp: 20, speed: 0, chestProfile: null };
+    state.enemies = [dummy];
+    for (let tick = 0; tick < 180 && dummy.hp > 0; tick += 1) {
+      state.wave.spawnTimerSec = 999;
+      stepSim(state, makeInput({ facingX: 1, facingY: 0 }), dt, rng);
+    }
+    assert.equal(dummy.hp <= 0, true);
+    assert.deepEqual(state.weaponStats.homing_bolt, { damage: 20, kills: 1 });
+
+    // Collecting Rosary clears onscreen non-boss foes (dropping gems & elite chest) while sparing offscreen foes & bosses
+    const killsBefore = state.kills;
+    const gemsBefore = state.gems.length;
+    const onscreenSwarmer = { ...dummy, id: 701, x: 60, y: 10, prevX: 60, prevY: 10, hp: 12, maxHp: 12, category: 'swarmer' as const, xpReward: 3 };
+    const onscreenElite = { ...dummy, id: 702, x: -80, y: 20, prevX: -80, prevY: 20, hp: 50, maxHp: 50, category: 'elite' as const, isElite: true, xpReward: 30, chestProfile: 'tutorial_m01' as const };
+    const offscreenSwarmer = { ...dummy, id: 703, x: state.player.x + 620, y: 0, prevX: state.player.x + 620, prevY: 0, hp: 12, maxHp: 12, category: 'swarmer' as const };
+    state.enemies = [onscreenSwarmer, onscreenElite, offscreenSwarmer];
+    applyPlaytestCommand(state, { type: 'spawn_boss' }, rng);
+    const boss = state.enemies.find((e) => e.category === 'boss')!;
+    boss.x = state.player.x + 70;
+    boss.y = state.player.y;
+    state.player.weapons = [];
+    state.pickups.push({
+      id: 9999,
+      kind: 'rosary',
+      spriteKey: 'pickup.rosary',
+      value: 1,
+      prevX: state.player.x,
+      prevY: state.player.y,
+      x: state.player.x,
+      y: state.player.y,
+      bobOffset: 0,
+    });
+    state.wave.spawnTimerSec = 999;
+    stepSim(state, makeInput(), dt, rng);
+    assert.equal(state.kills, killsBefore + 2);
+    assert.equal(state.gems.length, gemsBefore + 2);
+    assert.equal(state.chests.length, 1);
+    assert.deepEqual(
+      state.enemies.map((e) => e.id).sort((a, b) => a - b),
+      [offscreenSwarmer.id, boss.id].sort((a, b) => a - b),
+    );
+    assert.ok(state.screenFlashSec > 0);
+    assert.ok(state.audioCues.includes('pickup_rosary'));
+    assert.deepEqual(state.weaponStats.homing_bolt, { damage: 20, kills: 1 }, 'Rosary wipe must not credit weapon kills');
+
+    // Direct helper call on a clear viewport returns 0 while keeping flash & cue active
+    state.enemies = [];
+    state.audioCues = [];
+    state.screenFlashSec = 0;
+    assert.equal(triggerRosaryWipe(state, rng), 0);
+    assert.ok(state.screenFlashSec > 0);
+    assert.ok(state.audioCues.includes('pickup_rosary'));
+
+    // Fresh run resets weapon stats cleanly
+    const fresh = startRun('lantern_knight', createSeededRng(6263));
+    assert.deepEqual(fresh.weaponStats, { arc_whip: { damage: 0, kills: 0 } });
+  });
+
+  it('survives 120s NO-GOD-MODE kiting soak (>90s alive, Lv.4+, 60+ kills) for all 4 heroes on Stage 1 and Stages 2-3', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    const scenarios: readonly { readonly heroId: (typeof HERO_ROSTER)[number]['id']; readonly biomeId: BiomeId }[] = [
+      ...HERO_ROSTER.map((hero) => ({ heroId: hero.id, biomeId: 'ashwood_courtyard' as BiomeId })),
+      { heroId: 'lantern_knight', biomeId: 'ember_sanctum' },
+      { heroId: 'lantern_knight', biomeId: 'dusk_iron_moor' },
+    ];
+
+    for (const { heroId, biomeId } of scenarios) {
+      const rng = createSeededRng(20261210);
+      const state = startRun(heroId, rng, biomeId, 640, 360);
+      assert.equal(state.godMode, false);
+
+      let guard = 0;
+      while (state.elapsedSec < 120 && guard < 120 * 60 + 200) {
+        guard += 1;
+        if (state.mode === 'level_up') {
+          applyPerkChoice(state, 0, rng);
+          continue;
+        }
+        if (state.mode === 'chest') {
+          dismissChestReveal(state, rng);
+          continue;
+        }
+        if (state.mode !== 'playing') {
+          break;
+        }
+        let cx = 0;
+        let cy = 0;
+        let weightSum = 0;
+        for (let i = 0; i < state.enemies.length; i += 1) {
+          const e = state.enemies[i]!;
+          const dx = e.x - state.player.x;
+          const dy = e.y - state.player.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 40) {
+            const w = 1 / Math.max(8, dist);
+            cx += dx * w;
+            cy += dy * w;
+            weightSum += w;
+          }
+        }
+        let moveX = 0;
+        let moveY = 0;
+        if (weightSum > 0) {
+          const len = Math.hypot(cx, cy) || 1;
+          moveX = -cx / len;
+          moveY = -cy / len;
+        } else if (state.gems.length > 0) {
+          let best = state.gems[0]!;
+          let bestDist = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < state.gems.length; i += 1) {
+            const g = state.gems[i]!;
+            const d = Math.hypot(g.x - state.player.x, g.y - state.player.y);
+            if (d < bestDist) {
+              bestDist = d;
+              best = g;
+            }
+          }
+          const inv = 1 / (bestDist || 1);
+          moveX = (best.x - state.player.x) * inv;
+          moveY = (best.y - state.player.y) * inv;
+        }
+        const moving = moveX !== 0 || moveY !== 0;
+        stepSim(
+          state,
+          makeInput({
+            moveX,
+            moveY,
+            facingX: moving ? moveX : state.player.facingX,
+            facingY: moveY,
+            source: moving ? 'keyboard' : 'none',
+          }),
+          dt,
+          rng,
+        );
+      }
+
+      assert.equal(state.godMode, false);
+      assert.ok(
+        state.elapsedSec > 90 && state.mode !== 'gameover',
+        `${heroId} on ${biomeId} died early at ${state.elapsedSec.toFixed(1)}s`,
+      );
+      assert.ok(
+        state.player.level >= 4,
+        `${heroId} on ${biomeId} reached only Lv.${state.player.level} (kills=${state.kills})`,
+      );
+      assert.ok(
+        state.kills >= 60,
+        `${heroId} on ${biomeId} achieved only ${state.kills} kills (Lv.${state.player.level})`,
+      );
+      const trackedDamage = Object.values(state.weaponStats).reduce((sum, entry) => sum + (entry?.damage ?? 0), 0);
+      assert.ok(trackedDamage > 0, `${heroId} on ${biomeId} missing per-weapon damage stats`);
+    }
+  });
+
+  it('survives at least 12s AFK on Stage 1 with GOD MODE OFF and zero upgrades across viewports', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    const runs = [
+      ...HERO_ROSTER.map((hero) => ({ heroId: hero.id, width: 640, height: 360 })),
+      { heroId: 'lantern_knight' as const, width: 320, height: 692 },
+    ];
+    for (const { heroId, width, height } of runs) {
+      const rng = createSeededRng(20261210);
+      const state = startRun(heroId, rng, 'ashwood_courtyard', width, height);
+      assert.equal(state.godMode, false);
+      for (let tick = 0; tick < 15 * 60; tick += 1) {
+        if (state.mode === 'level_up') {
+          // Dismiss without selecting an upgrade so survival cannot hinge on pausing or free perks
+          state.pendingLevelUps = 0;
+          state.perkOffers = [];
+          state.mode = 'playing';
+        }
+        stepSim(state, makeInput(), dt, rng);
+        if (state.mode === 'gameover') {
+          break;
+        }
+      }
+      assert.ok(
+        state.elapsedSec >= 12,
+        `AFK ${heroId} (${width}x${height}) died at ${state.elapsedSec.toFixed(2)}s (< 12s)`,
+      );
+    }
   });
 });

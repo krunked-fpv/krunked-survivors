@@ -42,6 +42,7 @@ import type {
   ScheduledSwarmEvent,
   SimAudioCue,
   SimState,
+  WeaponRunStats,
   WeaponSlotState,
   WorldPropEntity,
   XpGemEntity,
@@ -85,6 +86,47 @@ export const CAMERA_FOLLOW_SNAP_RATE = 30;
 /** Stage 1 base speed parity factors against `WAVE_TIMELINE` logical px/s. */
 export const ENEMY_SPEED_PARITY_MUL = 0.88;
 export const BOSS_SPEED_PARITY_MUL = 0.85;
+
+/** Player contact survivability tuning (applied without mutating frozen Wave 0 contracts). */
+export const PLAYER_CONTACT_INVULN_SEC = 0.35;
+export const PLAYER_BASE_REGEN_PER_SEC = 0.25;
+export const PLAYER_BASE_PICKUP_RADIUS_PX = 42;
+export const CONTACT_PUSHBACK_RADIUS_PX = 28;
+export const CONTACT_PUSHBACK_IMPULSE_PX = 105;
+export const ROSARY_BASE_DROP_CHANCE = 0.04;
+export const ROSARY_MAX_DROP_CHANCE = 0.07;
+export const ROSARY_FLASH_SEC = 0.32;
+export const ROAST_HEAL_AMOUNT = 35;
+
+export interface WaveOnboardingScaling {
+  readonly speedMul: number;
+  readonly hpMul: number;
+  readonly damageMul: number;
+  readonly intervalMul: number;
+}
+
+/** Smooth Minute 0-3 onboarding multipliers converging to full 1.0x oracle pacing at Minute 3+. */
+export function getWaveOnboardingScaling(elapsedSec: number): WaveOnboardingScaling {
+  if (elapsedSec < 60) {
+    return { speedMul: 0.7, hpMul: 0.85, damageMul: 0.6, intervalMul: 0.85 };
+  }
+  if (elapsedSec < 120) {
+    return { speedMul: 0.82, hpMul: 0.92, damageMul: 0.67, intervalMul: 0.88 };
+  }
+  if (elapsedSec < 180) {
+    return { speedMul: 0.9, hpMul: 1.0, damageMul: 0.9, intervalMul: 0.95 };
+  }
+  return { speedMul: 1.0, hpMul: 1.0, damageMul: 1.0, intervalMul: 1.0 };
+}
+
+function ensureWeaponStats(state: SimState, weaponId: WeaponId): WeaponRunStats {
+  let entry = state.weaponStats[weaponId];
+  if (!entry) {
+    entry = { damage: 0, kills: 0 };
+    state.weaponStats[weaponId] = entry;
+  }
+  return entry;
+}
 
 /** Fixed-step camera follow helper snapping pre-tick transform before advancing. */
 export function stepCameraFollow(
@@ -144,6 +186,26 @@ function snapshotAllMovableTransforms(state: SimState): void {
 export function setSimViewport(state: SimState, logicalWidth: number, logicalHeight: number): void {
   state.viewWidth = Number.isFinite(logicalWidth) ? Math.max(160, Math.round(logicalWidth)) : DEFAULT_VIEW_WIDTH;
   state.viewHeight = Number.isFinite(logicalHeight) ? Math.max(180, Math.round(logicalHeight)) : DEFAULT_VIEW_HEIGHT;
+  // If resized before the first simulation tick (e.g. tall portrait launch), push any opening spawn strictly offscreen.
+  if (state.tick === 0 && state.enemies.length > 0) {
+    const halfW = Math.max(160, state.viewWidth * 0.5);
+    const halfH = Math.max(180, state.viewHeight * 0.5);
+    for (let i = 0; i < state.enemies.length; i += 1) {
+      const e = state.enemies[i]!;
+      const dx = e.x - state.player.x;
+      const dy = e.y - state.player.y;
+      const offX = Math.abs(dx) >= halfW + SPAWN_MARGIN_X;
+      const offTop = dy <= -(halfH + SPAWN_MARGIN_TOP);
+      const offBottom = dy >= halfH + SPAWN_MARGIN_BOTTOM;
+      if (!offX && !offTop && !offBottom) {
+        const ang = dx === 0 && dy === 0 ? (Math.PI * 2 * i) / state.enemies.length : Math.atan2(dy, dx);
+        const pos = computeOffscreenSpawnPoint(state, ang, 8 + (i % 4) * 8);
+        e.x = pos.x;
+        e.y = pos.y;
+        snapshotPrevTransform(e);
+      }
+    }
+  }
 }
 
 /** Projects a direction angle strictly outside the active logical viewport plus sprite margin. */
@@ -272,8 +334,8 @@ function createPlayer(heroId: HeroId): PlayerState {
     durationMul: BASE_HERO_STATS.durationMul,
     luckMul: hero.luckMul,
     bonusAmount: BASE_HERO_STATS.bonusAmount,
-    regenPerSec: BASE_HERO_STATS.baseRegenPerSec,
-    pickupRadius: BASE_HERO_STATS.pickupRadiusLogicalPx,
+    regenPerSec: BASE_HERO_STATS.baseRegenPerSec + PLAYER_BASE_REGEN_PER_SEC,
+    pickupRadius: PLAYER_BASE_PICKUP_RADIUS_PX,
     cursedStrikes: hero.cursedStrikes,
     weapons: [createInitialWeaponSlot(hero.starterWeapon)],
     passives: [],
@@ -337,8 +399,8 @@ function recalcPassiveDerivedStats(state: SimState): void {
   p.luckMul = hero.luckMul + luckBonus;
   p.bonusAmount = Math.round(amountBonus);
   p.areaMul = 1 + areaBonus;
-  p.regenPerSec = BASE_HERO_STATS.baseRegenPerSec + regenBonus;
-  p.pickupRadius = BASE_HERO_STATS.pickupRadiusLogicalPx * magnetMul;
+  p.regenPerSec = BASE_HERO_STATS.baseRegenPerSec + PLAYER_BASE_REGEN_PER_SEC + regenBonus;
+  p.pickupRadius = PLAYER_BASE_PICKUP_RADIUS_PX * magnetMul;
 }
 
 function pushDamageNumber(
@@ -547,7 +609,8 @@ function spawnEnemyAt(
     isElite = true;
   }
 
-  const baseHp = Math.max(3, Math.round(wave.avgBaseHpPoints || 5));
+  const onboarding = getWaveOnboardingScaling(state.elapsedSec);
+  const baseHp = Math.max(3, Math.round((wave.avgBaseHpPoints || 5) * onboarding.hpMul));
   const maxHp = Math.max(3, Math.round(baseHp * hpMul * biome.stageHpMul));
   const baseSpd = wave.logicalSpeedPxPerSec > 0 ? wave.logicalSpeedPxPerSec : 46;
   const kbRes = Math.max(0, Math.min(1, wave.knockbackResistance + biome.stageKbResBonus));
@@ -565,8 +628,8 @@ function spawnEnemyAt(
     radius,
     hp: maxHp,
     maxHp,
-    speed: baseSpd * spdMul * biome.stageSpdMul * ENEMY_SPEED_PARITY_MUL,
-    contactDamage: Math.max(4, Math.round(wave.contactDamage || 5)),
+    speed: baseSpd * spdMul * biome.stageSpdMul * ENEMY_SPEED_PARITY_MUL * onboarding.speedMul,
+    contactDamage: Math.max(3, Math.round((wave.contactDamage || 5) * onboarding.damageMul)),
     knockbackRes: kbRes,
     xpReward: Math.max(1, Math.round(wave.avgXpReward || 1)),
     chestProfile: null,
@@ -1047,6 +1110,7 @@ export function applyPerkChoice(state: SimState, index: number, rng: SeededRng):
       }
     } else if (p.weapons.length < BASE_HERO_STATS.maxWeaponSlots) {
       p.weapons.push(createInitialWeaponSlot(wid));
+      ensureWeaponStats(state, wid);
     }
   } else if (offer.kind === 'evolution') {
     const wid = offer.targetId as WeaponId;
@@ -1204,6 +1268,7 @@ export function openChestReveal(
     const missing = ALL_WEAPON_IDS.find((wid) => !p.weapons.some((w) => w.weaponId === wid));
     if (missing && p.weapons.length < BASE_HERO_STATS.maxWeaponSlots) {
       p.weapons.push(createInitialWeaponSlot(missing));
+      ensureWeaponStats(state, missing);
       rewards.push({
         title: CORE_WEAPONS[missing].name,
         subtitle: 'ADDED TO ARSENAL',
@@ -1427,10 +1492,11 @@ export function enforceFloorGemClusterMerge(state: SimState): boolean {
 }
 
 const combatHooks: WeaponCombatHooks = {
-  damageEnemy(state, enemy, rawDamage, critChance, critMul, kbX, kbY, kbStrength, freezeSec, cursed, rng) {
+  damageEnemy(state, enemy, weaponId, rawDamage, critChance, critMul, kbX, kbY, kbStrength, freezeSec, cursed, rng) {
     if (enemy.hp <= 0) {
       return;
     }
+    const prevHp = enemy.hp;
     if (freezeSec > 0) {
       enemy.freezeSec = Math.max(enemy.freezeSec, freezeSec * (enemy.category === 'boss' ? 0.35 : 1));
     }
@@ -1439,6 +1505,10 @@ const combatHooks: WeaponCombatHooks = {
     const finalDmg = Math.max(rawDamage > 0 ? 1 : 0, Math.round(rawDamage * (isCrit ? critMul : 1)));
 
     enemy.hp -= finalDmg;
+    const weaponEntry = ensureWeaponStats(state, weaponId);
+    if (finalDmg > 0) {
+      weaponEntry.damage += Math.min(prevHp, finalDmg);
+    }
     enemy.hitFlashCrit = isCrit;
     // Set to 2 so stepEnemies (which runs later this same tick) leaves 1 full rendered tick of pure solid white
     enemy.hitWhiteTicks = 2;
@@ -1509,6 +1579,7 @@ const combatHooks: WeaponCombatHooks = {
 
     if (enemy.hp <= 0) {
       state.kills += 1;
+      weaponEntry.kills += 1;
       spawnXpGem(state, enemy.x, enemy.y, enemy.xpReward, rng);
       if (rng.nextFloat() < 0.08 * state.player.luckMul) {
         spawnPickup(state, enemy.x + 6, enemy.y, 'gold_pouch', 5 + rng.nextInt(1, 8), rng);
@@ -1596,13 +1667,17 @@ const combatHooks: WeaponCombatHooks = {
           rng,
         );
         const roll = rng.nextFloat();
-        if (state.player.hp < state.player.maxHp * 0.72 && roll < 0.34) {
-          spawnPickup(state, prop.x, prop.y, 'roast', 28, rng);
-        } else if (roll < 0.54) {
+        const rosaryChance = Math.min(ROSARY_MAX_DROP_CHANCE, ROSARY_BASE_DROP_CHANCE * state.player.luckMul);
+        const roastChance = state.player.hp < state.player.maxHp * 0.85 ? 0.44 : 0.14;
+        if (roll < rosaryChance) {
+          spawnPickup(state, prop.x, prop.y, 'rosary', 1, rng);
+        } else if (roll < rosaryChance + roastChance) {
+          spawnPickup(state, prop.x, prop.y, 'roast', ROAST_HEAL_AMOUNT, rng);
+        } else if (roll < rosaryChance + roastChance + 0.2) {
           spawnPickup(state, prop.x, prop.y, 'gold_pouch', 12, rng);
-        } else if (roll < 0.68) {
+        } else if (roll < rosaryChance + roastChance + 0.31) {
           spawnPickup(state, prop.x, prop.y, 'magnet', 1, rng);
-        } else if (roll < 0.78) {
+        } else if (roll < rosaryChance + roastChance + 0.39) {
           spawnPickup(state, prop.x, prop.y, 'stopwatch', 4, rng);
         } else {
           spawnXpGem(state, prop.x, prop.y, 6, rng);
@@ -1771,7 +1846,8 @@ function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
 
   state.wave.spawnTimerSec -= dtSec;
   if (state.wave.spawnTimerSec <= 0) {
-    const baseInterval = Math.max(0.1, wave.spawnIntervalMs / 1000);
+    const onboarding = getWaveOnboardingScaling(state.elapsedSec);
+    const baseInterval = Math.max(0.1, (wave.spawnIntervalMs / 1000) * onboarding.intervalMul);
     state.wave.spawnTimerSec = state.enemies.length < wave.minActiveCap ? baseInterval * 0.55 : baseInterval;
     if (state.enemies.length < Math.min(wave.maxActiveCap, UNIT_SCALE.globalActiveEnemyCap)) {
       const batch =
@@ -1928,12 +2004,38 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
       const pr = BASE_HERO_STATS.hitboxRadiusLogicalPx + a.radius - 2;
       if (pdx * pdx + pdy * pdy <= pr * pr) {
         player.hp = Math.max(0, player.hp - a.contactDamage);
-        player.invulnSec = BASE_HERO_STATS.contactInvulnMs / 1000;
+        player.invulnSec = PLAYER_CONTACT_INVULN_SEC;
         player.hitFlashSec = JUICE_CURVES.hitFlash.standardMs / 1000;
         state.screenShakeSec = 0.16;
         state.screenShakeMag = 2;
         emitCue(state, 'hurt');
         pushDamageNumber(state, player.x, player.y - 12, `-${a.contactDamage}`, 'crit', rng);
+        // Subtle radial knockback nudge on hugging non-boss enemies so crowds cannot stay stacked inside the hero hitbox
+        const pushRadiusSq = CONTACT_PUSHBACK_RADIUS_PX * CONTACT_PUSHBACK_RADIUS_PX;
+        for (let k = 0; k < live.length; k += 1) {
+          const other = live[k]!;
+          if (other.hp <= 0 || other.category === 'boss') {
+            continue;
+          }
+          const odx = other.x - player.x;
+          const ody = other.y - player.y;
+          const od2 = odx * odx + ody * ody;
+          if (od2 > pushRadiusSq) {
+            continue;
+          }
+          const od = Math.sqrt(od2);
+          const nx = od > 1e-4 ? odx / od : (other.id % 2 === 0 ? 1 : -1);
+          const ny = od > 1e-4 ? ody / od : 0;
+          const factor = Math.max(0.25, 1 - other.knockbackRes);
+          other.kbVx += nx * CONTACT_PUSHBACK_IMPULSE_PX * factor;
+          other.kbVy += ny * CONTACT_PUSHBACK_IMPULSE_PX * factor;
+          const kbSpeed = Math.hypot(other.kbVx, other.kbVy);
+          if (kbSpeed > MAX_KNOCKBACK_SPEED_PX) {
+            const clampScale = MAX_KNOCKBACK_SPEED_PX / kbSpeed;
+            other.kbVx *= clampScale;
+            other.kbVy *= clampScale;
+          }
+        }
         if (player.hp <= 0) {
           state.mode = 'gameover';
           return;
@@ -1941,6 +2043,63 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
       }
     }
   }
+}
+
+/** Wipes all living non-boss enemies inside the active viewport and triggers the silver Rosary flash. */
+export function triggerRosaryWipe(state: SimState, rng: SeededRng): number {
+  const px = state.player.x;
+  const py = state.player.y;
+  const halfW = Math.max(160, state.viewWidth * 0.5) + 16;
+  const halfH = Math.max(180, state.viewHeight * 0.5) + 16;
+  const remaining: EnemyEntity[] = [];
+  let wiped = 0;
+
+  for (let i = 0; i < state.enemies.length; i += 1) {
+    const e = state.enemies[i]!;
+    const onScreen = Math.abs(e.x - px) <= halfW && Math.abs(e.y - py) <= halfH;
+    if (e.hp > 0 && e.category !== 'boss' && onScreen) {
+      e.hp = 0;
+      wiped += 1;
+      state.kills += 1;
+      spawnXpGem(state, e.x, e.y, e.xpReward, rng);
+      if (e.chestProfile) {
+        spawnChestAt(state, e.x, e.y, e.chestProfile, null, rng);
+      }
+      pushPixelBurst(state, e.x, e.y - 6, 4, [PALETTE.textPrimary, PALETTE.accentFrost], 24, 68, 0.28, rng);
+      continue;
+    }
+    remaining.push(e);
+  }
+
+  state.enemies = remaining;
+  enforceFloorGemClusterMerge(state);
+  state.screenFlashSec = ROSARY_FLASH_SEC;
+  state.screenFlashColor = PALETTE.textPrimary;
+  state.screenShakeSec = Math.max(state.screenShakeSec, 0.22);
+  state.screenShakeMag = Math.max(state.screenShakeMag, 3);
+  state.particles.push({
+    prevX: px,
+    prevY: py - 4,
+    x: px,
+    y: py - 4,
+    vx: 0,
+    vy: 0,
+    size: 1,
+    color: PALETTE.textPrimary,
+    prevAgeSec: 0,
+    ageSec: 0,
+    lifetimeSec: 0.34,
+    kind: 'ring',
+    spriteKey: null,
+    maxRadius: Math.round(Math.hypot(halfW, halfH)),
+  });
+  state.bannerText = 'ROSARY PURGE!';
+  state.bannerTimerSec = 1.6;
+  emitCue(state, 'pickup_rosary');
+  if (wiped > 0) {
+    emitCue(state, 'kill');
+  }
+  return wiped;
 }
 
 function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
@@ -2037,6 +2196,8 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
         state.bannerText = 'TIME FROZEN!';
         state.bannerTimerSec = 1.4;
         emitCue(state, 'pickup_stopwatch');
+      } else if (item.kind === 'rosary') {
+        triggerRosaryWipe(state, rng);
       }
       continue;
     }
@@ -2162,6 +2323,7 @@ export function grantWeaponToPlayer(state: SimState, weaponId: WeaponId, level =
   slot.level = clampedLv;
   slot.cooldownSec = 0.02;
   state.player.weapons.push(slot);
+  ensureWeaponStats(state, weaponId);
   return slot;
 }
 
@@ -2218,6 +2380,9 @@ export function createInitialState(
     godMode: false,
     screenShakeSec: 0,
     screenShakeMag: 0,
+    screenFlashSec: 0,
+    screenFlashColor: PALETTE.textPrimary,
+    weaponStats: {},
     bannerText: '',
     bannerTimerSec: 0,
     camera: { prevX: 0, prevY: 0, x: 0, y: 0 },
@@ -2251,6 +2416,10 @@ export function createInitialState(
     lastStateHash: '00000000',
     mergedGemEvents: 0,
   };
+  const starter = state.player.weapons[0];
+  if (starter) {
+    ensureWeaponStats(state, starter.weaponId);
+  }
   seedBiomeProps(state, 0, 0);
   state.lastStateHash = computeStateHash(state);
   return state;
@@ -2260,19 +2429,20 @@ export function startRun(
   heroId: HeroId,
   rng: SeededRng,
   biomeId: BiomeId = 'ashwood_courtyard',
+  viewWidth = DEFAULT_VIEW_WIDTH,
+  viewHeight = DEFAULT_VIEW_HEIGHT,
 ): SimState {
   const state = createInitialState(heroId, rng.seed, biomeId);
+  setSimViewport(state, viewWidth, viewHeight);
   const biome = getBiomeById(biomeId);
   state.mode = 'playing';
   state.bannerText = biome.name.toUpperCase();
   state.bannerTimerSec = 2.4;
 
-  // Immediate dramatic starting ring per UNIT_SCALE.startingSpawns (10)
+  // Starting ring of Minute 0 swarmers anchored strictly outside the active viewport perimeter
   for (let i = 0; i < UNIT_SCALE.startingSpawns; i += 1) {
     const ang = (Math.PI * 2 * i) / UNIT_SCALE.startingSpawns + (rng.nextFloat() - 0.5) * 0.25;
-    const dist = 148 + rng.nextFloat() * 62;
-    const arch: EnemyArchetype = i % 4 === 0 ? 'standard' : 'swarmer';
-    spawnEnemyByArchetype(state, arch, ang, dist, rng);
+    spawnEnemyOffscreen(state, 'swarmer', ang, 8 + rng.nextFloat() * 34, rng);
   }
   state.rngState = rng.getState();
   state.lastStateHash = computeStateHash(state);
@@ -2418,6 +2588,9 @@ export function stepSim(
   }
   if (state.screenShakeSec > 0) {
     state.screenShakeSec = Math.max(0, state.screenShakeSec - dtSec);
+  }
+  if (state.screenFlashSec > 0) {
+    state.screenFlashSec = Math.max(0, state.screenFlashSec - dtSec);
   }
 
   // Rolling 1-second hit-stop freeze budget

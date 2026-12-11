@@ -8,6 +8,7 @@ import {
 } from '../contracts/index.ts';
 import { drawAtlasSprite, type LoadedAtlas, type SpriteVariant } from '../assets/atlas.ts';
 import {
+  ROSARY_FLASH_SEC,
   WALKABLE_TILE_SIZE,
   getBiomeById,
   getHeroById,
@@ -1394,11 +1395,17 @@ export function renderFrame(
       draw: () => {
         drawContactShadow(ctx, sx, sy + 1, 9, 3, scale);
         const variant: SpriteVariant = p.hitFlashSec > 0 ? 'flash_white' : 'base';
+        const blinkDim = p.invulnSec > 0 && p.hitFlashSec <= 0 && Math.floor(p.invulnSec * 24) % 2 === 0;
+        const prevAlpha = ctx.globalAlpha;
+        if (blinkDim) {
+          ctx.globalAlpha = prevAlpha * 0.42;
+        }
         drawAtlasSprite(ctx, atlas, hero.spriteKey, 'hero', sx, sy + bob, {
           flipX: !p.faceRight,
           variant,
           backingScale: scale,
         });
+        ctx.globalAlpha = prevAlpha;
         const bw = 22;
         const bx = sx - bw / 2;
         const by = sy + 5;
@@ -1456,6 +1463,15 @@ export function renderFrame(
 
   // 7. Ambient biome drifting motes & pixel-stepped atmospheric mood vignette
   drawBiomeForegroundAtmosphere(ctx, biome.id, qCamX, qCamY, W, H, state.tick, animTimeSec);
+
+  if (state.screenFlashSec > 0) {
+    const prevAlpha = ctx.globalAlpha;
+    const ratio = Math.min(1, state.screenFlashSec / ROSARY_FLASH_SEC);
+    ctx.globalAlpha = ratio * 0.72;
+    ctx.fillStyle = state.screenFlashColor;
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = prevAlpha;
+  }
 
   const snapshot: RenderInterpolationSnapshot = {
     tick: state.tick,

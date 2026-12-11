@@ -185,7 +185,7 @@ function launchHeroRun(heroId: HeroId, biomeId?: BiomeId, seed?: number): void {
   const chosenBiome = biomeId ?? overlays.getSelectedBiome();
   const nextSeed = seed ?? ((state.seed + 7919) >>> 0);
   rng = createSeededRng(nextSeed);
-  state = startRun(heroId, rng, chosenBiome);
+  state = startRun(heroId, rng, chosenBiome, viewport.logicalWidth, viewport.logicalHeight);
   overlays.setSelectedHero(heroId);
   overlays.setSelectedBiome(chosenBiome);
   accumulatorSec = 0;

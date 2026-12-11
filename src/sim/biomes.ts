@@ -161,7 +161,7 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
     heavyWardenSpriteKey: 'enemy.ashwood_necrolord',
     heavyWardenName: 'Ashwood Necrolord',
     swarmers: [
-      { spriteKey: 'enemy.bat', name: 'Cinder Bat', hpMul: 1.08, spdMul: 1.07 },
+      { spriteKey: 'enemy.bat', name: 'Cinder Bat', hpMul: 1.08, spdMul: 1.05 },
       { spriteKey: 'enemy.spider', name: 'Vault Weaver', hpMul: 1.05, spdMul: 0.98 },
     ],
     standards: [
@@ -231,12 +231,12 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
     heavyWardenSpriteKey: 'enemy.cathedral_warden',
     heavyWardenName: 'Cathedral Warden',
     swarmers: [
-      { spriteKey: 'enemy.rat', name: 'Moor Rat', hpMul: 1.05, spdMul: 1.08 },
-      { spriteKey: 'enemy.spider', name: 'Briar Spider', hpMul: 1.08, spdMul: 1.02 },
-      { spriteKey: 'enemy.bat', name: 'Blood Bat', hpMul: 1.04, spdMul: 1.12 },
+      { spriteKey: 'enemy.rat', name: 'Moor Rat', hpMul: 1.05, spdMul: 1.04 },
+      { spriteKey: 'enemy.spider', name: 'Briar Spider', hpMul: 1.08, spdMul: 1.0 },
+      { spriteKey: 'enemy.bat', name: 'Blood Bat', hpMul: 1.04, spdMul: 1.08 },
     ],
     standards: [
-      { spriteKey: 'enemy.bone_hound', name: 'Ashen Hound', hpMul: 1.14, spdMul: 1.24 },
+      { spriteKey: 'enemy.bone_hound', name: 'Ashen Hound', hpMul: 1.14, spdMul: 1.16 },
       { spriteKey: 'enemy.ghoul', name: 'Moor Ghoul', hpMul: 1.22, spdMul: 1.04 },
       { spriteKey: 'enemy.wraith', name: 'Crimson Wraith', hpMul: 1.06, spdMul: 1.15 },
       { spriteKey: 'enemy.halberd_guard', name: 'Iron Watchman', hpMul: 1.34, spdMul: 0.94 },

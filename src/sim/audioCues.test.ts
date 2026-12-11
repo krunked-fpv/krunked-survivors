@@ -149,6 +149,7 @@ describe('sim audio cues', () => {
       roast: 'pickup_meat',
       magnet: 'pickup_magnet',
       stopwatch: 'pickup_stopwatch',
+      rosary: 'pickup_rosary',
     };
     for (const [kind, cue] of Object.entries(expected) as [PickupKind, SimAudioCue][]) {
       const run = quietRun();

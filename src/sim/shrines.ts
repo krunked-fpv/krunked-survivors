@@ -26,7 +26,6 @@ export const SHRINE_DEFAULT_CRIT_MULTIPLIER = 1.5;
 export const SHRINE_NEARBY_TARGET_COUNT = 3;
 export const SHRINE_SPAWN_MIN_DIST_PX = 800;
 export const SHRINE_SPAWN_MAX_DIST_PX = 1280;
-export const SHRINE_MAX_TRACKED = 64;
 
 export interface ShrineBlessingDefinition {
   readonly id: ShrineBlessingId;

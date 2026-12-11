@@ -256,6 +256,73 @@ describe('Runic Shrines', () => {
     assert.equal(state.shrines[0]!.charging, false);
   });
 
+  it('retains spent shrines and landmark spacing after streaming more than 64 shrines and backtracking', () => {
+    const rng = createSeededRng(2027);
+    const state = startRun('lantern_knight', rng, 'ashwood_courtyard');
+    state.enemies = [];
+    state.player.weapons = [];
+    state.godMode = true;
+    state.wave.spawnTimerSec = 999;
+    state.wave.propSpawnTimerSec = 999;
+    state.wave.periodicRingTimerSec = 999;
+
+    const first = state.shrines[0]!;
+    const initialSnapshot = state.shrines.map((s) => ({ id: s.id, x: s.x, y: s.y }));
+    first.chargeProgress = 1;
+    state.player.x = first.x + 20;
+    state.player.y = first.y;
+    stepSim(state, IDLE, DT, rng);
+    assert.equal(state.mode, 'shrine_blessing');
+    assert.equal(applyShrineBlessingChoice(state, 0, rng), true);
+    assert.equal(first.spent, true);
+    for (const s of state.shrines) {
+      s.spent = true;
+    }
+
+    // Stream far past the former 64-shrine tracking cap.
+    for (let step = 1; step <= 80 && state.shrines.length <= 80; step += 1) {
+      state.player.x = step * 900;
+      state.player.y = (step % 2) * 450;
+      maintainRunicShrines(state);
+    }
+    assert.ok(state.shrines.length > 80, `expected > 80 tracked shrines, got ${state.shrines.length}`);
+
+    // Backtrack to the origin and trigger shrine maintenance around the spent opening landmarks.
+    state.player.x = 0;
+    state.player.y = 0;
+    maintainRunicShrines(state);
+    state.player.x = first.x + 20;
+    state.player.y = first.y;
+    maintainRunicShrines(state);
+
+    for (const orig of initialSnapshot) {
+      const retained = state.shrines.find((s) => s.id === orig.id);
+      assert.ok(retained, `initial shrine ${orig.id} was evicted`);
+      assert.equal(retained.x, orig.x);
+      assert.equal(retained.y, orig.y);
+      assert.equal(retained.spent, true);
+    }
+
+    // Confirm every pair across the entire run still satisfies minimum spacing.
+    for (let i = 0; i < state.shrines.length; i += 1) {
+      for (let j = i + 1; j < state.shrines.length; j += 1) {
+        const a = state.shrines[i]!;
+        const b = state.shrines[j]!;
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        assert.ok(
+          dist >= SHRINE_MIN_SPACING_PX,
+          `shrines ${a.id} & ${b.id} violated spacing after backtracking: ${dist.toFixed(1)}px`,
+        );
+      }
+    }
+
+    // Standing in the returned-to spent shrine still does not reactivate it.
+    for (let t = 0; t < 180; t += 1) {
+      stepSim(state, IDLE, DT, rng);
+      assert.equal(state.mode, 'playing');
+    }
+  });
+
   it('applies and stacks all 7 permanent Runic Shrine blessings cleanly', () => {
     assert.equal(SHRINE_BLESSING_ROSTER.length, 7);
 

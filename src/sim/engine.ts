@@ -38,7 +38,6 @@ import {
   SHRINE_DEFAULT_CRIT_MULTIPLIER,
   SHRINE_FIRST_MAX_DIST_PX,
   SHRINE_FIRST_MIN_DIST_PX,
-  SHRINE_MAX_TRACKED,
   SHRINE_MIN_SPACING_PX,
   SHRINE_NEARBY_TARGET_COUNT,
   SHRINE_PEDESTAL_RADIUS_PX,
@@ -972,22 +971,8 @@ function pushRunicShrine(state: SimState, rawX: number, rawY: number): RunicShri
     spent: false,
   };
   state.nextShrineId += 1;
+  // Retain all shrines spawned during a run so spent state and landmark spacing stay permanent when backtracking.
   state.shrines.push(shrine);
-  if (state.shrines.length > SHRINE_MAX_TRACKED) {
-    const px = state.player.x;
-    const py = state.player.y;
-    let farIdx = 0;
-    let farDistSq = -1;
-    for (let i = 0; i < state.shrines.length - 1; i += 1) {
-      const s = state.shrines[i]!;
-      const d2 = (s.x - px) * (s.x - px) + (s.y - py) * (s.y - py);
-      if (d2 > farDistSq) {
-        farDistSq = d2;
-        farIdx = i;
-      }
-    }
-    state.shrines.splice(farIdx, 1);
-  }
   return shrine;
 }
 

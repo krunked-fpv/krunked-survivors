@@ -74,9 +74,10 @@ export const STAGE_VICTORY_TIME_SEC = UNIT_SCALE.stageTimeLimitSec;
 
 const RING_ENCIRCLEMENT_COUNT = 16;
 const PERIODIC_RING_FIRST_SEC = 148;
-const PERIODIC_RING_INTERVAL_SEC = 42;
+const PERIODIC_RING_INTERVAL_SEC = 28;
 const PERIODIC_RING_DURATION_SEC = 24;
-const RING_MEMBER_SPEED_MUL = 1.0;
+const RING_MEMBER_SPEED_MUL = 1.18;
+const PERIODIC_RING_HP_MUL = 1.65;
 const SWARM_RUSH_PACK_SIZE = 6;
 const TIMED_SURGE_PACK_SIZE = 12;
 const SWARM_TIMER_EPS = 1e-9;
@@ -1991,6 +1992,8 @@ function stepPeriodicEncirclement(state: SimState, dtSec: number, rng: SeededRng
   for (let k = 0; k < count && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
     const ang = (Math.PI * 2 * k) / count;
     const spawned = spawnEnemyOffscreen(state, archetype, ang, 12, rng);
+    spawned.hp *= PERIODIC_RING_HP_MUL;
+    spawned.maxHp = spawned.hp;
     spawned.despawnSec = PERIODIC_RING_DURATION_SEC;
     spawned.isRingMember = true;
   }

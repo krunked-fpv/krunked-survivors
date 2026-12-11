@@ -1588,40 +1588,71 @@ describe('Wave 1 deterministic simulation', () => {
       assert.ok(st.elapsedSec >= 10 && st.elapsedSec < 40, `AFK ${hero.id} died at ${st.elapsedSec.toFixed(2)}s`);
     }
 
-    // 2. Unfocused Soup AFK Fail Test: scatter picks across Lv 1-2 weapons until 02:30, then stop -> dies within 40s
+    // 2. Unfocused Soup AFK Fail Test: acquire exactly 6 distinct Lv 1-2 weapons by 02:30, then stop -> dies within 40s
+    const pickSoupOffer = (offers: ReturnType<typeof rollPerkOffers>): number => {
+      let bestIdx = 0;
+      let bestScore = Number.NEGATIVE_INFINITY;
+      offers.forEach((o, idx) => {
+        const isDouble = o.gilded && o.gildedBonus?.kind === 'double_level';
+        const nextLv = o.currentLevel + (isDouble ? 2 : 1);
+        let s = 0;
+        if (o.kind === 'weapon' && o.currentLevel === 0) s = isDouble ? 95 : 120;
+        else if (o.kind === 'weapon' && nextLv <= 2) s = 70;
+        else if (o.kind === 'passive') s = 40 - o.currentLevel * 6;
+        else s = -100 - nextLv * 10;
+        if (o.gilded) s -= 20;
+        if (s > bestScore) {
+          bestScore = s;
+          bestIdx = idx;
+        }
+      });
+      return bestIdx;
+    };
+    // First two deterministic seeds >= 1 per hero that naturally fill all 6 weapon slots at unevolved Lv 1-2 by 02:30
+    const naturalSoupSeeds: Readonly<Record<(typeof HERO_ROSTER)[number]['id'], readonly number[]>> = {
+      lantern_knight: [12, 14],
+      dusk_gunslinger: [8, 10],
+      plague_alchemist: [2, 4],
+      hollow_reaper: [6, 9],
+    };
     for (const hero of HERO_ROSTER) {
-      const rng = createSeededRng(20261210);
-      const st = startRun(hero.id, rng, 'ashwood_courtyard', 640, 360);
-      let reachedStop = false;
-      while (st.elapsedSec < 190 && st.mode !== 'gameover') {
-        if (st.mode === 'level_up') {
-          let bestIdx = 0;
-          let bestScore = Number.NEGATIVE_INFINITY;
-          st.perkOffers.forEach((o, idx) => {
-            let s = 0;
-            if (o.kind === 'weapon' && o.currentLevel === 0) s = 100 + rng.nextFloat() * 10;
-            else if (o.kind === 'weapon' && o.currentLevel === 1) s = 70 + rng.nextFloat() * 10;
-            else if (o.kind === 'weapon') s = 20 - o.currentLevel * 8;
-            else if (o.kind === 'passive') s = 40 - o.currentLevel * 6;
-            if (o.gilded) s -= 15;
-            if (s > bestScore) {
-              bestScore = s;
-              bestIdx = idx;
-            }
-          });
-          applyPerkChoice(st, bestIdx, rng);
-          continue;
+      for (const seed of naturalSoupSeeds[hero.id]) {
+        const rng = createSeededRng(seed);
+        const st = startRun(hero.id, rng, 'ashwood_courtyard', 640, 360);
+        let reachedStop = false;
+        let stopWeapons: Array<{ weaponId: WeaponId; level: number; evolvedId: string | null }> = [];
+        while (st.elapsedSec < 190 && st.mode !== 'gameover') {
+          if (st.mode === 'level_up') {
+            applyPerkChoice(st, pickSoupOffer(st.perkOffers), rng);
+            continue;
+          }
+          if (st.mode === 'chest') {
+            dismissChestReveal(st, rng);
+            continue;
+          }
+          if (!reachedStop && st.elapsedSec >= 150) {
+            reachedStop = true;
+            stopWeapons = st.player.weapons.map((w) => ({
+              weaponId: w.weaponId,
+              level: w.level,
+              evolvedId: w.evolvedId,
+            }));
+          }
+          stepSim(st, reachedStop ? makeInput() : steerKite(st, false), dt, rng);
         }
-        if (st.mode === 'chest') {
-          dismissChestReveal(st, rng);
-          continue;
-        }
-        if (st.elapsedSec >= 150) reachedStop = true;
-        stepSim(st, reachedStop ? makeInput() : steerKite(st, false), dt, rng);
+        assert.equal(reachedStop, true, `soup ${hero.id}#${seed} failed to reach 02:30 (died at ${st.elapsedSec.toFixed(1)}s)`);
+        assert.equal(
+          new Set(stopWeapons.map((w) => w.weaponId)).size,
+          6,
+          `soup ${hero.id}#${seed} held ${stopWeapons.length} distinct weapons at 02:30 (${stopWeapons.map((w) => `${w.weaponId}:${w.level}`).join(', ')})`,
+        );
+        assert.ok(
+          stopWeapons.every((w) => w.level >= 1 && w.level <= 2 && w.evolvedId === null),
+          `soup ${hero.id}#${seed} weapons must all be unevolved Lv 1-2 at 02:30 (${stopWeapons.map((w) => `${w.weaponId}:${w.level}`).join(', ')})`,
+        );
+        assert.equal(st.mode, 'gameover', `soup ${hero.id}#${seed} survived > 40s AFK past 02:30`);
+        assert.ok(st.elapsedSec - 150 < 40, `soup ${hero.id}#${seed} took ${(st.elapsedSec - 150).toFixed(2)}s to die AFK`);
       }
-      assert.equal(reachedStop, true, `soup ${hero.id} failed to reach 02:30 (died at ${st.elapsedSec.toFixed(1)}s)`);
-      assert.equal(st.mode, 'gameover', `soup ${hero.id} survived > 40s AFK past 02:30`);
-      assert.ok(st.elapsedSec - 150 < 40, `soup ${hero.id} took ${(st.elapsedSec - 150).toFixed(2)}s to die AFK`);
     }
 
     // 3. Opening Pacing Rail: all 4 heroes actively kite past 03:00 and reach Lv.2 at >= 00:16

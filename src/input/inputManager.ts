@@ -46,7 +46,15 @@ export function createInputManager(
 ): InputManager {
   const heldKeys = new Set<string>();
   let thumbstick: TouchThumbstickState = INITIAL_TOUCH_THUMBSTICK;
+  let pendingTouch: TouchThumbstickState | null = null;
+  const overlayTouchPointerIds = new Set<number>();
   let gamepadBaseline: GamepadDriftBaseline = INITIAL_GAMEPAD_BASELINE;
+  let activeGamepadIndex: number | null = null;
+  let calibAnchorX = 0;
+  let calibAnchorY = 0;
+  let calibSumX = 0;
+  let calibSumY = 0;
+  let calibCount = 0;
   let lastSource: InputSource = 'none';
   let lastFacing: Point2D = { x: 1, y: 0 };
 
@@ -109,6 +117,69 @@ export function createInputManager(
       return true;
     }
     return false;
+  }
+
+  function sampleThumbstick(stick: TouchThumbstickState): Point2D {
+    const dx = stick.currentX - stick.originX;
+    const dy = stick.currentY - stick.originY;
+    const maxR = INPUT_CONTRACT.touch.outerRadiusCssPx;
+    return applyRadialDeadzone(dx / maxR, dy / maxR, INPUT_CONTRACT.touch.deadzoneRatio);
+  }
+
+  function resetGamepadCalibration(nextBaseline: GamepadDriftBaseline = INITIAL_GAMEPAD_BASELINE): void {
+    gamepadBaseline = nextBaseline;
+    calibAnchorX = 0;
+    calibAnchorY = 0;
+    calibSumX = 0;
+    calibSumY = 0;
+    calibCount = 0;
+  }
+
+  function updateGamepadCalibration(rawX: number, rawY: number): void {
+    if (!INPUT_CONTRACT.gamepad.driftGuardEnabled || gamepadBaseline.calibrated) {
+      return;
+    }
+    const maxOffset = Math.min(
+      INPUT_CONTRACT.gamepad.maxRestingAxisOffset,
+      INPUT_CONTRACT.gamepad.deadzone,
+    );
+    const rawMag = Math.hypot(rawX, rawY);
+    // Wait until the stick settles radially inside the resting band so held diagonals never poison calibration.
+    if (!Number.isFinite(rawMag) || rawMag > maxOffset) {
+      calibCount = 0;
+      calibSumX = 0;
+      calibSumY = 0;
+      return;
+    }
+    const epsilon = INPUT_CONTRACT.gamepad.driftRecenterEpsilon;
+    if (calibCount === 0 || Math.hypot(rawX - calibAnchorX, rawY - calibAnchorY) > epsilon) {
+      calibAnchorX = rawX;
+      calibAnchorY = rawY;
+      calibSumX = rawX;
+      calibSumY = rawY;
+      calibCount = 1;
+    } else {
+      calibSumX += rawX;
+      calibSumY += rawY;
+      calibCount += 1;
+    }
+    if (calibCount >= INPUT_CONTRACT.gamepad.driftCalibrationFrames) {
+      let avgX = calibSumX / calibCount;
+      let avgY = calibSumY / calibCount;
+      const avgMag = Math.hypot(avgX, avgY);
+      if (avgMag > maxOffset && avgMag > 0) {
+        const scale = maxOffset / avgMag;
+        avgX *= scale;
+        avgY *= scale;
+      }
+      const axisLimit = INPUT_CONTRACT.gamepad.maxRestingAxisOffset;
+      if (Math.abs(avgX) > axisLimit) avgX = Math.sign(avgX) * axisLimit;
+      if (Math.abs(avgY) > axisLimit) avgY = Math.sign(avgY) * axisLimit;
+      gamepadBaseline = captureGamepadDriftBaseline(avgX, avgY);
+      calibCount = 0;
+      calibSumX = 0;
+      calibSumY = 0;
+    }
   }
 
   function isInsidePauseChip(logical: Point2D): boolean {
@@ -183,16 +254,35 @@ export function createInputManager(
     callbacks.onFirstGesture();
     if (event.pointerType === 'touch') {
       if (handleCornerTripleTap(event.clientX, event.clientY)) {
+        overlayTouchPointerIds.add(event.pointerId);
         event.preventDefault();
         return;
       }
-      if (callbacks.isOverlayTarget(event.target) || !callbacks.isGameplayActive()) {
+      if (callbacks.isOverlayTarget(event.target)) {
+        overlayTouchPointerIds.add(event.pointerId);
+        return;
+      }
+      if (!callbacks.isGameplayActive()) {
+        if (!thumbstick.active && !pendingTouch) {
+          pendingTouch = {
+            active: true,
+            pointerId: event.pointerId,
+            originX: event.clientX,
+            originY: event.clientY,
+            currentX: event.clientX,
+            currentY: event.clientY,
+          };
+        }
         return;
       }
       const logical = clientToLogical(event.clientX, event.clientY);
       if (isInsidePauseChip(logical)) {
+        overlayTouchPointerIds.add(event.pointerId);
         event.preventDefault();
         callbacks.onTogglePause();
+        return;
+      }
+      if (thumbstick.active && thumbstick.pointerId !== event.pointerId) {
         return;
       }
       event.preventDefault();
@@ -203,6 +293,7 @@ export function createInputManager(
           // Ignore synthetic pointer events without an active OS capture pointer
         }
       }
+      pendingTouch = null;
       thumbstick = {
         active: true,
         pointerId: event.pointerId,
@@ -232,15 +323,50 @@ export function createInputManager(
 
   const onPointerMove = (event: PointerEvent): void => {
     if (event.pointerType === 'touch') {
-      if (!thumbstick.active || thumbstick.pointerId !== event.pointerId) {
+      if (overlayTouchPointerIds.has(event.pointerId)) {
+        return;
+      }
+      if (thumbstick.active) {
+        if (thumbstick.pointerId !== event.pointerId) {
+          return;
+        }
+        if (callbacks.isGameplayActive()) {
+          event.preventDefault();
+        }
+        thumbstick = {
+          ...thumbstick,
+          currentX: event.clientX,
+          currentY: event.clientY,
+        };
+        return;
+      }
+      if (pendingTouch && pendingTouch.pointerId === event.pointerId) {
+        pendingTouch = {
+          ...pendingTouch,
+          currentX: event.clientX,
+          currentY: event.clientY,
+        };
+        if (callbacks.isGameplayActive() && !callbacks.isOverlayTarget(event.target)) {
+          event.preventDefault();
+          thumbstick = pendingTouch;
+          pendingTouch = null;
+          lastSource = 'touch';
+        }
+        return;
+      }
+      if (!callbacks.isGameplayActive() || callbacks.isOverlayTarget(event.target)) {
         return;
       }
       event.preventDefault();
       thumbstick = {
-        ...thumbstick,
+        active: true,
+        pointerId: event.pointerId,
+        originX: event.clientX,
+        originY: event.clientY,
         currentX: event.clientX,
         currentY: event.clientY,
       };
+      lastSource = 'touch';
       return;
     }
     if (event.pointerType === 'mouse') {
@@ -268,8 +394,14 @@ export function createInputManager(
   };
 
   const onPointerRelease = (event: PointerEvent): void => {
-    if (event.pointerType === 'touch' && thumbstick.pointerId === event.pointerId) {
-      thumbstick = INITIAL_TOUCH_THUMBSTICK;
+    if (event.pointerType === 'touch') {
+      overlayTouchPointerIds.delete(event.pointerId);
+      if (thumbstick.pointerId === event.pointerId) {
+        thumbstick = INITIAL_TOUCH_THUMBSTICK;
+      }
+      if (pendingTouch?.pointerId === event.pointerId) {
+        pendingTouch = null;
+      }
     } else if (event.pointerType === 'mouse') {
       mouseDown = false;
     }
@@ -282,6 +414,9 @@ export function createInputManager(
   const onBlur = (): void => {
     heldKeys.clear();
     mouseDown = false;
+    thumbstick = INITIAL_TOUCH_THUMBSTICK;
+    pendingTouch = null;
+    overlayTouchPointerIds.clear();
     restoreAfterInterrupt();
   };
 
@@ -290,14 +425,25 @@ export function createInputManager(
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    thumbstick = INITIAL_TOUCH_THUMBSTICK;
     mouseDown = false;
     const prevSource = lastSource;
     const restored = createRestoredInputState(heldKeys, lastFacing, INITIAL_GAMEPAD_BASELINE);
-    gamepadBaseline = restored.gamepadBaseline;
+    resetGamepadCalibration(restored.gamepadBaseline);
+    if (!thumbstick.active && pendingTouch && callbacks.isGameplayActive()) {
+      thumbstick = pendingTouch;
+      pendingTouch = null;
+    }
     lastFacing = { x: restored.facingX, y: restored.facingY };
     if (restored.source === 'keyboard') {
       lastSource = 'keyboard';
+      mouseMovedFresh = false;
+    } else if (thumbstick.active && callbacks.isGameplayActive()) {
+      // Preserve an active playfield thumb drag so touch recovers immediately on frame 1 after F9/pause closes
+      const stickMove = sampleThumbstick(thumbstick);
+      if (stickMove.x !== 0 || stickMove.y !== 0) {
+        lastFacing = stickMove;
+      }
+      lastSource = 'touch';
       mouseMovedFresh = false;
     } else if (prevSource === 'mouse' && mouseClient && callbacks.isGameplayActive()) {
       // Immediately keep live mouse control warm on frame 1 after F9/pause closes
@@ -319,6 +465,8 @@ export function createInputManager(
     const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
     const primary = Array.from(pads).find((pad): pad is Gamepad => pad !== null && pad.connected);
     if (!primary) {
+      activeGamepadIndex = null;
+      resetGamepadCalibration();
       prevPadConfirm = false;
       prevPadCancel = false;
       prevPadStart = false;
@@ -327,11 +475,14 @@ export function createInputManager(
       return { move: { x: 0, y: 0 }, active: false };
     }
 
+    if (primary.index !== activeGamepadIndex) {
+      activeGamepadIndex = primary.index;
+      resetGamepadCalibration();
+    }
+
     const rawX = primary.axes[INPUT_CONTRACT.gamepad.leftStickXAxis] ?? 0;
     const rawY = primary.axes[INPUT_CONTRACT.gamepad.leftStickYAxis] ?? 0;
-    if (!gamepadBaseline.calibrated) {
-      gamepadBaseline = captureGamepadDriftBaseline(rawX, rawY);
-    }
+    updateGamepadCalibration(rawX, rawY);
 
     const startDown = Boolean(primary.buttons[9]?.pressed);
     const confirmDown = Boolean(primary.buttons[0]?.pressed);
@@ -404,10 +555,7 @@ export function createInputManager(
     }
 
     if (thumbstick.active) {
-      const dx = thumbstick.currentX - thumbstick.originX;
-      const dy = thumbstick.currentY - thumbstick.originY;
-      const maxR = INPUT_CONTRACT.touch.outerRadiusCssPx;
-      const clamped = applyRadialDeadzone(dx / maxR, dy / maxR, INPUT_CONTRACT.touch.deadzoneRatio);
+      const clamped = sampleThumbstick(thumbstick);
       const moving = clamped.x !== 0 || clamped.y !== 0;
       if (moving) {
         lastFacing = clamped;
@@ -486,13 +634,20 @@ export function createInputManager(
     };
   }
 
+  const onGlobalPointerDown = (event: PointerEvent): void => {
+    callbacks.onFirstGesture();
+    if (event.pointerType === 'touch' && callbacks.isOverlayTarget(event.target)) {
+      overlayTouchPointerIds.add(event.pointerId);
+    }
+  };
+
   const onGlobalFirstGesture = (): void => {
     callbacks.onFirstGesture();
   };
 
   window.addEventListener('keydown', onKeyDown, { passive: false });
   window.addEventListener('keyup', onKeyUp);
-  window.addEventListener('pointerdown', onGlobalFirstGesture, { capture: true, passive: true });
+  window.addEventListener('pointerdown', onGlobalPointerDown, { capture: true, passive: true });
   window.addEventListener('touchstart', onGlobalFirstGesture, { capture: true, passive: true });
   viewportEl.addEventListener('pointerdown', onPointerDown, { passive: false });
   window.addEventListener('pointermove', onPointerMove, { passive: false });
@@ -520,7 +675,7 @@ export function createInputManager(
     destroy() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('pointerdown', onGlobalFirstGesture, { capture: true });
+      window.removeEventListener('pointerdown', onGlobalPointerDown, { capture: true });
       window.removeEventListener('touchstart', onGlobalFirstGesture, { capture: true });
       viewportEl.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);

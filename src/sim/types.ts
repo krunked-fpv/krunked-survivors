@@ -283,6 +283,8 @@ export interface SimState {
   seed: number;
   rngState: number;
   elapsedSec: number;
+  viewWidth: number;
+  viewHeight: number;
   heroId: HeroId;
   biomeId: BiomeId;
   nextEntityId: number;

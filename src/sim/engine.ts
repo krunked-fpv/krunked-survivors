@@ -47,8 +47,47 @@ import { stepProjectiles, stepWeapons, type WeaponCombatHooks } from './weapons.
 const MAX_DAMAGE_NUMBERS = 96;
 const MAX_PARTICLES = 220;
 const SPATIAL_CELL_PX = 28;
+const DEFAULT_VIEW_WIDTH = 640;
+const DEFAULT_VIEW_HEIGHT = 360;
+const SPAWN_MARGIN_X = 40;
+const SPAWN_MARGIN_TOP = 36;
+const SPAWN_MARGIN_BOTTOM = 52;
 const ALL_WEAPON_IDS: readonly WeaponId[] = Object.keys(CORE_WEAPONS) as WeaponId[];
 const ALL_PASSIVE_IDS: readonly PassiveId[] = Object.keys(PASSIVE_RELICS) as PassiveId[];
+
+/**
+ * Active stage victory clock in seconds (`11:00`), strictly under the 12-minute
+ * (`720s`) runtime cap while keeping frozen `UNIT_SCALE.stageTimeLimitSec` intact.
+ */
+export const STAGE_VICTORY_TIME_SEC = Math.min(UNIT_SCALE.stageTimeLimitSec, 660);
+
+/** Updates the logical viewport bounds used for aspect-adaptive offscreen spawning. */
+export function setSimViewport(state: SimState, logicalWidth: number, logicalHeight: number): void {
+  state.viewWidth = Number.isFinite(logicalWidth) ? Math.max(160, Math.round(logicalWidth)) : DEFAULT_VIEW_WIDTH;
+  state.viewHeight = Number.isFinite(logicalHeight) ? Math.max(180, Math.round(logicalHeight)) : DEFAULT_VIEW_HEIGHT;
+}
+
+/** Projects a direction angle strictly outside the active logical viewport plus sprite margin. */
+export function computeOffscreenSpawnPoint(
+  state: Readonly<Pick<SimState, 'player' | 'viewWidth' | 'viewHeight'>>,
+  angle: number,
+  extraDist = 0,
+): { readonly x: number; readonly y: number } {
+  const halfW = Math.max(160, state.viewWidth * 0.5);
+  const halfH = Math.max(180, state.viewHeight * 0.5);
+  const pad = Math.max(0, extraDist);
+  const dx = Math.cos(angle);
+  const dy = Math.sin(angle);
+  const boundX = halfW + SPAWN_MARGIN_X + pad;
+  const boundY = (dy >= 0 ? halfH + SPAWN_MARGIN_BOTTOM : halfH + SPAWN_MARGIN_TOP) + pad;
+  const tx = Math.abs(dx) > 1e-6 ? boundX / Math.abs(dx) : Number.POSITIVE_INFINITY;
+  const ty = Math.abs(dy) > 1e-6 ? boundY / Math.abs(dy) : Number.POSITIVE_INFINITY;
+  const t = Math.min(tx, ty);
+  return {
+    x: state.player.x + dx * t,
+    y: state.player.y + dy * t,
+  };
+}
 
 function findPairedWeaponForPassive(passiveId: PassiveId): WeaponId | null {
   for (let i = 0; i < ALL_WEAPON_IDS.length; i += 1) {
@@ -346,17 +385,15 @@ export function spawnChestAt(
   });
 }
 
-function spawnEnemyByArchetype(
+function spawnEnemyAt(
   state: SimState,
   archetype: EnemyArchetype,
-  angle: number,
-  distance: number,
+  x: number,
+  y: number,
   rng: SeededRng,
 ): EnemyEntity {
   const wave = getWaveForTimeSec(state.elapsedSec);
   const biome = getBiomeById(state.biomeId);
-  const x = state.player.x + Math.cos(angle) * distance;
-  const y = state.player.y + Math.sin(angle) * distance * 0.68;
 
   let spriteKey = 'enemy.bat';
   let category: EnemyTierCategory = 'swarmer';
@@ -427,6 +464,29 @@ function spawnEnemyByArchetype(
   return enemy;
 }
 
+function spawnEnemyByArchetype(
+  state: SimState,
+  archetype: EnemyArchetype,
+  angle: number,
+  distance: number,
+  rng: SeededRng,
+): EnemyEntity {
+  const x = state.player.x + Math.cos(angle) * distance;
+  const y = state.player.y + Math.sin(angle) * distance * 0.68;
+  return spawnEnemyAt(state, archetype, x, y, rng);
+}
+
+function spawnEnemyOffscreen(
+  state: SimState,
+  archetype: EnemyArchetype,
+  angle: number,
+  extraDist: number,
+  rng: SeededRng,
+): EnemyEntity {
+  const pos = computeOffscreenSpawnPoint(state, angle, extraDist);
+  return spawnEnemyAt(state, archetype, pos.x, pos.y, rng);
+}
+
 export function spawnBossEntity(
   state: SimState,
   role: BossRole,
@@ -438,12 +498,14 @@ export function spawnBossEntity(
   xpReward: number,
   chestProfile: ChestProfileId | null,
   rng: SeededRng,
+  offscreen = false,
 ): EnemyEntity {
   const biome = getBiomeById(state.biomeId);
   const ang = rng.nextFloat() * Math.PI * 2;
   const dist = 175;
-  const x = state.player.x + Math.cos(ang) * dist;
-  const y = state.player.y + Math.sin(ang) * dist * 0.56;
+  const offPos = offscreen ? computeOffscreenSpawnPoint(state, ang, 16) : null;
+  const x = offPos ? offPos.x : state.player.x + Math.cos(ang) * dist;
+  const y = offPos ? offPos.y : state.player.y + Math.sin(ang) * dist * 0.56;
 
   let spriteKey = biome.bossSpriteKey;
   let category: EnemyTierCategory = 'boss';
@@ -1375,7 +1437,8 @@ const combatHooks: WeaponCombatHooks = {
 
 function triggerMinuteMilestones(state: SimState, minute: number, rng: SeededRng): void {
   const wave = getWaveForTimeSec(minute * 60);
-  if (minute > 0 && minute < 30) {
+  const victoryMinute = Math.floor(STAGE_VICTORY_TIME_SEC / 60);
+  if (minute > 0 && minute < victoryMinute) {
     state.bannerText = `MINUTE ${String(minute).padStart(2, '0')} HORDE`;
     state.bannerTimerSec = 2.0;
   }
@@ -1392,6 +1455,7 @@ function triggerMinuteMilestones(state: SimState, minute: number, rng: SeededRng
       spec.xpReward,
       wave.chestProfileId,
       rng,
+      true,
     );
   }
   for (let i = 0; i < wave.swarmEvents.length; i += 1) {
@@ -1401,7 +1465,7 @@ function triggerMinuteMilestones(state: SimState, minute: number, rng: SeededRng
       const arch = wave.archetypeMix[0] ?? 'standard';
       for (let k = 0; k < ringCount && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
         const ang = (Math.PI * 2 * k) / ringCount;
-        spawnEnemyByArchetype(state, arch, ang, 178, rng);
+        spawnEnemyOffscreen(state, arch, ang, 12, rng);
       }
     } else if (ev.kind === 'swarm_rush') {
       state.wave.rushRemaining = Math.min(36, state.wave.rushRemaining + 10);
@@ -1411,8 +1475,9 @@ function triggerMinuteMilestones(state: SimState, minute: number, rng: SeededRng
 }
 
 function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
-  const minute = Math.min(30, Math.floor(state.elapsedSec / 60));
-  if (minute > state.wave.lastMinuteTriggered) {
+  const maxWaveMinute = Math.min(30, Math.floor(STAGE_VICTORY_TIME_SEC / 60));
+  const minute = Math.min(maxWaveMinute, Math.floor(state.elapsedSec / 60));
+  if (minute > state.wave.lastMinuteTriggered && minute * 60 < STAGE_VICTORY_TIME_SEC) {
     state.wave.lastMinuteTriggered = minute;
     triggerMinuteMilestones(state, minute, rng);
   }
@@ -1429,7 +1494,7 @@ function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
       state.wave.rushTimerSec = 0.14;
       state.wave.rushRemaining -= 1;
       const ang = rng.nextFloat() * Math.PI * 2;
-      spawnEnemyByArchetype(state, mix[0]!, ang, 295 + rng.nextFloat() * 48, rng);
+      spawnEnemyOffscreen(state, mix[0]!, ang, rng.nextFloat() * 44, rng);
     }
   }
 
@@ -1442,7 +1507,7 @@ function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
       for (let b = 0; b < batch && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; b += 1) {
         const arch = mix[rng.nextInt(0, mix.length)]!;
         const ang = rng.nextFloat() * Math.PI * 2;
-        spawnEnemyByArchetype(state, arch, ang, 290 + rng.nextFloat() * 62, rng);
+        spawnEnemyOffscreen(state, arch, ang, rng.nextFloat() * 52, rng);
       }
     }
   }
@@ -1471,11 +1536,16 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
     const dy = player.y - e.y;
     const dist = Math.hypot(dx, dy) || 1;
 
-    // Recycle stragglers very far behind player back onto perimeter
-    if (dist > 520 && e.category !== 'boss') {
+    // Recycle stragglers very far behind player back onto the offscreen viewport perimeter
+    const recycleDist = Math.hypot(
+      Math.max(160, state.viewWidth * 0.5) + 140,
+      Math.max(180, state.viewHeight * 0.5) + 140,
+    );
+    if (dist > recycleDist && e.category !== 'boss') {
       const wrapAng = rng.nextFloat() * Math.PI * 2;
-      e.x = player.x + Math.cos(wrapAng) * 320;
-      e.y = player.y + Math.sin(wrapAng) * 200;
+      const wrapPos = computeOffscreenSpawnPoint(state, wrapAng, 20 + rng.nextFloat() * 28);
+      e.x = wrapPos.x;
+      e.y = wrapPos.y;
       snapshotPrevTransform(e);
       live.push(e);
       continue;
@@ -1830,6 +1900,8 @@ export function createInitialState(
     seed,
     rngState: seed >>> 0,
     elapsedSec: 0,
+    viewWidth: DEFAULT_VIEW_WIDTH,
+    viewHeight: DEFAULT_VIEW_HEIGHT,
     heroId,
     biomeId,
     nextEntityId: 1,
@@ -1924,17 +1996,20 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
       }
       break;
     case 'warp_minute': {
-      const targetSec = Math.min(UNIT_SCALE.stageTimeLimitSec, Math.max(0, state.elapsedSec + cmd.deltaMinutes * 60));
+      const targetSec = Math.min(STAGE_VICTORY_TIME_SEC, Math.max(0, state.elapsedSec + cmd.deltaMinutes * 60));
       state.elapsedSec = targetSec;
-      const minute = Math.min(30, Math.floor(state.elapsedSec / 60));
+      const maxWaveMinute = Math.min(30, Math.floor(STAGE_VICTORY_TIME_SEC / 60));
+      const minute = Math.min(maxWaveMinute, Math.floor(state.elapsedSec / 60));
       state.wave.lastMinuteTriggered = minute;
-      triggerMinuteMilestones(state, minute, rng);
-      // Populate wave pack around player so warp feels instant
-      const wave = getWaveForTimeSec(state.elapsedSec);
-      const arch = wave.archetypeMix[0] ?? 'standard';
-      for (let i = 0; i < 8 && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; i += 1) {
-        const ang = (Math.PI * 2 * i) / 8 + rng.nextFloat() * 0.2;
-        spawnEnemyByArchetype(state, arch, ang, 145 + rng.nextFloat() * 42, rng);
+      if (targetSec < STAGE_VICTORY_TIME_SEC) {
+        triggerMinuteMilestones(state, minute, rng);
+        // Populate wave pack around player so warp feels instant
+        const wave = getWaveForTimeSec(state.elapsedSec);
+        const arch = wave.archetypeMix[0] ?? 'standard';
+        for (let i = 0; i < 8 && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; i += 1) {
+          const ang = (Math.PI * 2 * i) / 8 + rng.nextFloat() * 0.2;
+          spawnEnemyByArchetype(state, arch, ang, 145 + rng.nextFloat() * 42, rng);
+        }
       }
       break;
     }
@@ -2149,7 +2224,7 @@ export function stepSim(
   }
   stepCosmetics(state, dtSec);
 
-  if (state.mode === 'playing' && state.elapsedSec >= UNIT_SCALE.stageTimeLimitSec + 30) {
+  if (state.mode === 'playing' && state.elapsedSec >= STAGE_VICTORY_TIME_SEC) {
     state.mode = 'victory';
   }
 

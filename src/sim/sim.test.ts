@@ -12,6 +12,7 @@ import {
   INITIAL_TOUCH_THUMBSTICK,
   JUICE_CURVES,
   PASSIVE_RELICS,
+  UNIT_SCALE,
   hasSprite,
   isDisallowedGrassGreenHex,
   type AtlasManifest,
@@ -22,8 +23,10 @@ import {
 import {
   BIOME_ROSTER,
   HERO_ROSTER,
+  STAGE_VICTORY_TIME_SEC,
   applyPerkChoice,
   applyPlaytestCommand,
+  computeOffscreenSpawnPoint,
   computeStateHash,
   createSeededRng,
   dismissChestReveal,
@@ -33,6 +36,7 @@ import {
   isWalkableTileCell,
   openChestReveal,
   rollPerkOffers,
+  setSimViewport,
   startRun,
   stepSim,
 } from './index.ts';
@@ -430,5 +434,130 @@ describe('Wave 1 deterministic simulation', () => {
     applyPlaytestCommand(state, { type: 'spawn_evolution_chest', count: 5 }, rng);
     assert.equal(state.chests.length, 1);
     assert.equal(state.chests[0]?.spriteKey, 'chest.arcane');
+  });
+
+  it('reaches victory strictly under 12 minutes without mutating the frozen contract limit', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    assert.equal(UNIT_SCALE.stageTimeLimitSec, 1800);
+    assert.ok(STAGE_VICTORY_TIME_SEC > 600 && STAGE_VICTORY_TIME_SEC < 720);
+
+    const rng = createSeededRng(1212);
+    const state = startRun('lantern_knight', rng);
+    state.godMode = true;
+    state.elapsedSec = STAGE_VICTORY_TIME_SEC - dt * 0.5;
+    state.wave.lastMinuteTriggered = Math.floor(state.elapsedSec / 60);
+
+    stepSim(state, makeInput(), dt, rng);
+    assert.equal(state.mode, 'victory');
+    assert.ok(state.elapsedSec < 720, `expected victory elapsedSec < 720, got ${state.elapsedSec}`);
+
+    const warpRng = createSeededRng(1313);
+    const warpState = startRun('lantern_knight', warpRng);
+    applyPlaytestCommand(warpState, { type: 'warp_minute', deltaMinutes: 20 }, warpRng);
+    assert.equal(warpState.elapsedSec, STAGE_VICTORY_TIME_SEC);
+  });
+
+  it('spawns periodic enemies, rushes, rings, and recycled stragglers outside landscape and portrait viewports', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    const viewports = [
+      { width: 640, height: 360 },
+      { width: 800, height: 360 },
+      { width: 320, height: 692 },
+      { width: 320, height: 820 },
+    ] as const;
+
+    const assertStrictlyOffscreen = (
+      x: number,
+      y: number,
+      px: number,
+      py: number,
+      width: number,
+      height: number,
+      label: string,
+    ) => {
+      const halfW = width * 0.5;
+      const halfH = height * 0.5;
+      const offX = Math.abs(x - px) >= halfW + 16;
+      const offTop = y - py <= -(halfH + 16);
+      const offBottom = y - py >= halfH + 32;
+      assert.ok(
+        offX || offTop || offBottom,
+        `${label} spawned inside ${width}x${height} viewport at offset (${(x - px).toFixed(1)}, ${(y - py).toFixed(1)})`,
+      );
+    };
+
+    for (const vp of viewports) {
+      const rng = createSeededRng(4400 + vp.width + vp.height);
+      const state = startRun('lantern_knight', rng);
+      setSimViewport(state, vp.width, vp.height);
+      state.godMode = true;
+      state.enemies = [];
+      state.player.weapons = [];
+      state.wave.rushRemaining = 12;
+      state.wave.rushTimerSec = 0;
+
+      // Dense angular sweep on helper
+      for (let i = 0; i < 64; i += 1) {
+        const ang = (Math.PI * 2 * i) / 64;
+        const pos = computeOffscreenSpawnPoint(state, ang, 0);
+        assertStrictlyOffscreen(pos.x, pos.y, state.player.x, state.player.y, vp.width, vp.height, 'perimeter helper');
+      }
+
+      // Live stepSpawning for ordinary waves + swarm rush
+      const seen = new Set<number>();
+      for (let t = 0; t < 240; t += 1) {
+        stepSim(state, makeInput(), dt, rng);
+        for (const enemy of state.enemies) {
+          if (!seen.has(enemy.id)) {
+            seen.add(enemy.id);
+            assertStrictlyOffscreen(
+              enemy.prevX,
+              enemy.prevY,
+              state.player.x,
+              state.player.y,
+              vp.width,
+              vp.height,
+              'stepSpawning enemy',
+            );
+          }
+        }
+      }
+      assert.ok(seen.size >= 16, `expected >=16 spawned enemies for ${vp.width}x${vp.height}, got ${seen.size}`);
+
+      // Minute 5 ring encirclement and milestone boss also enter strictly from offscreen
+      state.enemies = [];
+      state.elapsedSec = 300 - dt * 0.5;
+      state.wave.lastMinuteTriggered = 4;
+      stepSim(state, makeInput(), dt, rng);
+      assert.ok(state.enemies.length >= 16, `expected minute-5 encirclement + boss for ${vp.width}x${vp.height}`);
+      for (const enemy of state.enemies) {
+        assertStrictlyOffscreen(
+          enemy.prevX,
+          enemy.prevY,
+          state.player.x,
+          state.player.y,
+          vp.width,
+          vp.height,
+          `minute-5 ${enemy.category}`,
+        );
+      }
+
+      // Straggler recycle wraps strictly offscreen without teleporting into view
+      const straggler = state.enemies.find((e) => e.category !== 'boss')!;
+      straggler.x = state.player.x + vp.width + vp.height + 500;
+      straggler.y = state.player.y;
+      straggler.prevX = straggler.x;
+      straggler.prevY = straggler.y;
+      stepSim(state, makeInput(), dt, rng);
+      assertStrictlyOffscreen(
+        straggler.x,
+        straggler.y,
+        state.player.x,
+        state.player.y,
+        vp.width,
+        vp.height,
+        'recycled straggler',
+      );
+    }
   });
 });

@@ -23,6 +23,7 @@ import {
   grantPassiveToPlayer,
   grantWeaponToPlayer,
   openChestReveal,
+  setSimViewport,
   setTitleBiome,
   startRun,
   stepSim,
@@ -105,6 +106,7 @@ function resizeCanvas(): void {
   const vw = Math.max(1, viewportEl.clientWidth || window.innerWidth);
   const vh = Math.max(1, viewportEl.clientHeight || window.innerHeight);
   viewport = computeAdaptiveViewport(vw, vh, window.devicePixelRatio || 1, readSafeAreaInsetsCss());
+  setSimViewport(state, viewport.logicalWidth, viewport.logicalHeight);
 
   canvasElement.width = viewport.logicalWidth * viewport.backingScale;
   canvasElement.height = viewport.logicalHeight * viewport.backingScale;

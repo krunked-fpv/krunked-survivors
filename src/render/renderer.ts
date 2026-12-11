@@ -1494,7 +1494,8 @@ export function renderFrame(
     projectiles: renderedProjectiles,
   };
 
-  if (state.mode === 'title') {
+  // The run summary is a full-screen moment: no live HUD ghosting behind its headline
+  if (state.mode === 'title' || state.mode === 'gameover' || state.mode === 'victory') {
     return snapshot;
   }
 

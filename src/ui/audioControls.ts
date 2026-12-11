@@ -11,7 +11,8 @@ export interface AudioControlRow {
   update(settings: AudioSettings): void;
 }
 
-const PIP_COUNT = 3;
+/** Meter segments per volume bar; each of the three tap levels lights another third. */
+const PIP_COUNT = 9;
 
 function levelButton(action: string, label: string): string {
   return `
@@ -21,19 +22,19 @@ function levelButton(action: string, label: string): string {
     </button>`;
 }
 
-/** Three thumb-sized buttons: mute, music level, SFX level. Safe to re-parent between menus. */
+/** Three thumb-sized buttons: music level, SFX level, mute. Safe to re-parent between menus. */
 export function createAudioControlRow(callbacks: AudioControlCallbacks): AudioControlRow {
   const element = document.createElement('div');
   element.className = 'audio-row';
   element.setAttribute('role', 'group');
   element.setAttribute('aria-label', 'Audio controls');
   element.innerHTML = `
+    ${levelButton('music', 'MUSIC')}
+    ${levelButton('sfx', 'SFX')}
     <button type="button" class="audio-btn" data-audio="mute">
       <span class="audio-label">SOUND</span>
       <span class="audio-state"></span>
     </button>
-    ${levelButton('music', 'MUSIC')}
-    ${levelButton('sfx', 'SFX')}
   `;
   const muteBtn = element.querySelector('[data-audio="mute"]') as HTMLButtonElement;
   const muteState = element.querySelector('.audio-state') as HTMLElement;
@@ -55,7 +56,7 @@ export function createAudioControlRow(callbacks: AudioControlCallbacks): AudioCo
     const lit = Math.ceil(level * PIP_COUNT - 0.01);
     btn.querySelectorAll('i').forEach((pip, i) => pip.classList.toggle('is-lit', i < lit));
     btn.classList.toggle('is-off', level <= 0);
-    btn.setAttribute('aria-label', `${name} level ${level <= 0 ? 'off' : `${lit} of ${PIP_COUNT}`}`);
+    btn.setAttribute('aria-label', `${name} volume ${level <= 0 ? 'off' : `${Math.round(level * 100)}%`}`);
   };
 
   return {

@@ -4,7 +4,7 @@
  * Zero blurry system monospace inside the frozen 480x270 1x canvas.
  */
 
-const GLYPHS: Readonly<Record<string, readonly string[]>> = {
+export const PIXEL_GLYPHS: Readonly<Record<string, readonly string[]>> = {
   '0': ['0110', '1001', '1011', '1101', '1001', '0110'],
   '1': ['010', '110', '010', '010', '010', '111'],
   '2': ['0110', '1001', '0010', '0100', '1000', '1111'],
@@ -56,6 +56,13 @@ const GLYPHS: Readonly<Record<string, readonly string[]>> = {
   '[': ['11', '10', '10', '10', '10', '11'],
   ']': ['11', '01', '01', '01', '01', '11'],
   '|': ['1', '1', '1', '1', '1', '1'],
+  '&': ['01100', '10010', '01100', '10101', '10010', '01101'],
+  "'": ['1', '1', '0', '0', '0', '0'],
+  '#': ['01010', '11111', '01010', '01010', '11111', '01010'],
+  '?': ['1110', '0001', '0110', '0100', '0000', '0100'],
+  '=': ['000', '111', '000', '111', '000', '000'],
+  '*': ['000', '101', '010', '101', '000', '000'],
+  '·': ['00', '00', '11', '11', '00', '00'],
   ' ': ['00', '00', '00', '00', '00', '00'],
 };
 
@@ -81,7 +88,7 @@ export function measurePixelText(text: string, scale = 1): number {
   let width = 0;
   for (let i = 0; i < upper.length; i += 1) {
     const ch = upper[i]!;
-    const glyph = GLYPHS[ch] ?? GLYPHS[' ']!;
+    const glyph = PIXEL_GLYPHS[ch] ?? PIXEL_GLYPHS[' ']!;
     width += (glyph[0]?.length ?? 2) * s;
     if (i + 1 < upper.length) {
       width += s;
@@ -144,7 +151,7 @@ export function drawPixelText(
 
     let cursorX = ox;
     for (let i = 0; i < upper.length; i += 1) {
-      const glyph = GLYPHS[upper[i]!] ?? GLYPHS[' ']!;
+      const glyph = PIXEL_GLYPHS[upper[i]!] ?? PIXEL_GLYPHS[' ']!;
       const gw = glyph[0]?.length ?? 2;
       for (let row = 0; row < glyph.length; row += 1) {
         const line = glyph[row]!;
@@ -190,7 +197,7 @@ export function drawPixelText(
     ctx.fillStyle = options.color;
     let cursorX = startX;
     for (let i = 0; i < upper.length; i += 1) {
-      const glyph = GLYPHS[upper[i]!] ?? GLYPHS[' ']!;
+      const glyph = PIXEL_GLYPHS[upper[i]!] ?? PIXEL_GLYPHS[' ']!;
       const gw = glyph[0]?.length ?? 2;
       for (let row = 0; row < glyph.length; row += 1) {
         const line = glyph[row]!;

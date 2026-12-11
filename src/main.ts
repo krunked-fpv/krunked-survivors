@@ -35,6 +35,11 @@ import {
 import { createAudioControlRow } from './ui/audioControls.ts';
 import { createOverlayController } from './ui/overlays.ts';
 import { createPlaytestDrawer } from './ui/PlaytestDrawer.ts';
+import { installPixelTypeface } from './ui/pixelTypeface.ts';
+import { installChrome } from './ui/uiChrome.ts';
+
+installPixelTypeface();
+installChrome();
 
 const rawViewport = document.getElementById('viewport');
 const rawCanvas = document.getElementById('game-canvas');

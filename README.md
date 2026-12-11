@@ -157,6 +157,11 @@ Per repository policy (`*.md` ignored except `!README.md`), `README.md` is the c
   - **Mix (`mixer.ts`):** menus duck and muffle the music; master runs through a compressor and a soft limiter that tops out at 0.97. Hiding the tab suspends the context.
   - **Controls:** `SND` HUD chip, Pause row, and an `F9` mute toggle, persisted under `localStorage['krunked.audio.v1']`. `python scripts/verify-audio.py` (after `npm run build`) measures the rendered signal and drives every control in real Chromium.
 - **Multi-Device Controls & `F9` Playtest Drawer (`src/input/`, `src/ui/`):** WASD/Arrows, live mouse aim + drag follow, dynamic floating touch thumbstick (`touch-action: none`, `viewport-fit=cover`, CSS safe-area insets, responsive portrait deck & triple-tap top-right drawer toggle), Gamepad API (`0.22` radial deadzone + clamped `0.18` resting-axis drift calibration + menu nav), collapsible `src/ui/PlaytestDrawer.ts` (`F9`), mandatory frame-1 input restoration on `F9`/pause close, and `window.__KRUNKED_DEBUG__` test bridge.
+- **Gothic-Arcade Menus (`src/ui/`, styles in `src/ui/menus.css`):** every menu sits on a 2 CSS px art grid (one arena pixel at 1280x720). No image, font file, or CDN: all chrome is drawn at boot.
+  - **Type:** `pixelTypeface.ts` compiles the HUD's bitmap glyphs into an in-memory TrueType font, so set DOM text at multiples of 8px. `displayType.ts` strikes the blackletter headlines on canvas.
+  - **Chrome:** `uiChrome.ts` bakes the 9-slice frames, stone, and dithered vignettes; `tintChrome(el, hex)` recolors one element's frame.
+  - **Logic:** `menuModel.ts` is pure and unit-tested (stat chips, evolution badge, damage ledger). `overlays.ts` only builds DOM, and `bindNav()` gives each screen one selection shared by keyboard, gamepad, mouse, and Tab.
+  - **Check:** `python scripts/verify-menus.py` (after `npm run build`) drives every menu with real keyboard, mouse, touch, and gamepad input, asserts fit and 48px targets on Desktop, iPhone, and Tesla, and saves shots under `%TEMP%/krunked-qa-menus/`.
 
 ## Top-5 Scope-vs-Quality Trap List
 

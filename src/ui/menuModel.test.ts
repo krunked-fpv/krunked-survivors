@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { CORE_WEAPONS, PASSIVE_RELICS, type PassiveId, type WeaponId } from '../contracts/index.ts';
+import { HERO_ROSTER, createSeededRng, rollPerkOffers, startRun, type PerkOffer } from '../sim/index.ts';
+import { describePerk, formatClock, formatCount, heroBadges, summarizeWeapons, toStatChips } from './menuModel.ts';
+
+const WEAPON_IDS = Object.keys(CORE_WEAPONS) as WeaponId[];
+const PASSIVE_IDS = Object.keys(PASSIVE_RELICS) as PassiveId[];
+
+/** Every offer the real sim can roll across many builds. */
+function rollEveryOffer(): PerkOffer[] {
+  const seen = new Map<string, PerkOffer>();
+  for (let seed = 1; seed <= 600; seed += 1) {
+    const rng = createSeededRng(seed);
+    const state = startRun(HERO_ROSTER[seed % HERO_ROSTER.length]!.id, rng);
+    const maxed = seed % 5 === 0;
+    const take = maxed ? 6 : seed % 6;
+    state.player.weapons = WEAPON_IDS.map((_, i) => WEAPON_IDS[(i + seed) % WEAPON_IDS.length]!)
+      .slice(0, Math.max(1, take))
+      .map((weaponId, i) => ({
+        ...state.player.weapons[0]!,
+        weaponId,
+        level: maxed ? 8 : 1 + ((seed + i) % 8),
+        evolvedId: seed % 7 === 0 ? CORE_WEAPONS[weaponId].evolutionId : null,
+      }));
+    state.player.passives = PASSIVE_IDS.map((_, i) => PASSIVE_IDS[(i + seed) % PASSIVE_IDS.length]!)
+      .slice(0, take)
+      .map((passiveId, i) => {
+        const max = PASSIVE_RELICS[passiveId].maxLevel;
+        return { passiveId, level: maxed ? max : 1 + ((seed + i) % max) };
+      });
+    for (const offer of rollPerkOffers(state, rng)) {
+      seen.set(`${offer.id}:${offer.currentLevel}:${offer.synergyTag}:${offer.deltaLines.join('|')}`, offer);
+    }
+  }
+  return [...seen.values()];
+}
+
+describe('perk cards', () => {
+  it('puts a readable stat chip on every offer the sim can roll', () => {
+    const offers = rollEveryOffer();
+    assert.deepEqual([...new Set(offers.map((o) => o.kind))].sort(), ['evolution', 'gold_heal', 'passive', 'weapon']);
+    for (const offer of offers) {
+      const model = describePerk(offer);
+      const where = `${offer.id} ${offer.deltaLines.join(' | ')}`;
+      assert.ok(model.chips.length > 0, `no chips: ${where}`);
+      for (const chip of model.chips) {
+        assert.match(chip, /\d/, where);
+        assert.ok(chip.length <= 18, `chip "${chip}" is too long: ${where}`);
+      }
+      if (model.pips) {
+        assert.ok(model.pips.filled >= 0 && model.pips.filled < model.pips.max, `pips ${JSON.stringify(model.pips)}: ${where}`);
+      } else {
+        assert.equal(offer.kind, 'gold_heal');
+      }
+    }
+  });
+
+  it('names the paired weapon exactly when the sim flags an evolution as ready', () => {
+    const ready = rollEveryOffer().filter((o) => o.synergyTag?.startsWith('EVO READY') && o.kind !== 'evolution');
+    assert.ok(ready.length > 0);
+    for (const offer of ready) {
+      const { synergy } = describePerk(offer);
+      const weapon = WEAPON_IDS.map((id) => CORE_WEAPONS[id]).find((w) => w.id === offer.targetId || w.pairedPassiveId === offer.targetId)!;
+      assert.equal(synergy?.ready, true);
+      assert.equal(synergy.label, 'EVOLUTION READY');
+      assert.ok(synergy.detail.startsWith(weapon.name.toUpperCase()), synergy.detail);
+    }
+  });
+
+  it('leads each gain with its number', () => {
+    assert.deepEqual(toStatChips('DMG +5 (15)'), ['+5 DMG']);
+    assert.deepEqual(toStatChips('AREA +10%'), ['+10% AREA']);
+    assert.deepEqual(toStatChips('CD -150MS'), ['-0.15S COOLDOWN']);
+    assert.deepEqual(toStatChips('CD 4.50S'), ['4.5S COOLDOWN']);
+    assert.deepEqual(toStatChips('DMG 15  AMT 2'), ['15 DMG', '2 PROJ']);
+    assert.deepEqual(toStatChips('HEAL +30 HP'), ['+30 HP']);
+    assert.deepEqual(toStatChips('RESTORE VIGOR'), []);
+  });
+});
+
+describe('hero badges', () => {
+  it('splits every roster stat tag into two value and label pairs', () => {
+    for (const hero of HERO_ROSTER) {
+      const badges = heroBadges(hero);
+      assert.equal(badges.length, 2, hero.id);
+      for (const badge of badges) assert.ok(/\d/.test(badge.value) && badge.label.length > 0, hero.statTag);
+    }
+  });
+});
+
+describe('run ledger', () => {
+  function ledgerState() {
+    const state = startRun('lantern_knight', createSeededRng(7));
+    const slot = state.player.weapons[0]!;
+    state.player.weapons = [
+      { ...slot, weaponId: 'arc_whip', level: 2, evolvedId: CORE_WEAPONS.arc_whip.evolutionId },
+      { ...slot, weaponId: 'frost_nova', level: 4, evolvedId: null },
+      { ...slot, weaponId: 'homing_bolt', level: 3, evolvedId: null },
+    ];
+    return state;
+  }
+
+  it('ranks weapons by damage with meters relative to the best', () => {
+    const state = ledgerState();
+    state.weaponStats = { arc_whip: { damage: 250, kills: 4 }, homing_bolt: { damage: 750, kills: 9 } };
+    const rows = summarizeWeapons(state);
+    assert.deepEqual(rows.map((r) => [r.weaponId, r.kills]), [['homing_bolt', 9], ['arc_whip', 4], ['frost_nova', 0]]);
+    assert.deepEqual(rows.map((r) => r.meter), [1, 250 / 750, 0]);
+    assert.deepEqual(rows.map((r) => r.share), [0.75, 0.25, 0]);
+  });
+
+  it('shows an evolved weapon under its evolved name and icon', () => {
+    const row = summarizeWeapons(ledgerState()).find((r) => r.weaponId === 'arc_whip')!;
+    assert.equal(row.name, 'Crimson Lash');
+    assert.equal(row.iconKey, 'icon.evo.crimson_lash');
+  });
+
+  it('marks only damage-free weapons as control, and survives a run with no hits', () => {
+    const rows = summarizeWeapons(ledgerState());
+    assert.deepEqual(rows.filter((r) => r.control).map((r) => r.weaponId), ['frost_nova']);
+    for (const row of rows) assert.ok(Number.isFinite(row.meter) && Number.isFinite(row.share));
+  });
+});
+
+describe('formatting', () => {
+  it('keeps counts exact below ten thousand and compact above', () => {
+    assert.deepEqual([0, 950, 7733, 9999, 10_000, 48_240, 999_949, 1_250_000].map(formatCount), [
+      '0', '950', '7733', '9999', '10.0K', '48.2K', '999.9K', '1.3M',
+    ]);
+  });
+
+  it('formats a clock past the hour mark', () => {
+    assert.deepEqual([0, 59.9, 606, 3661].map(formatClock), ['00:00', '00:59', '10:06', '61:01']);
+  });
+});

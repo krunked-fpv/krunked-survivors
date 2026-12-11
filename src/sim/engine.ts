@@ -29,7 +29,25 @@ import {
 } from '../contracts/index.ts';
 import { getBiomeById, type BiomeId } from './biomes.ts';
 import { getHeroById, type HeroId } from './heroes.ts';
-import { hashCoords2D } from './rng.ts';
+import { createSeededRng, hashCoords2D } from './rng.ts';
+import {
+  SHRINE_BEACON_MAX_DIST_PX,
+  SHRINE_CHARGE_DURATION_SEC,
+  SHRINE_CHARGE_RADIUS_PX,
+  SHRINE_DECAY_SPEED_RATIO,
+  SHRINE_FIRST_MAX_DIST_PX,
+  SHRINE_FIRST_MIN_DIST_PX,
+  SHRINE_MAX_TRACKED,
+  SHRINE_MIN_SPACING_PX,
+  SHRINE_NEARBY_TARGET_COUNT,
+  SHRINE_PEDESTAL_RADIUS_PX,
+  SHRINE_SHOCKWAVE_IMPULSE_PX,
+  SHRINE_SHOCKWAVE_RADIUS_PX,
+  SHRINE_SPAWN_MAX_DIST_PX,
+  SHRINE_SPAWN_MIN_DIST_PX,
+  getShrineBlessingById,
+  rollShrineBlessingOffers,
+} from './shrines.ts';
 import type {
   ChestRevealState,
   ChestRewardEntry,
@@ -43,7 +61,9 @@ import type {
   PickupKind,
   PlayerState,
   PlaytestCommand,
+  RunicShrineEntity,
   ScheduledSwarmEvent,
+  ShrineBlessingId,
   SimAudioCue,
   SimState,
   WeaponRunStats,
@@ -405,6 +425,16 @@ function createPlayer(heroId: HeroId): PlayerState {
     gildedMightBonus: 0,
     gildedAreaBonus: 0,
     gildedAmountBonus: 0,
+    shrineMightBonus: 0,
+    shrineCooldownDelta: 0,
+    shrineAreaBonus: 0,
+    shrinePickupRadiusBonus: 0,
+    shrineMaxHpBonus: 0,
+    shrineMoveSpeedBonus: 0,
+    critChanceBonus: 0,
+    xpGainMul: 1,
+    goldGainMul: 1,
+    shrineBlessings: {},
     regenPerSec: BASE_HERO_STATS.baseRegenPerSec + PLAYER_BASE_REGEN_PER_SEC,
     pickupRadius: PLAYER_BASE_PICKUP_RADIUS_PX,
     cursedStrikes: hero.cursedStrikes,
@@ -461,18 +491,78 @@ function recalcPassiveDerivedStats(state: SimState): void {
     }
   }
 
-  p.maxHp = Math.round(hero.maxHp * (1 + maxHpBonus));
+  p.maxHp = Math.round(hero.maxHp * (1 + maxHpBonus)) + p.shrineMaxHpBonus;
   if (p.maxHp > oldMax) {
     p.hp = Math.min(p.maxHp, p.hp + (p.maxHp - oldMax));
   }
-  p.mightMul = hero.mightMul + p.gildedMightBonus;
-  p.cooldownMul = Math.max(RUN_PACING_TUNING.minCooldownMul, 1 + cdDelta);
+  p.moveSpeedMul = hero.speedMul + p.shrineMoveSpeedBonus;
+  p.mightMul = hero.mightMul + p.gildedMightBonus + p.shrineMightBonus;
+  p.cooldownMul = Math.max(RUN_PACING_TUNING.minCooldownMul, 1 + cdDelta + p.shrineCooldownDelta);
   p.durationMul = 1 + durBonus;
   p.luckMul = hero.luckMul + luckBonus;
   p.bonusAmount = Math.round(amountBonus) + p.gildedAmountBonus;
-  p.areaMul = 1 + areaBonus + p.gildedAreaBonus;
+  p.areaMul = 1 + areaBonus + p.gildedAreaBonus + p.shrineAreaBonus;
   p.regenPerSec = BASE_HERO_STATS.baseRegenPerSec + PLAYER_BASE_REGEN_PER_SEC + regenBonus;
-  p.pickupRadius = PLAYER_BASE_PICKUP_RADIUS_PX * magnetMul;
+  p.pickupRadius = PLAYER_BASE_PICKUP_RADIUS_PX * magnetMul * (1 + p.shrinePickupRadiusBonus);
+}
+
+function scaleGoldGain(state: Readonly<Pick<SimState, 'player'>>, rawGold: number): number {
+  return Math.max(0, Math.round(rawGold * state.player.goldGainMul));
+}
+
+function resumeNextOverlayOrPlay(state: SimState, rng: SeededRng): void {
+  if (state.pendingShrineBlessings > 0) {
+    state.shrineOffers = rollShrineBlessingOffers(state, rng);
+    state.mode = 'shrine_blessing';
+  } else if (state.pendingLevelUps > 0) {
+    state.perkOffers = rollPerkOffers(state, rng);
+    state.mode = 'level_up';
+    emitCue(state, 'levelup');
+  } else {
+    state.mode = 'playing';
+  }
+}
+
+/** Applies one stack of a permanent Runic Shrine blessing to the active run state. */
+export function applyShrineBlessing(state: SimState, id: ShrineBlessingId): void {
+  const def = getShrineBlessingById(id);
+  const p = state.player;
+  const hpBefore = p.hp;
+  p.shrineBlessings[id] = (p.shrineBlessings[id] ?? 0) + 1;
+  p.shrineMightBonus += def.mightBonus;
+  p.shrineCooldownDelta += def.cooldownDelta;
+  p.shrineAreaBonus += def.areaBonus;
+  p.shrinePickupRadiusBonus += def.pickupRadiusBonus;
+  p.shrineMaxHpBonus += def.maxHpBonus;
+  p.shrineMoveSpeedBonus += def.moveSpeedBonus;
+  p.critChanceBonus += def.critChanceBonus;
+  p.xpGainMul += def.xpGainBonus;
+  p.goldGainMul += def.goldGainBonus;
+  state.enemySpeedMul += def.enemySpeedBonus;
+  recalcPassiveDerivedStats(state);
+  if (def.healMaxHpRatio > 0) {
+    const restore = Math.round(p.maxHp * def.healMaxHpRatio);
+    p.hp = Math.min(p.maxHp, hpBefore + restore);
+  }
+}
+
+export function applyShrineBlessingChoice(state: SimState, index: number, rng: SeededRng): boolean {
+  if (state.mode !== 'shrine_blessing') {
+    return false;
+  }
+  const offer = state.shrineOffers[index];
+  if (!offer) {
+    return false;
+  }
+  applyShrineBlessing(state, offer.id);
+  state.bannerText = `${offer.title.toUpperCase()} GRANTED`;
+  state.bannerTimerSec = 1.8;
+  state.pendingShrineBlessings = Math.max(0, state.pendingShrineBlessings - 1);
+  state.shrineOffers = [];
+  resumeNextOverlayOrPlay(state, rng);
+  state.rngState = rng.getState();
+  state.lastStateHash = computeStateHash(state);
+  return true;
 }
 
 function pushDamageNumber(
@@ -843,6 +933,291 @@ export function spawnBossEntity(
   return boss;
 }
 
+function isShrineSpotClear(
+  shrines: readonly Readonly<Pick<RunicShrineEntity, 'x' | 'y'>>[],
+  x: number,
+  y: number,
+  minSpacingPx = SHRINE_MIN_SPACING_PX,
+): boolean {
+  const minSq = minSpacingPx * minSpacingPx;
+  for (let i = 0; i < shrines.length; i += 1) {
+    const s = shrines[i]!;
+    const dx = s.x - x;
+    const dy = s.y - y;
+    if (dx * dx + dy * dy < minSq) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function pushRunicShrine(state: SimState, rawX: number, rawY: number): RunicShrineEntity {
+  const x = Math.round(rawX);
+  const y = Math.round(rawY);
+  // Keep random decorative stone landmarks from clipping directly into the obelisk base.
+  state.props = state.props.filter((prop) => {
+    const dx = prop.x - x;
+    const dy = prop.y - y;
+    return dx * dx + dy * dy >= 28 * 28;
+  });
+  const shrine: RunicShrineEntity = {
+    id: state.nextShrineId,
+    x,
+    y,
+    radius: SHRINE_PEDESTAL_RADIUS_PX,
+    chargeRadius: SHRINE_CHARGE_RADIUS_PX,
+    chargeProgress: 0,
+    charging: false,
+    spent: false,
+  };
+  state.nextShrineId += 1;
+  state.shrines.push(shrine);
+  if (state.shrines.length > SHRINE_MAX_TRACKED) {
+    const px = state.player.x;
+    const py = state.player.y;
+    let farIdx = 0;
+    let farDistSq = -1;
+    for (let i = 0; i < state.shrines.length - 1; i += 1) {
+      const s = state.shrines[i]!;
+      const d2 = (s.x - px) * (s.x - px) + (s.y - py) * (s.y - py);
+      if (d2 > farDistSq) {
+        farDistSq = d2;
+        farIdx = i;
+      }
+    }
+    state.shrines.splice(farIdx, 1);
+  }
+  return shrine;
+}
+
+/** Streams generously spaced Runic Shrines ahead of exploration across all biomes using a dedicated seeded stream. */
+export function maintainRunicShrines(state: SimState): void {
+  const px = state.player.x;
+  const py = state.player.y;
+  const beaconSq = SHRINE_BEACON_MAX_DIST_PX * SHRINE_BEACON_MAX_DIST_PX;
+  const playerClearSq = SHRINE_FIRST_MIN_DIST_PX * SHRINE_FIRST_MIN_DIST_PX;
+  let nearbyUncharged = 0;
+  for (let i = 0; i < state.shrines.length; i += 1) {
+    const s = state.shrines[i]!;
+    if (s.spent) continue;
+    const dx = s.x - px;
+    const dy = s.y - py;
+    if (dx * dx + dy * dy <= beaconSq) {
+      nearbyUncharged += 1;
+    }
+  }
+  if (nearbyUncharged >= SHRINE_NEARBY_TARGET_COUNT) {
+    return;
+  }
+  const shrineRng = createSeededRng(state.shrineRngState);
+  while (nearbyUncharged < SHRINE_NEARBY_TARGET_COUNT) {
+    let placed = false;
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      const ang = shrineRng.nextFloat() * Math.PI * 2;
+      const dist = SHRINE_SPAWN_MIN_DIST_PX + shrineRng.nextFloat() * (SHRINE_SPAWN_MAX_DIST_PX - SHRINE_SPAWN_MIN_DIST_PX);
+      const cx = Math.round(px + Math.cos(ang) * dist);
+      const cy = Math.round(py + Math.sin(ang) * dist);
+      const pdx = cx - px;
+      const pdy = cy - py;
+      if (pdx * pdx + pdy * pdy < playerClearSq) continue;
+      if (!isShrineSpotClear(state.shrines, cx, cy, SHRINE_MIN_SPACING_PX)) continue;
+      pushRunicShrine(state, cx, cy);
+      nearbyUncharged += 1;
+      placed = true;
+      break;
+    }
+    if (!placed) {
+      break;
+    }
+  }
+  state.shrineRngState = shrineRng.getState();
+}
+
+function seedRunicShrines(state: SimState, originX: number, originY: number): void {
+  state.shrines = [];
+  const shrineRng = createSeededRng(hashCoords2D(state.seed, getBiomeById(state.biomeId).stageNumber, 0x51a7e91d));
+  const firstAng = shrineRng.nextFloat() * Math.PI * 2;
+  const firstDist = SHRINE_FIRST_MIN_DIST_PX + shrineRng.nextFloat() * (SHRINE_FIRST_MAX_DIST_PX - SHRINE_FIRST_MIN_DIST_PX);
+  pushRunicShrine(state, originX + Math.cos(firstAng) * firstDist, originY + Math.sin(firstAng) * firstDist);
+  state.shrineRngState = shrineRng.getState();
+  maintainRunicShrines(state);
+}
+
+/** Playtest-only placement bypassing landmark spacing so testers can charge a shrine immediately. */
+export function spawnRunicShrineNearPlayer(state: SimState): RunicShrineEntity {
+  const dir = state.player.faceRight ? 1 : -1;
+  const shrine = pushRunicShrine(state, state.player.x + dir * 32, state.player.y);
+  state.bannerText = 'RUNIC SHRINE SUMMONED';
+  state.bannerTimerSec = 1.6;
+  return shrine;
+}
+
+function activateRunicShrine(state: SimState, shrine: RunicShrineEntity, rng: SeededRng): void {
+  if (shrine.spent) {
+    return;
+  }
+  shrine.spent = true;
+  shrine.charging = false;
+  shrine.chargeProgress = 1;
+
+  // Clear nearby non-boss foes radially outward from the obelisk for safe resume headroom.
+  const radiusSq = SHRINE_SHOCKWAVE_RADIUS_PX * SHRINE_SHOCKWAVE_RADIUS_PX;
+  const shockMaxKb = Math.max(MAX_KNOCKBACK_SPEED_PX, SHRINE_SHOCKWAVE_IMPULSE_PX);
+  for (let i = 0; i < state.enemies.length; i += 1) {
+    const e = state.enemies[i]!;
+    if (e.hp <= 0 || e.category === 'boss') continue;
+    const dx = e.x - shrine.x;
+    const dy = e.y - shrine.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > radiusSq) continue;
+    const dist = Math.sqrt(d2);
+    const nx = dist > 1e-4 ? dx / dist : 1;
+    const ny = dist > 1e-4 ? dy / dist : 0;
+    const falloff = 0.65 + 0.35 * (1 - dist / SHRINE_SHOCKWAVE_RADIUS_PX);
+    const resistFactor = Math.max(0.45, 1 - e.knockbackRes);
+    const impulse = SHRINE_SHOCKWAVE_IMPULSE_PX * falloff * resistFactor;
+    e.kbVx += nx * impulse;
+    e.kbVy += ny * impulse;
+    const kbSpeed = Math.hypot(e.kbVx, e.kbVy);
+    if (kbSpeed > shockMaxKb) {
+      const clamp = shockMaxKb / kbSpeed;
+      e.kbVx *= clamp;
+      e.kbVy *= clamp;
+    }
+    e.hitFlashSec = Math.max(e.hitFlashSec, 0.06);
+    e.hitFlashCrit = false;
+  }
+
+  state.particles.push(
+    {
+      prevX: shrine.x,
+      prevY: shrine.y - 2,
+      x: shrine.x,
+      y: shrine.y - 2,
+      vx: 0,
+      vy: 0,
+      size: 2,
+      color: PALETTE.accentFrost,
+      prevAgeSec: 0,
+      ageSec: 0,
+      lifetimeSec: 0.42,
+      kind: 'ring',
+      spriteKey: null,
+      maxRadius: SHRINE_SHOCKWAVE_RADIUS_PX,
+    },
+    {
+      prevX: shrine.x,
+      prevY: shrine.y - 2,
+      x: shrine.x,
+      y: shrine.y - 2,
+      vx: 0,
+      vy: 0,
+      size: 1,
+      color: PALETTE.textPrimary,
+      prevAgeSec: 0,
+      ageSec: 0,
+      lifetimeSec: 0.32,
+      kind: 'ring',
+      spriteKey: null,
+      maxRadius: Math.round(SHRINE_SHOCKWAVE_RADIUS_PX * 0.72),
+    },
+    {
+      prevX: shrine.x,
+      prevY: shrine.y - 16,
+      x: shrine.x,
+      y: shrine.y - 16,
+      vx: 0,
+      vy: -6,
+      size: 20,
+      color: PALETTE.accentFrost,
+      prevAgeSec: 0,
+      ageSec: 0,
+      lifetimeSec: 0.42,
+      kind: 'sprite_burst',
+      spriteKey: 'pickup.vfx_shock_cyan',
+      maxRadius: 32,
+    },
+  );
+  pushPixelBurst(
+    state,
+    shrine.x,
+    shrine.y - 10,
+    24,
+    [PALETTE.textPrimary, '#b4e6f7', PALETTE.accentFrost, PALETTE.accentArcane],
+    44,
+    132,
+    0.52,
+    rng,
+  );
+  state.screenShakeSec = Math.max(state.screenShakeSec, 0.2);
+  state.screenShakeMag = Math.max(state.screenShakeMag, 2);
+  emitCue(state, 'shrine_activate');
+
+  state.pendingShrineBlessings += 1;
+  if (state.mode === 'playing') {
+    for (let i = 0; i < state.shrines.length; i += 1) {
+      state.shrines[i]!.charging = false;
+    }
+    state.shrineOffers = rollShrineBlessingOffers(state, rng);
+    state.mode = 'shrine_blessing';
+  }
+}
+
+function stepRunicShrines(state: SimState, dtSec: number, rng: SeededRng): void {
+  const px = state.player.x;
+  const py = state.player.y;
+  const fillStep = dtSec / SHRINE_CHARGE_DURATION_SEC;
+  const decayStep = fillStep * SHRINE_DECAY_SPEED_RATIO;
+
+  for (let i = 0; i < state.shrines.length; i += 1) {
+    const shrine = state.shrines[i]!;
+    if (shrine.spent) {
+      shrine.charging = false;
+      continue;
+    }
+    const dx = px - shrine.x;
+    const dy = py - shrine.y;
+    const inside = dx * dx + dy * dy <= shrine.chargeRadius * shrine.chargeRadius;
+    if (inside) {
+      shrine.charging = true;
+      shrine.chargeProgress = Math.min(1, shrine.chargeProgress + fillStep);
+      if ((state.tick + shrine.id) % 4 === 0 && state.particles.length < MAX_PARTICLES - 10) {
+        const mh = hashCoords2D(state.tick, shrine.id, 733);
+        const ang = ((mh & 1023) / 1024) * Math.PI * 2;
+        const rad = 10 + (((mh >>> 10) & 255) / 256) * (shrine.chargeRadius - 12);
+        const mx = shrine.x + Math.cos(ang) * rad;
+        const my = shrine.y + Math.sin(ang) * rad * 0.78;
+        const colorRoll = (mh >>> 18) % 10;
+        state.particles.push({
+          prevX: mx,
+          prevY: my,
+          x: mx,
+          y: my,
+          vx: (shrine.x - mx) * 0.28,
+          vy: -20 - ((mh >>> 22) & 15),
+          size: (mh & 3) === 0 ? 2 : 1,
+          color: colorRoll < 3 ? PALETTE.textPrimary : colorRoll < 8 ? '#b4e6f7' : PALETTE.accentFrost,
+          prevAgeSec: 0,
+          ageSec: 0,
+          lifetimeSec: 0.46,
+          kind: 'pixel',
+          spriteKey: null,
+          maxRadius: 0,
+        });
+      }
+      if (shrine.chargeProgress >= 1 - 1e-6) {
+        activateRunicShrine(state, shrine, rng);
+        return;
+      }
+    } else {
+      shrine.charging = false;
+      if (shrine.chargeProgress > 0) {
+        shrine.chargeProgress = Math.max(0, shrine.chargeProgress - decayStep);
+      }
+    }
+  }
+}
+
 function seedBiomeProps(state: SimState, originX = 0, originY = 0): void {
   const biome = getBiomeById(state.biomeId);
   state.props = [];
@@ -912,21 +1287,23 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
       const dist = 260 + rng.nextFloat() * 120;
       const nx = Math.round(px + Math.cos(ang) * dist);
       const ny = Math.round(py + Math.sin(ang) * dist * 0.72);
-      const pick = hashCoords2D(nx, ny, state.seed) % biome.breakableProps.length;
-      const spec = biome.breakableProps[pick]!;
-      state.props.push({
-        id: allocId(state),
-        spriteKey: spec.key,
-        x: nx,
-        y: ny,
-        radius: spec.r,
-        breakable: true,
-        emitsFire: spec.fire,
-        hp: 15,
-        maxHp: 15,
-        hitFlashSec: 0,
-        sizePx: spec.size,
-      });
+      if (isShrineSpotClear(state.shrines, nx, ny, 28)) {
+        const pick = hashCoords2D(nx, ny, state.seed) % biome.breakableProps.length;
+        const spec = biome.breakableProps[pick]!;
+        state.props.push({
+          id: allocId(state),
+          spriteKey: spec.key,
+          x: nx,
+          y: ny,
+          radius: spec.r,
+          breakable: true,
+          emitsFire: spec.fire,
+          hp: 15,
+          maxHp: 15,
+          hitFlashSec: 0,
+          sizePx: spec.size,
+        });
+      }
     }
     if (state.props.length < 22) {
       const ang = rng.nextFloat() * Math.PI * 2;
@@ -934,19 +1311,21 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
       const nx = Math.round(px + Math.cos(ang) * dist);
       const ny = Math.round(py + Math.sin(ang) * dist * 0.72);
       const chosen = biome.decorProps[rng.nextInt(0, biome.decorProps.length)]!;
-      state.props.push({
-        id: allocId(state),
-        spriteKey: chosen.key,
-        x: nx,
-        y: ny,
-        radius: chosen.r,
-        breakable: false,
-        emitsFire: chosen.fire,
-        hp: 999,
-        maxHp: 999,
-        hitFlashSec: 0,
-        sizePx: chosen.size,
-      });
+      if (isShrineSpotClear(state.shrines, nx, ny, 28)) {
+        state.props.push({
+          id: allocId(state),
+          spriteKey: chosen.key,
+          x: nx,
+          y: ny,
+          radius: chosen.r,
+          breakable: false,
+          emitsFire: chosen.fire,
+          hp: 999,
+          maxHp: 999,
+          hitFlashSec: 0,
+          sizePx: chosen.size,
+        });
+      }
     }
   }
 }
@@ -1298,7 +1677,7 @@ export function applyPerkChoice(state: SimState, index: number, rng: SeededRng):
     if (offer.targetId === 'roast') {
       p.hp = Math.min(p.maxHp, p.hp + 30);
     } else {
-      state.gold += 25;
+      state.gold += scaleGoldGain(state, 25);
     }
   }
 
@@ -1316,14 +1695,8 @@ export function applyPerkChoice(state: SimState, index: number, rng: SeededRng):
   }
 
   state.pendingLevelUps = Math.max(0, state.pendingLevelUps - 1);
-  if (state.pendingLevelUps > 0) {
-    state.perkOffers = rollPerkOffers(state, rng);
-    state.mode = 'level_up';
-    emitCue(state, 'levelup');
-  } else {
-    state.perkOffers = [];
-    state.mode = 'playing';
-  }
+  state.perkOffers = [];
+  resumeNextOverlayOrPlay(state, rng);
   state.rngState = rng.getState();
   state.lastStateHash = computeStateHash(state);
   return true;
@@ -1355,7 +1728,7 @@ export function openChestReveal(
 
   const biome = getBiomeById(state.biomeId);
   for (let i = 0; i < count; i += 1) {
-    const goldBonus = 15 + rng.nextInt(5, 22) * (count === 5 ? 2 : 1);
+    const goldBonus = scaleGoldGain(state, 15 + rng.nextInt(5, 22) * (count === 5 ? 2 : 1));
     totalGold += goldBonus;
     const p = state.player;
     const remainingSlots = count - i;
@@ -1459,7 +1832,7 @@ export function openChestReveal(
         evolutionFormula: null,
       });
     } else {
-      const extraGold = count === 5 ? 60 : 35;
+      const extraGold = scaleGoldGain(state, count === 5 ? 60 : 35);
       totalGold += extraGold;
       rewards.push({
         title: 'Royal Coin Spoils',
@@ -1561,20 +1934,14 @@ export function dismissChestReveal(state: SimState, rng: SeededRng): boolean {
     return false;
   }
   state.chestReveal = null;
-  if (state.pendingLevelUps > 0) {
-    state.perkOffers = rollPerkOffers(state, rng);
-    state.mode = 'level_up';
-    emitCue(state, 'levelup');
-  } else {
-    state.mode = 'playing';
-  }
+  resumeNextOverlayOrPlay(state, rng);
   state.lastStateHash = computeStateHash(state);
   return true;
 }
 
 function awardXp(state: SimState, amount: number, cue: SimAudioCue, rng: SeededRng): void {
   const p = state.player;
-  p.xp += amount;
+  p.xp += amount * p.xpGainMul;
   emitCue(state, cue);
   while (p.xp >= p.xpToNext) {
     p.xp -= p.xpToNext;
@@ -1679,7 +2046,10 @@ const combatHooks: WeaponCombatHooks = {
     if (freezeSec > 0) {
       enemy.freezeSec = Math.max(enemy.freezeSec, freezeSec * (enemy.category === 'boss' ? 0.35 : 1));
     }
-    const effectiveCrit = Math.min(0.75, critChance * (0.85 + 0.15 * state.player.luckMul));
+    const effectiveCrit =
+      rawDamage > 0
+        ? Math.min(0.75, critChance * (0.85 + 0.15 * state.player.luckMul) + state.player.critChanceBonus)
+        : 0;
     const isCrit = rawDamage > 0 && effectiveCrit > 0 && rng.nextFloat() < effectiveCrit;
     const finalDmg = Math.max(rawDamage > 0 ? 1 : 0, Math.round(rawDamage * (isCrit ? critMul : 1)));
 
@@ -1809,7 +2179,7 @@ const combatHooks: WeaponCombatHooks = {
     } else if (isCrit) {
       requestHitStop(state, JUICE_CURVES.hitStop.critHitMs);
       emitCue(state, 'crit');
-    } else {
+    } else if (finalDmg > 0) {
       emitCue(state, 'hit');
     }
   },
@@ -2237,7 +2607,7 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
         }
       }
       if (!drawingBow) {
-        const moveSpd = e.isRingMember ? e.speed * RING_MEMBER_SPEED_MUL : e.speed;
+        const moveSpd = (e.isRingMember ? e.speed * RING_MEMBER_SPEED_MUL : e.speed) * state.enemySpeedMul;
         e.x += (dx / dist) * moveSpd * dtSec;
         e.y += (dy / dist) * moveSpd * dtSec;
         if (Math.abs(dx) > 1.5) {
@@ -2462,8 +2832,9 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
     const d = Math.hypot(dx, dy);
     if (d <= 12) {
       if (item.kind === 'gold_pouch') {
-        state.gold += item.value;
-        pushDamageNumber(state, item.x, item.y - 8, `+${item.value}G`, 'crit', rng);
+        const gainedGold = scaleGoldGain(state, item.value);
+        state.gold += gainedGold;
+        pushDamageNumber(state, item.x, item.y - 8, `+${gainedGold}G`, 'crit', rng);
         emitCue(state, 'pickup_gold');
       } else if (item.kind === 'roast') {
         combatHooks.healPlayer(state, item.value);
@@ -2561,6 +2932,7 @@ export function computeStateHash(state: Readonly<SimState>): string {
   mix(state.mode.charCodeAt(0));
   mix(getBiomeById(state.biomeId).stageNumber);
   mix(state.rngState);
+  mix(state.shrineRngState);
   mix(Math.round(state.player.x * 16));
   mix(Math.round(state.player.y * 16));
   mix(Math.round(state.player.hp * 10));
@@ -2591,8 +2963,20 @@ export function computeStateHash(state: Readonly<SimState>): string {
   mix(state.enemyProjectiles.length);
   mix(Math.round(state.player.mightMul * 100));
   mix(Math.round(state.player.areaMul * 100));
+  mix(Math.round(state.player.moveSpeedMul * 100));
+  mix(Math.round(state.player.cooldownMul * 100));
+  mix(Math.round(state.player.critChanceBonus * 100));
+  mix(Math.round(state.player.xpGainMul * 100));
+  mix(Math.round(state.player.goldGainMul * 100));
+  mix(Math.round(state.enemySpeedMul * 100));
   mix(state.player.bonusAmount);
   mix(state.chests.length);
+  mix(state.shrines.length);
+  let spentShrines = 0;
+  for (let i = 0; i < state.shrines.length; i += 1) {
+    if (state.shrines[i]!.spent) spentShrines += 1;
+  }
+  mix(spentShrines);
   mix(state.wave.scheduledEvents.length);
   return h.toString(16).padStart(8, '0');
 }
@@ -2660,15 +3044,19 @@ export function createInitialState(
     tick: 0,
     seed,
     rngState: seed >>> 0,
+    shrineRngState: hashCoords2D(seed, getBiomeById(biomeId).stageNumber, 0x51a7e91d),
     elapsedSec: 0,
     viewWidth: DEFAULT_VIEW_WIDTH,
     viewHeight: DEFAULT_VIEW_HEIGHT,
     heroId,
     biomeId,
     nextEntityId: 1,
+    nextShrineId: 1,
     kills: 0,
     gold: 0,
     pendingLevelUps: 0,
+    pendingShrineBlessings: 0,
+    enemySpeedMul: 1,
     godMode: false,
     screenShakeSec: 0,
     screenShakeMag: 0,
@@ -2687,9 +3075,11 @@ export function createInitialState(
     pickups: [],
     chests: [],
     props: [],
+    shrines: [],
     damageNumbers: [],
     particles: [],
     perkOffers: [],
+    shrineOffers: [],
     chestReveal: null,
     wave: {
       lastMinuteTriggered: 0,
@@ -2740,6 +3130,7 @@ export function startRun(
     const ang = (Math.PI * 2 * i) / UNIT_SCALE.startingSpawns + (rng.nextFloat() - 0.5) * 0.25;
     spawnEnemyOffscreen(state, 'swarmer', ang, 8 + rng.nextFloat() * 34, rng);
   }
+  seedRunicShrines(state, 0, 0);
   state.rngState = rng.getState();
   state.lastStateHash = computeStateHash(state);
   return state;
@@ -2816,6 +3207,7 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
       const biome = getBiomeById(cmd.biomeId);
       state.biomeId = biome.id;
       seedBiomeProps(state, state.player.x, state.player.y);
+      seedRunicShrines(state, state.player.x, state.player.y);
       for (let i = 0; i < state.enemies.length; i += 1) {
         const e = state.enemies[i]!;
         if (e.bossRole === 'stage_boss') {
@@ -2855,6 +3247,11 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
       }
       break;
     }
+    case 'spawn_runic_shrine':
+      if (state.mode === 'playing' || state.mode === 'paused') {
+        spawnRunicShrineNearPlayer(state);
+      }
+      break;
   }
   state.rngState = rng.getState();
   state.lastStateHash = computeStateHash(state);
@@ -2996,7 +3393,7 @@ export function stepSim(
     p.dustTimerSec = 0.04;
   }
 
-  // Soft circular push-out against solid non-breakable stone landmarks
+  // Soft circular push-out against solid non-breakable stone landmarks and Runic Shrine pedestals
   for (let i = 0; i < state.props.length; i += 1) {
     const prop = state.props[i]!;
     if (prop.breakable) continue;
@@ -3008,6 +3405,18 @@ export function stepSim(
       const d = Math.sqrt(d2) || 0.5;
       p.x = prop.x + (dx / d) * minDist;
       p.y = prop.y + (dy / d) * minDist;
+    }
+  }
+  for (let i = 0; i < state.shrines.length; i += 1) {
+    const shrine = state.shrines[i]!;
+    const dx = p.x - shrine.x;
+    const dy = p.y - shrine.y;
+    const minDist = shrine.radius + BASE_HERO_STATS.hitboxRadiusLogicalPx;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < minDist * minDist) {
+      const d = Math.sqrt(d2) || 0.5;
+      p.x = shrine.x + (dx / d) * minDist;
+      p.y = shrine.y + (dy / d) * minDist;
     }
   }
 
@@ -3025,6 +3434,9 @@ export function stepSim(
   }
 
   maintainPerimeterProps(state, dtSec, rng);
+  if (state.tick % 30 === 0) {
+    maintainRunicShrines(state);
+  }
   stepSpawning(state, dtSec, rng);
   stepWeapons(state, dtSec, rng, combatHooks);
   stepProjectiles(state, dtSec, rng, combatHooks);
@@ -3034,6 +3446,9 @@ export function stepSim(
   }
   if (state.mode === 'playing') {
     stepLoot(state, dtSec, rng);
+  }
+  if (state.mode === 'playing') {
+    stepRunicShrines(state, dtSec, rng);
   }
   stepCosmetics(state, dtSec);
 

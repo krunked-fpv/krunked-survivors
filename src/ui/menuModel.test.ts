@@ -1,8 +1,42 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
-import { CORE_WEAPONS, PASSIVE_RELICS, createRestoredInputState, type PassiveId, type WeaponId } from '../contracts/index.ts';
-import { HERO_ROSTER, createSeededRng, rollPerkOffers, startRun, stepSim, triggerRosaryWipe, type PerkOffer } from '../sim/index.ts';
-import { describePerk, formatClock, formatCount, heroBadges, summarizeRun, toStatChips } from './menuModel.ts';
+import { fileURLToPath } from 'node:url';
+import {
+  GILDED_DIE_ICON_GRID,
+  GILDED_DIE_ICON_PALETTE,
+  getPassiveIconKey,
+} from '../assets/atlas.ts';
+import {
+  CORE_WEAPONS,
+  PASSIVE_RELICS,
+  createRestoredInputState,
+  hasSprite,
+  isDisallowedGrassGreenHex,
+  type AtlasManifest,
+  type PassiveId,
+  type WeaponId,
+} from '../contracts/index.ts';
+import {
+  HERO_ROSTER,
+  applyShrineBlessing,
+  createSeededRng,
+  rollPerkOffers,
+  startRun,
+  stepSim,
+  triggerRosaryWipe,
+  type PerkOffer,
+} from '../sim/index.ts';
+import {
+  describePerk,
+  formatClock,
+  formatCount,
+  heroBadges,
+  summarizeRun,
+  summarizeShrineBlessings,
+  toStatChips,
+} from './menuModel.ts';
 
 const WEAPON_IDS = Object.keys(CORE_WEAPONS) as WeaponId[];
 const PASSIVE_IDS = Object.keys(PASSIVE_RELICS) as PassiveId[];
@@ -181,5 +215,59 @@ describe('formatting', () => {
 
   it('formats a clock past the hour mark', () => {
     assert.deepEqual([0, 59.9, 606, 3661].map(formatClock), ['00:00', '00:59', '10:06', '61:01']);
+  });
+});
+
+describe('relic icons & shrine blessing chips', () => {
+  it('maps every passive relic to a distinct icon sprite ID and unique 20x20 atlas rect', () => {
+    const manifestPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/art/manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as AtlasManifest;
+    const seenKeys = new Set<string>();
+    const seenFrames = new Set<string>();
+    for (const passiveId of PASSIVE_IDS) {
+      const key = getPassiveIconKey(passiveId);
+      assert.equal(seenKeys.has(key), false, `duplicate relic icon key ${key}`);
+      seenKeys.add(key);
+      assert.equal(hasSprite(manifest, key, 'icon'), true, `missing or invalid atlas icon ${key}`);
+      const frame = manifest.sprites[key]!.frame;
+      const rectKey = `${frame.x},${frame.y},${frame.w},${frame.h}`;
+      assert.equal(seenFrames.has(rectKey), false, `relic ${passiveId} shares atlas rect ${rectKey}`);
+      seenFrames.add(rectKey);
+    }
+    assert.equal(seenKeys.size, PASSIVE_IDS.length);
+  });
+
+  it('defines a valid anti-green 20x20 clean-room bitmap override for Gilded Die', () => {
+    assert.equal(GILDED_DIE_ICON_GRID.length, 20);
+    let pipPixels = 0;
+    let goldPixels = 0;
+    for (const row of GILDED_DIE_ICON_GRID) {
+      assert.equal(row.length, 20, `expected 20-px row, got ${row.length}: "${row}"`);
+      for (const ch of row) {
+        if (ch === '.') continue;
+        const hex = GILDED_DIE_ICON_PALETTE[ch];
+        assert.ok(hex, `unknown gilded die palette key "${ch}"`);
+        assert.equal(isDisallowedGrassGreenHex(hex), false, `disallowed green ${hex}`);
+        if (ch === 'p' || ch === 'r') pipPixels += 1;
+        if (ch === 'g' || ch === 'G' || ch === 'y' || ch === 'h') goldPixels += 1;
+      }
+    }
+    assert.ok(pipPixels >= 20, `expected visible die pips, got ${pipPixels}`);
+    assert.ok(goldPixels >= 80, `expected bright gilded die faces, got ${goldPixels}`);
+  });
+
+  it('formats active Runic Shrine blessings with stack counts and cursed tags', () => {
+    const state = startRun('lantern_knight', createSeededRng(19));
+    assert.deepEqual(summarizeShrineBlessings(state), []);
+    applyShrineBlessing(state, 'oath_of_might');
+    applyShrineBlessing(state, 'oath_of_might');
+    applyShrineBlessing(state, 'cursed_bargain');
+    assert.deepEqual(
+      summarizeShrineBlessings(state).map((c) => [c.id, c.label, c.stacks, c.cursed]),
+      [
+        ['oath_of_might', 'OATH OF MIGHT x2', 2, false],
+        ['cursed_bargain', 'CURSED BARGAIN', 1, true],
+      ],
+    );
   });
 });

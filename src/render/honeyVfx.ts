@@ -10,12 +10,14 @@
 
 import { PALETTE } from '../contracts/index.ts';
 import {
+  SHRINE_BEACON_MAX_DIST_PX,
   hashCoords2D,
   type BiomeDefinition,
   type BiomeId,
   type ChestEntity,
   type EnemyEntity,
   type ProjectileEntity,
+  type RunicShrineEntity,
   type SimState,
   type WorldPickupEntity,
   type WorldPropEntity,
@@ -172,6 +174,319 @@ function drawQuantizedEllipseRing(
     const py = y0 + Math.round(Math.sin(ang) * r * ratioY);
     ctx.fillRect(px, py, thickness, thickness);
   }
+  ctx.globalAlpha = prev;
+}
+
+/** Crisp clockwise integer-snapped elliptical pixel arc for Runic Shrine charge rings. */
+function drawQuantizedEllipseArc(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  ratioY: number,
+  startRad: number,
+  fraction: number,
+  color: string,
+  alpha: number,
+  thickness: number,
+): void {
+  const clamped = Math.max(0, Math.min(1, fraction));
+  const r = Math.round(radius);
+  if (r < 3 || clamped <= 0.002 || alpha <= 0.004) return;
+  const prev = ctx.globalAlpha;
+  ctx.globalAlpha = prev * alpha;
+  ctx.fillStyle = color;
+  const totalSteps = Math.max(28, Math.min(220, r * 4));
+  const arcSteps = Math.max(1, Math.round(totalSteps * clamped));
+  const x0 = Math.round(cx);
+  const y0 = Math.round(cy);
+  const offset = thickness > 1 ? -Math.floor(thickness / 2) : 0;
+  for (let i = 0; i <= arcSteps; i += 1) {
+    const ang = startRad + (Math.PI * 2 * i) / totalSteps;
+    const px = x0 + Math.round(Math.cos(ang) * r) + offset;
+    const py = y0 + Math.round(Math.sin(ang) * r * ratioY) + offset;
+    ctx.fillRect(px, py, thickness, thickness);
+  }
+  ctx.globalAlpha = prev;
+}
+
+const SHRINE_RING_RATIO_Y = 0.78;
+
+/** Ground-layer pixel-stepped cyan rune circle and clockwise charging progress arc beneath a Runic Shrine. */
+export function drawRunicShrineGround(
+  ctx: CanvasRenderingContext2D,
+  shrine: Readonly<RunicShrineEntity>,
+  qCamX: number,
+  qCamY: number,
+  viewW: number,
+  viewH: number,
+  tick: number,
+  timeSec: number,
+): void {
+  const sx = Math.round(shrine.x - qCamX);
+  const sy = Math.round(shrine.y - qCamY);
+  const outerR = Math.round(shrine.chargeRadius);
+  if (sx < -outerR - 16 || sx > viewW + outerR + 16 || sy < -outerR - 16 || sy > viewH + outerR + 16) {
+    return;
+  }
+  if (shrine.spent) {
+    // Extinguished weathered stone footprint only; active rune ring is permanently gone.
+    drawQuantizedEllipseRing(ctx, sx, sy, 15, '#0b0e18', 0.34, 1, false, 0, 0.66);
+    return;
+  }
+
+  const h = hashCoords2D(shrine.id, Math.round(shrine.x), 389);
+  const stepBeat = (Math.floor((tick + (h & 31)) / 12) + h) & 3;
+  const pulse = stepBeat === 1 || stepBeat === 2 ? 2 : 0;
+  const progress = Math.max(0, Math.min(1, shrine.chargeProgress));
+  const active = shrine.charging;
+  const prev = ctx.globalAlpha;
+
+  // Ambient cyan pools under the obelisk plus a subtle expanding quantized charge disc while filling.
+  drawQuantizedLightPool(ctx, sx, sy - 1, 34 + pulse, 22 + (pulse >> 1), '#4ea8b8', active ? 0.17 : 0.11, 2, true);
+  drawQuantizedLightPool(ctx, sx, sy - 1, 18 + pulse, 12, PALETTE.accentFrost, active ? 0.2 : 0.13, 2, false);
+  if (active) {
+    drawQuantizedLightPool(ctx, sx, sy, outerR, Math.round(outerR * SHRINE_RING_RATIO_Y), PALETTE.accentFrost, 0.06, 2, false);
+  }
+  if (progress > 0) {
+    const fillR = Math.max(10, Math.round(10 + (outerR - 12) * progress));
+    drawQuantizedLightPool(
+      ctx,
+      sx,
+      sy,
+      fillR,
+      Math.max(8, Math.round(fillR * SHRINE_RING_RATIO_Y)),
+      '#56b4c4',
+      0.09 + progress * 0.09,
+      2,
+      true,
+    );
+  }
+
+  // Dark contrast cradle ring + crisp outer rune perimeter ring aligned with the 52px charge radius.
+  drawQuantizedEllipseRing(ctx, sx, sy, outerR + 1, '#090b13', 0.62, 1, false, 0, SHRINE_RING_RATIO_Y);
+  drawQuantizedEllipseRing(
+    ctx,
+    sx,
+    sy,
+    outerR,
+    active ? PALETTE.accentFrost : '#56b4c4',
+    active ? 0.88 : 0.68,
+    1,
+    !active,
+    active ? 0 : timeSec * 0.18 + h,
+    SHRINE_RING_RATIO_Y,
+  );
+  drawQuantizedEllipseRing(
+    ctx,
+    sx,
+    sy,
+    21,
+    active ? '#b4e6f7' : PALETTE.accentArcane,
+    active ? 0.56 : 0.38,
+    1,
+    true,
+    -(timeSec * (active ? 0.95 + progress * 1.1 : 0.35) + h),
+    0.68,
+  );
+
+  // 8 integer-snapped rune diamond pips anchoring the hold circle silhouette.
+  const pipRot = timeSec * (active ? 0.42 : 0.14) + (h % 16) * 0.2;
+  for (let i = 0; i < 8; i += 1) {
+    const ang = pipRot + (Math.PI * 2 * i) / 8;
+    const px = sx + Math.round(Math.cos(ang) * outerR);
+    const py = sy + Math.round(Math.sin(ang) * outerR * SHRINE_RING_RATIO_Y);
+    const cardinal = (i & 1) === 0;
+    ctx.globalAlpha = prev * (active ? 0.95 : cardinal ? 0.84 : 0.58);
+    ctx.fillStyle = active || cardinal ? '#b4e6f7' : PALETTE.accentFrost;
+    ctx.fillRect(px - 1, py, 3, 1);
+    ctx.fillRect(px, py - 1, 1, 3);
+    if (cardinal) {
+      ctx.fillStyle = PALETTE.textPrimary;
+      ctx.fillRect(px, py, 1, 1);
+    }
+  }
+
+  // Dual pixel-stepped clockwise progress arcs (outer ring + tight pedestal collar).
+  if (progress > 0) {
+    const startRad = -Math.PI / 2;
+    drawQuantizedEllipseArc(ctx, sx, sy, outerR - 2, SHRINE_RING_RATIO_Y, startRad, progress, '#090b13', 0.55, 3);
+    drawQuantizedEllipseArc(
+      ctx,
+      sx,
+      sy,
+      outerR - 2,
+      SHRINE_RING_RATIO_Y,
+      startRad,
+      progress,
+      active ? '#b4e6f7' : '#56b4c4',
+      active ? 0.96 : 0.72,
+      2,
+    );
+    drawQuantizedEllipseArc(ctx, sx, sy, 16, 0.68, startRad, progress, '#090b13', 0.6, 3);
+    drawQuantizedEllipseArc(ctx, sx, sy, 16, 0.68, startRad, progress, active ? '#e0f6ff' : PALETTE.accentFrost, active ? 0.95 : 0.7, 2);
+
+    const tipAng = startRad + Math.PI * 2 * progress;
+    const tipX = sx + Math.round(Math.cos(tipAng) * (outerR - 2));
+    const tipY = sy + Math.round(Math.sin(tipAng) * (outerR - 2) * SHRINE_RING_RATIO_Y);
+    drawSparkleGlint(ctx, tipX, tipY, active ? 3 : 2, '#b4e6f7', PALETTE.textPrimary, active ? 0.98 : 0.68);
+  }
+
+  ctx.globalAlpha = prev;
+}
+
+/** Upper pillar glow and rising pixel rune motes atop an uncharged Runic Shrine. */
+export function drawRunicShrineUpper(
+  ctx: CanvasRenderingContext2D,
+  shrine: Readonly<RunicShrineEntity>,
+  sx: number,
+  sy: number,
+  tick: number,
+  timeSec: number,
+): void {
+  if (shrine.spent) return;
+  const h = hashCoords2D(shrine.id, Math.round(shrine.y), 641);
+  const pulse = (Math.floor((tick + h) / 7) & 3) === 1 ? 1 : 0;
+  const active = shrine.charging;
+  const progress = Math.max(0, Math.min(1, shrine.chargeProgress));
+  const prev = ctx.globalAlpha;
+
+  drawQuantizedLightPool(
+    ctx,
+    sx,
+    sy - 15,
+    (active ? 14 : 11) + pulse,
+    (active ? 16 : 13) + pulse,
+    active ? '#b4e6f7' : PALETTE.accentFrost,
+    active ? 0.24 + progress * 0.08 : 0.16,
+    2,
+    false,
+  );
+
+  const moteCount = active ? 8 : 3;
+  for (let i = 0; i < moteCount; i += 1) {
+    const speed = active ? 0.85 + (i % 3) * 0.24 + progress * 0.45 : 0.52 + i * 0.08;
+    const cycle = posMod(timeSec * speed + ((h + i * 31) % 100) * 0.01, 1);
+    const spread = active ? (i < 3 ? 7 : 18) : 6;
+    const mx = Math.round(sx + Math.sin(cycle * Math.PI * 2 + i * 2.1 + h) * spread);
+    const my = Math.round(sy - 6 - cycle * (active ? 32 : 20));
+    const fade = cycle < 0.18 ? cycle / 0.18 : cycle > 0.7 ? (1 - cycle) / 0.3 : 1;
+    ctx.globalAlpha = prev * fade * (active ? 0.95 : 0.82);
+    ctx.fillStyle = i % 3 === 0 ? '#eef0f7' : i % 2 === 0 ? '#b4e6f7' : '#d8ccff';
+    ctx.fillRect(mx, my, 1, active && i % 2 === 0 && cycle < 0.55 ? 2 : 1);
+  }
+
+  if (active) {
+    const glintR = (Math.floor(tick / 5) & 1) === 0 ? 3 : 2;
+    drawSparkleGlint(ctx, sx, sy - 27, glintR, '#b4e6f7', '#eef0f7', 0.92);
+  }
+  ctx.globalAlpha = prev;
+}
+
+/** Subtle off-screen cyan pixel edge chevron pointing toward the nearest uncharged Runic Shrine within range. */
+export function drawNearestShrineBeacon(
+  ctx: CanvasRenderingContext2D,
+  state: Readonly<SimState>,
+  qCamX: number,
+  qCamY: number,
+  viewW: number,
+  viewH: number,
+  safeTop: number,
+  safeRight: number,
+  safeBottom: number,
+  safeLeft: number,
+  tick: number,
+): void {
+  if (state.mode !== 'playing' || state.shrines.length === 0) return;
+  const px = state.player.x;
+  const py = state.player.y;
+  const maxSq = SHRINE_BEACON_MAX_DIST_PX * SHRINE_BEACON_MAX_DIST_PX;
+  let nearest: RunicShrineEntity | null = null;
+  let bestSq = maxSq;
+
+  for (let i = 0; i < state.shrines.length; i += 1) {
+    const shrine = state.shrines[i]!;
+    if (shrine.spent) continue;
+    const dx = shrine.x - px;
+    const dy = shrine.y - py;
+    const d2 = dx * dx + dy * dy;
+    if (d2 <= bestSq) {
+      bestSq = d2;
+      nearest = shrine;
+    }
+  }
+  if (!nearest) return;
+
+  const targetX = nearest.x - qCamX;
+  const targetY = nearest.y - 12 - qCamY;
+  if (targetX >= 10 && targetX <= viewW - 10 && targetY >= 10 && targetY <= viewH - 10) {
+    return;
+  }
+
+  const cx = viewW * 0.5;
+  const cy = viewH * 0.5;
+  const dx = targetX - cx;
+  const dy = targetY - cy;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-3) return;
+  const ux = dx / len;
+  const uy = dy / len;
+
+  const minX = safeLeft + 11;
+  const maxX = Math.max(minX + 4, viewW - safeRight - 11);
+  const minY = safeTop + 17;
+  const maxY = Math.max(minY + 4, viewH - safeBottom - 13);
+
+  const tx = ux > 1e-5 ? (maxX - cx) / ux : ux < -1e-5 ? (minX - cx) / ux : Number.POSITIVE_INFINITY;
+  const ty = uy > 1e-5 ? (maxY - cy) / uy : uy < -1e-5 ? (minY - cy) / uy : Number.POSITIVE_INFINITY;
+  const t = Math.min(tx, ty);
+  const bx = Math.max(minX, Math.min(maxX, Math.round(cx + ux * t)));
+  const by = Math.max(minY, Math.min(maxY, Math.round(cy + uy * t)));
+
+  const dist = Math.sqrt(bestSq);
+  const pulse = (Math.floor(tick / 14) & 1) === 0 ? 0.88 : 0.68;
+  const closeness = dist < 700 ? 1 : 0.86;
+  const perpX = -uy;
+  const perpY = ux;
+  const tipX = Math.round(bx + ux * 3);
+  const tipY = Math.round(by + uy * 3);
+  const tailX = Math.round(bx - ux * 2);
+  const tailY = Math.round(by - uy * 2);
+  const leftX = Math.round(bx - ux * 2 + perpX * 3);
+  const leftY = Math.round(by - uy * 2 + perpY * 3);
+  const rightX = Math.round(bx - ux * 2 - perpX * 3);
+  const rightY = Math.round(by - uy * 2 - perpY * 3);
+  const midLX = Math.round(bx + ux * 0.5 + perpX * 1.5);
+  const midLY = Math.round(by + uy * 0.5 + perpY * 1.5);
+  const midRX = Math.round(bx + ux * 0.5 - perpX * 1.5);
+  const midRY = Math.round(by + uy * 0.5 - perpY * 1.5);
+
+  const prev = ctx.globalAlpha;
+  ctx.globalAlpha = prev * pulse * closeness;
+  ctx.fillStyle = '#090b13';
+  const outlinePts: readonly (readonly [number, number])[] = [
+    [tipX, tipY],
+    [midLX, midLY],
+    [midRX, midRY],
+    [leftX, leftY],
+    [rightX, rightY],
+    [bx, by],
+    [tailX, tailY],
+  ];
+  for (let i = 0; i < outlinePts.length; i += 1) {
+    const pt = outlinePts[i]!;
+    ctx.fillRect(pt[0] - 1, pt[1] - 1, 3, 3);
+  }
+  ctx.fillStyle = '#4ea8b8';
+  ctx.fillRect(leftX, leftY, 1, 1);
+  ctx.fillRect(rightX, rightY, 1, 1);
+  ctx.fillRect(tailX, tailY, 1, 1);
+  ctx.fillStyle = PALETTE.accentFrost;
+  ctx.fillRect(midLX, midLY, 1, 1);
+  ctx.fillRect(midRX, midRY, 1, 1);
+  ctx.fillRect(bx, by, 1, 1);
+  ctx.fillStyle = '#e0f6ff';
+  ctx.fillRect(tipX, tipY, 1, 1);
   ctx.globalAlpha = prev;
 }
 

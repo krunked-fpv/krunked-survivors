@@ -71,6 +71,7 @@ export function createPlaytestDrawer(
     <div class="pt-section">
       <button type="button" class="pt-btn pt-toggle" data-action="god-mode">GOD MODE: OFF</button>
       <button type="button" class="pt-btn pt-accent" data-action="level-up">FORCE LEVEL UP</button>
+      <button type="button" class="pt-btn pt-accent" data-action="spawn-shrine">SPAWN RUNIC SHRINE</button>
     </div>
     <div class="pt-label">EVOLUTION LAB</div>
     <div class="pt-section">
@@ -139,6 +140,8 @@ export function createPlaytestDrawer(
       callbacks.onCommand({ type: 'toggle_god_mode' });
     } else if (action === 'level-up') {
       callbacks.onCommand({ type: 'force_level_up' });
+    } else if (action === 'spawn-shrine') {
+      callbacks.onCommand({ type: 'spawn_runic_shrine' });
     } else if (action === 'max-pair') {
       callbacks.onCommand({ type: 'max_weapon_and_relic' });
     } else if (action === 'evo-chest') {

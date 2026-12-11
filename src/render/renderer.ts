@@ -6,7 +6,7 @@ import {
   lerpTransform,
   type AtlasCategory,
 } from '../contracts/index.ts';
-import { drawAtlasSprite, type LoadedAtlas, type SpriteVariant } from '../assets/atlas.ts';
+import { drawAtlasSprite, getPassiveIconKey, type LoadedAtlas, type SpriteVariant } from '../assets/atlas.ts';
 import {
   ROSARY_FLASH_SEC,
   WALKABLE_TILE_SIZE,
@@ -37,10 +37,13 @@ import {
   drawFrozenCrystalGlints,
   drawGemFloorGlint,
   drawGemSpecularTwinkle,
+  drawNearestShrineBeacon,
   drawPickupSpecularTwinkle,
   drawPlayerLanternPool,
   drawPropLightPool,
   drawPropUpperGlowAndMotes,
+  drawRunicShrineGround,
+  drawRunicShrineUpper,
   drawSparkleGlint,
   drawSpinningWeaponGlint,
   drawStormStrikeFlash,
@@ -1052,7 +1055,7 @@ function drawHud(
       pas ? 'rgba(14, 16, 26, 0.9)' : 'rgba(14, 16, 26, 0.36)',
     );
     if (pas) {
-      drawAtlasSprite(ctx, atlas, `icon.passive.${pas.passiveId}`, 'icon', sx + 11, sy + 11);
+      drawAtlasSprite(ctx, atlas, getPassiveIconKey(pas.passiveId), 'icon', sx + 11, sy + 11);
       drawPixelText(ctx, `${pas.level}`, sx + slotSize - 2, sy + slotSize - 7, {
         color: '#c4b5fd',
         scale: 1,
@@ -1231,9 +1234,12 @@ export function renderFrame(
   drawGroundFloor(ctx, atlas, biome, rawCamX, rawCamY, W, H, scale);
   drawBiomeGroundAtmosphere(ctx, biome.id, qCamX, qCamY, W, H, animTimeSec);
 
-  // 2. Crisp pixel-stepped ambient light pools under fire/obelisk props + active hero
+  // 2. Crisp pixel-stepped ambient light pools under fire/obelisk props, Runic Shrines + active hero
   for (let i = 0; i < state.props.length; i += 1) {
     drawPropLightPool(ctx, state.props[i]!, biome, qCamX, qCamY, W, H, state.tick);
+  }
+  for (let i = 0; i < state.shrines.length; i += 1) {
+    drawRunicShrineGround(ctx, state.shrines[i]!, qCamX, qCamY, W, H, state.tick, animTimeSec);
   }
   if (state.mode !== 'title') {
     const psx = playerScreenX;
@@ -1335,6 +1341,31 @@ export function renderFrame(
         const variant: SpriteVariant = prop.hitFlashSec > 0 ? 'flash_white' : 'base';
         drawAtlasSprite(ctx, atlas, prop.spriteKey, 'prop', sx, sy, { variant, backingScale: scale });
         drawPropUpperGlowAndMotes(ctx, prop, biome.id, sx, sy, state.tick, animTimeSec);
+      },
+    });
+  }
+
+  for (let i = 0; i < state.shrines.length; i += 1) {
+    const shrine = state.shrines[i]!;
+    const sx = quantizeToBackingGrid(shrine.x - qCamX, scale);
+    const sy = quantizeToBackingGrid(shrine.y - qCamY, scale);
+    if (sx < -40 || sx > W + 40 || sy < -44 || sy > H + 44) continue;
+    queue.push({
+      sortY: shrine.y,
+      draw: () => {
+        drawContactShadow(ctx, sx, sy + 1, shrine.radius + 2, 3, scale);
+        const variant: SpriteVariant = shrine.spent ? 'shrine_spent' : 'base';
+        drawAtlasSprite(ctx, atlas, 'prop.rune_obelisk', 'prop', sx, sy, { variant, backingScale: scale });
+        drawRunicShrineUpper(ctx, shrine, sx, sy, state.tick, animTimeSec);
+        if (!shrine.spent && shrine.chargeProgress > 0) {
+          const pct = `${Math.round(shrine.chargeProgress * 100)}%`;
+          drawPixelText(ctx, pct, Math.round(sx), Math.round(sy) - 36, {
+            color: shrine.charging ? '#e0f6ff' : PALETTE.accentFrost,
+            scale: 1,
+            align: 'center',
+            outlineColor: '#070910',
+          });
+        }
       },
     });
   }
@@ -1554,6 +1585,19 @@ export function renderFrame(
   const hudTopSafe = computeHudTopSafe(state, viewport);
   drawDamageNumbers(ctx, state, clampedAlpha, qCamX, qCamY, hudTopSafe, W, H, viewport.safeBottomLogical);
   drawHud(ctx, atlas, state, biome, viewport);
+  drawNearestShrineBeacon(
+    ctx,
+    state,
+    qCamX,
+    qCamY,
+    W,
+    H,
+    viewport.safeTopLogical,
+    viewport.safeRightLogical,
+    viewport.safeBottomLogical,
+    viewport.safeLeftLogical,
+    state.tick,
+  );
 
   // Brief unobtrusive controls hint at run start
   if (state.mode === 'playing' && state.elapsedSec < 5.5) {

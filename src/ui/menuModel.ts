@@ -1,7 +1,7 @@
 /** Pure view models behind the menus: no DOM, so every rule here is unit-tested headlessly. */
 
 import { CORE_WEAPONS, EVOLVED_WEAPONS, PASSIVE_RELICS, type AtlasCategory, type PassiveId, type WeaponId } from '../contracts/index.ts';
-import type { HeroDefinition, PerkOffer, SimState } from '../sim/index.ts';
+import { SHRINE_BLESSING_ROSTER, type HeroDefinition, type PerkOffer, type ShrineBlessingId, type SimState } from '../sim/index.ts';
 
 export type PerkTone = 'weapon' | 'relic' | 'evolution' | 'supply';
 
@@ -187,4 +187,29 @@ export function formatCount(value: number): string {
 export function formatClock(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+export interface ShrineBlessingChip {
+  readonly id: ShrineBlessingId;
+  readonly label: string;
+  readonly stacks: number;
+  readonly cursed: boolean;
+}
+
+/** Active permanent Runic Shrine blessings formatted as compact chips for Pause and Run Summary. */
+export function summarizeShrineBlessings(
+  state: Readonly<{ readonly player: Readonly<Pick<SimState['player'], 'shrineBlessings'>> }>,
+): readonly ShrineBlessingChip[] {
+  const chips: ShrineBlessingChip[] = [];
+  for (const def of SHRINE_BLESSING_ROSTER) {
+    const stacks = state.player.shrineBlessings[def.id] ?? 0;
+    if (stacks <= 0) continue;
+    chips.push({
+      id: def.id,
+      label: stacks > 1 ? `${def.title.toUpperCase()} x${stacks}` : def.title.toUpperCase(),
+      stacks,
+      cursed: def.cursed,
+    });
+  }
+  return chips;
 }

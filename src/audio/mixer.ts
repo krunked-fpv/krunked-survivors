@@ -12,6 +12,7 @@ export const MODE_MIX: Readonly<Record<GameMode, MusicMix>> = {
   paused: { gain: 0.22, cutoffHz: 750 },
   level_up: { gain: 0.4, cutoffHz: 1300 },
   chest: { gain: 0.26, cutoffHz: 1500 },
+  shrine_blessing: { gain: 0.36, cutoffHz: 1200 },
   gameover: { gain: 0.16, cutoffHz: 700 },
   victory: { gain: 0.2, cutoffHz: 2000 },
 };

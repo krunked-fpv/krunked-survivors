@@ -11,12 +11,13 @@ import {
   type HeroDefinition,
   type HeroId,
   type PerkOffer,
+  type ShrineBlessingOffer,
   type SimState,
 } from '../sim/index.ts';
 import type { MenuNavAction } from '../input/inputManager.ts';
 import { setDisplayText, type DisplayMetal } from './displayType.ts';
 import { ConfirmGuard } from './confirmGuard.ts';
-import { describePerk, formatClock, formatCount, heroBadges, summarizeRun, type PerkTone } from './menuModel.ts';
+import { describePerk, formatClock, formatCount, heroBadges, summarizeRun, summarizeShrineBlessings, type PerkTone } from './menuModel.ts';
 import { bakeVignette, createSkull, createSpearRule, tintChrome } from './uiChrome.ts';
 
 export interface OverlayCallbacks {
@@ -24,6 +25,7 @@ export interface OverlayCallbacks {
   readonly onSelectBiome: (biomeId: BiomeId) => void;
   readonly onStartRun: (heroId: HeroId, biomeId: BiomeId) => void;
   readonly onChoosePerk: (index: number) => void;
+  readonly onChooseShrineBlessing: (index: number) => void;
   readonly onDismissChest: () => void;
   readonly onResume: () => void;
   readonly onReturnTitle: () => void;
@@ -42,7 +44,7 @@ export interface OverlayController {
   getSelectedBiome(): BiomeId;
 }
 
-type Screen = 'title' | 'levelup' | 'chest' | 'pause' | 'end';
+type Screen = 'title' | 'levelup' | 'shrine' | 'chest' | 'pause' | 'end';
 
 const TONE_ACCENTS: Readonly<Record<PerkTone, string>> = {
   weapon: '#7ec8e3',
@@ -430,6 +432,72 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     vignette('#07080d', 0.6, 0.9);
   }
 
+  // ---------------------------------------------------------------- Runic shrine blessing
+
+  function buildShrineCard(atlas: LoadedAtlas, offer: ShrineBlessingOffer, index: number): HTMLButtonElement {
+    const card = button(
+      `perk-card k-card is-shrine${offer.cursed ? ' is-cursed' : ''}`,
+      () => callbacks.onChooseShrineBlessing(index),
+    );
+    card.dataset['shrineIndex'] = String(index);
+    card.dataset['blessingId'] = offer.id;
+    if (offer.cursed) card.dataset['cursed'] = 'true';
+    tintChrome(card, offer.accentHex);
+    card.style.setProperty('--tone', offer.accentHex);
+
+    const key = el('span', 'perk-key', String(index + 1));
+    key.setAttribute('aria-hidden', 'true');
+    const banner = group('perk-banner', el('span', 'perk-type', offer.cursed ? 'CURSED PACT' : 'SHRINE BOON'));
+    if (offer.cursed) {
+      banner.append(el('span', 'perk-cursed-tag', 'RISK / REWARD'));
+    } else if (offer.currentStacks > 0) {
+      banner.append(el('span', 'perk-stack-tag', `STACK x${offer.currentStacks + 1}`));
+    }
+    banner.append(key);
+
+    const deltas = el('div', 'perk-deltas');
+    for (const chip of offer.chips) {
+      deltas.append(el('span', 'k-chip perk-delta-line', chip));
+    }
+    if (offer.drawbackChip) {
+      deltas.append(el('span', 'k-chip perk-delta-line is-drawback', offer.drawbackChip));
+    }
+    const body = group(
+      'perk-body',
+      el('div', 'perk-title', offer.title),
+      deltas,
+      el('div', 'perk-note', offer.note),
+    );
+    card.append(
+      banner,
+      group('k-well perk-icon-box', sprite(atlas, offer.iconKey, offer.iconCategory, 4)),
+      body,
+    );
+    return card;
+  }
+
+  function renderShrineBlessing(state: Readonly<SimState>, atlas: LoadedAtlas): void {
+    const cards = state.shrineOffers.map((offer, index) => buildShrineCard(atlas, offer, index));
+    const head = group(
+      'screen-head',
+      display('h2', 'screen-title', 'RUNIC SHRINE BLESSING', 'frost'),
+      el('div', 'screen-sub', 'Permanent oath for this run'),
+    );
+    openScreen('shrine', group('levelup-shell shrine-shell', head, group('perk-grid', ...cards)));
+    bindNav(cards);
+    vignette('#06111a', 0.58, 0.9);
+  }
+
+  function buildShrineBoonsStrip(state: Readonly<SimState>): HTMLDivElement | null {
+    const boons = summarizeShrineBlessings(state);
+    if (boons.length === 0) return null;
+    const strip = el('div', 'shrine-boons-strip');
+    for (const boon of boons) {
+      strip.append(el('span', `k-chip ${boon.cursed ? 'is-cursed-chip' : 'is-shrine-chip'}`, boon.label));
+    }
+    return strip;
+  }
+
   // ---------------------------------------------------------------- Chest
 
   function buildReel(atlas: LoadedAtlas, reward: ChestRewardEntry, index: number): HTMLDivElement {
@@ -520,10 +588,12 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     const facts = [biome.shortName, formatClock(state.elapsedSec), `Lv ${state.player.level}`, `${formatCount(state.kills)} kills`];
     for (const fact of facts) status.append(el('span', 'k-chip', fact));
 
+    const boonsStrip = buildShrineBoonsStrip(state);
     const panel = group(
       'modal-shell k-panel pause-shell',
       display('h2', 'screen-title', 'PAUSED', 'bone'),
       status,
+      ...(boonsStrip ? [boonsStrip] : []),
       resume,
       callbacks.audioControls,
       group('modal-actions', restart, quit, tools),
@@ -605,9 +675,11 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       display('h2', 'screen-title end-title', victory ? 'NIGHT CONQUERED' : 'FALLEN', victory ? 'gold' : 'crimson'),
       el('div', 'screen-sub', victory ? biome.victoryEyebrow : 'Claimed by the night'),
     );
+    const boonsStrip = buildShrineBoonsStrip(state);
     const panel = group(
       'modal-shell k-panel end-shell',
       group('end-body', group('end-side', portrait, stats), buildLedger(state, atlas)),
+      ...(boonsStrip ? [boonsStrip] : []),
       group('modal-actions', retry, title),
     );
     openScreen('end', group('end-wrap', head, panel), victory ? 'is-victory' : 'is-fallen');
@@ -626,10 +698,17 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
         return `title:${ready}`;
       case 'level_up':
         return `lvl:${ready}:${state.player.level}:${state.pendingLevelUps}:${state.perkOffers.map((o) => `${o.id}:${o.currentLevel}:${o.synergyTag ?? ''}:${o.gilded ? o.gildedBonus?.kind ?? '1' : '0'}`).join(',')}`;
+      case 'shrine_blessing':
+        return `shrine:${ready}:${state.pendingShrineBlessings}:${state.shrineOffers.map((o) => `${o.id}:${o.currentStacks}`).join(',')}`;
       case 'chest':
         return `chest:${ready}:${state.chestReveal?.count ?? 0}:${state.chestReveal?.totalGold ?? 0}:${state.chestReveal?.hasEvolution ? 1 : 0}`;
-      default:
-        return `${state.mode}:${ready}:${state.biomeId}:${state.player.level}:${state.kills}:${state.gold}:${Math.floor(state.elapsedSec)}`;
+      default: {
+        const boonKey = Object.entries(state.player.shrineBlessings)
+          .filter(([, count]) => (count ?? 0) > 0)
+          .map(([id, count]) => `${id}=${count}`)
+          .join(',');
+        return `${state.mode}:${ready}:${state.biomeId}:${state.player.level}:${state.kills}:${state.gold}:${Math.floor(state.elapsedSec)}:${boonKey}`;
+      }
     }
   }
 
@@ -641,6 +720,7 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       if (state.mode === 'playing') resetLayer('ui-overlay-layer');
       else if (state.mode === 'title') renderTitle(atlas);
       else if (state.mode === 'level_up') renderLevelUp(state, atlas);
+      else if (state.mode === 'shrine_blessing') renderShrineBlessing(state, atlas);
       else if (state.mode === 'chest') renderChest(state, atlas);
       else if (state.mode === 'paused') renderPause(state);
       else renderEnd(state, atlas);
@@ -670,6 +750,11 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
         else if (action === 'slot1') callbacks.onChoosePerk(0);
         else if (action === 'slot2') callbacks.onChoosePerk(1);
         else if (action === 'slot3') callbacks.onChoosePerk(2);
+      } else if (state.mode === 'shrine_blessing') {
+        if (action === 'confirm') callbacks.onChooseShrineBlessing(navIndex);
+        else if (action === 'slot1') callbacks.onChooseShrineBlessing(0);
+        else if (action === 'slot2') callbacks.onChooseShrineBlessing(1);
+        else if (action === 'slot3') callbacks.onChooseShrineBlessing(2);
       } else if (action === 'confirm') {
         navItems[navIndex]?.click();
       } else if (action === 'cancel') {

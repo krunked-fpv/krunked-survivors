@@ -39,6 +39,7 @@ import {
   STAGE_VICTORY_TIME_SEC,
   applyPerkChoice,
   applyPlaytestCommand,
+  applyShrineBlessingChoice,
   computeGildedRollChance,
   computeOffscreenSpawnPoint,
   computeStateHash,
@@ -1264,6 +1265,10 @@ describe('Wave 1 deterministic simulation', () => {
           dismissChestReveal(state, rng);
           continue;
         }
+        if (state.mode === 'shrine_blessing') {
+          applyShrineBlessingChoice(state, 0, rng);
+          continue;
+        }
         if (state.mode !== 'playing') {
           break;
         }
@@ -1537,6 +1542,10 @@ describe('Wave 1 deterministic simulation', () => {
             if (pr.breakable) continue;
             if (Math.hypot(pr.x - nx, pr.y - ny) < pr.radius + 9) danger += 25;
           }
+          for (let i = 0; i < state.shrines.length; i += 1) {
+            const sh = state.shrines[i]!;
+            if (Math.hypot(sh.x - nx, sh.y - ny) < sh.radius + 9) danger += 25;
+          }
         }
         const u = (dx * tnx + dy * tny) * targetWeight + (dx * state.player.facingX + dy * state.player.facingY) * 0.25 - danger;
         if (u > bestUtility) {
@@ -1611,7 +1620,7 @@ describe('Wave 1 deterministic simulation', () => {
     // First two deterministic seeds >= 1 per hero that naturally fill all 6 weapon slots at unevolved Lv 1-2 by 02:30
     const naturalSoupSeeds: Readonly<Record<(typeof HERO_ROSTER)[number]['id'], readonly number[]>> = {
       lantern_knight: [12, 14],
-      dusk_gunslinger: [8, 10],
+      dusk_gunslinger: [8, 11],
       plague_alchemist: [2, 4],
       hollow_reaper: [6, 9],
     };
@@ -1628,6 +1637,10 @@ describe('Wave 1 deterministic simulation', () => {
           }
           if (st.mode === 'chest') {
             dismissChestReveal(st, rng);
+            continue;
+          }
+          if (st.mode === 'shrine_blessing') {
+            applyShrineBlessingChoice(st, 0, rng);
             continue;
           }
           if (!reachedStop && st.elapsedSec >= 150) {
@@ -1675,6 +1688,10 @@ describe('Wave 1 deterministic simulation', () => {
           dismissChestReveal(st, rng);
           continue;
         }
+        if (st.mode === 'shrine_blessing') {
+          applyShrineBlessingChoice(st, 0, rng);
+          continue;
+        }
         stepSim(st, steerKite(st, true), dt, rng);
         if (lv2Sec === null && st.player.level >= 2) lv2Sec = st.elapsedSec;
       }
@@ -1705,6 +1722,10 @@ describe('Wave 1 deterministic simulation', () => {
         }
         if (st.mode === 'chest') {
           dismissChestReveal(st, rng);
+          continue;
+        }
+        if (st.mode === 'shrine_blessing') {
+          applyShrineBlessingChoice(st, 0, rng);
           continue;
         }
         stepSim(st, steerKite(st, true), dt, rng);

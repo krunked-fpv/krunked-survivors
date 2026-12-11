@@ -97,7 +97,7 @@ describe('biome soundtrack', () => {
       assert.ok(Math.max(patch.cutoff, patch.cutoffEnd) <= 1300, `${name} opens to ${patch.cutoff} Hz`);
     }
     assert.ok(MODE_MIX.playing.cutoffHz <= 6000);
-    for (const mode of ['title', 'paused', 'level_up', 'chest', 'gameover', 'victory'] as const) {
+    for (const mode of ['title', 'paused', 'level_up', 'chest', 'shrine_blessing', 'gameover', 'victory'] as const) {
       assert.ok(MODE_MIX[mode].cutoffHz < MODE_MIX.playing.cutoffHz, `${mode} should sit further back than play`);
     }
   });
@@ -292,6 +292,14 @@ describe('procedural SFX bank', () => {
         assert.ok(share < 0.02, `${id}: ${(share * 100).toFixed(1)}% above 4 kHz`);
       }
       assert.ok(bandEnergy(renderSfx('crit'), 800, 3500, 0.06) > bandEnergy(renderSfx('crit'), 20, 400, 0.06), 'the crit tail should ring, not thud');
+    });
+
+    it('keeps shrine_activate warm, crystalline, and free of harsh upper-band buzz', () => {
+      const pcm = renderSfx('shrine_activate');
+      const c = centroidHz(pcm);
+      assert.ok(c < 2500, `shrine_activate spectral centroid ${Math.round(c)} Hz should stay warm`);
+      const share = bandEnergy(pcm, 4000, 16000) / bandEnergy(pcm, 20, 16000);
+      assert.ok(share < 0.03, `shrine_activate has ${(share * 100).toFixed(1)}% energy above 4 kHz`);
     });
 
     it('the multi-kill accent stays subtle: under the kills it celebrates', () => {

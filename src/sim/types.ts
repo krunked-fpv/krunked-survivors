@@ -13,7 +13,16 @@ import type {
 import type { BiomeId } from './biomes.ts';
 import type { HeroId } from './heroes.ts';
 
-export type GameMode = 'title' | 'playing' | 'paused' | 'level_up' | 'chest' | 'gameover' | 'victory';
+export type GameMode = 'title' | 'playing' | 'paused' | 'level_up' | 'chest' | 'shrine_blessing' | 'gameover' | 'victory';
+
+export type ShrineBlessingId =
+  | 'oath_of_might'
+  | 'chrono_pulse'
+  | 'arcane_reach'
+  | 'sanctuary_blood'
+  | 'swift_stride'
+  | 'gilded_harvest'
+  | 'cursed_bargain';
 
 export type EnemyTierCategory = Extract<AtlasCategory, 'swarmer' | 'standard' | 'elite' | 'boss'>;
 
@@ -64,6 +73,7 @@ export type SimAudioCue =
   | 'pickup_magnet'
   | 'pickup_stopwatch'
   | 'pickup_rosary'
+  | 'shrine_activate'
   | 'boss'
   | 'boss_kill';
 
@@ -111,6 +121,16 @@ export interface PlayerState extends InterpolatedTransform {
   gildedMightBonus: number;
   gildedAreaBonus: number;
   gildedAmountBonus: number;
+  shrineMightBonus: number;
+  shrineCooldownDelta: number;
+  shrineAreaBonus: number;
+  shrinePickupRadiusBonus: number;
+  shrineMaxHpBonus: number;
+  shrineMoveSpeedBonus: number;
+  critChanceBonus: number;
+  xpGainMul: number;
+  goldGainMul: number;
+  shrineBlessings: Partial<Record<ShrineBlessingId, number>>;
   regenPerSec: number;
   pickupRadius: number;
   cursedStrikes: boolean;
@@ -252,6 +272,32 @@ export interface WorldPropEntity {
   sizePx: 16 | 32;
 }
 
+export interface RunicShrineEntity {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  chargeRadius: number;
+  /** Normalized fill progress in `[0, 1]`. */
+  chargeProgress: number;
+  charging: boolean;
+  /** Permanently set once activated so a shrine can never trigger twice. */
+  spent: boolean;
+}
+
+export interface ShrineBlessingOffer {
+  readonly id: ShrineBlessingId;
+  readonly title: string;
+  readonly iconKey: string;
+  readonly iconCategory: AtlasCategory;
+  readonly accentHex: string;
+  readonly cursed: boolean;
+  readonly currentStacks: number;
+  readonly chips: readonly string[];
+  readonly drawbackChip: string | null;
+  readonly note: string;
+}
+
 export interface DamageNumberEntity extends InterpolatedTransform {
   id: number;
   entityId: number;
@@ -354,15 +400,19 @@ export interface SimState {
   tick: number;
   seed: number;
   rngState: number;
+  shrineRngState: number;
   elapsedSec: number;
   viewWidth: number;
   viewHeight: number;
   heroId: HeroId;
   biomeId: BiomeId;
   nextEntityId: number;
+  nextShrineId: number;
   kills: number;
   gold: number;
   pendingLevelUps: number;
+  pendingShrineBlessings: number;
+  enemySpeedMul: number;
   godMode: boolean;
   screenShakeSec: number;
   screenShakeMag: number;
@@ -382,9 +432,11 @@ export interface SimState {
   pickups: WorldPickupEntity[];
   chests: ChestEntity[];
   props: WorldPropEntity[];
+  shrines: RunicShrineEntity[];
   damageNumbers: DamageNumberEntity[];
   particles: VfxParticleEntity[];
   perkOffers: PerkOffer[];
+  shrineOffers: ShrineBlessingOffer[];
   chestReveal: ChestRevealState | null;
   wave: WaveTrackerState;
   hitStop: HitStopState;
@@ -406,4 +458,5 @@ export type PlaytestCommand =
   | { readonly type: 'rosary_purge' }
   | { readonly type: 'switch_biome'; readonly biomeId: BiomeId }
   | { readonly type: 'max_weapon_and_relic'; readonly weaponId?: WeaponId }
-  | { readonly type: 'spawn_evolution_chest'; readonly count?: ChestItemCount };
+  | { readonly type: 'spawn_evolution_chest'; readonly count?: ChestItemCount }
+  | { readonly type: 'spawn_runic_shrine' };

@@ -17,6 +17,7 @@ import { computeAdaptiveViewport, type AdaptiveViewportMetrics, type SafeAreaIns
 import {
   applyPerkChoice,
   applyPlaytestCommand,
+  applyShrineBlessingChoice,
   createInitialState,
   createSeededRng,
   dismissChestReveal,
@@ -268,6 +269,15 @@ const overlays = createOverlayController(document.body, {
   onChoosePerk(index) {
     if (withCues(() => applyPerkChoice(state, index, rng))) {
       inputManager.restoreAfterInterrupt();
+      if (state.mode === 'playing') lastPolledInput = inputManager.poll();
+      syncHudActionButtons();
+      overlays.sync(state, atlas);
+    }
+  },
+  onChooseShrineBlessing(index) {
+    if (withCues(() => applyShrineBlessingChoice(state, index, rng))) {
+      inputManager.restoreAfterInterrupt();
+      if (state.mode === 'playing') lastPolledInput = inputManager.poll();
       syncHudActionButtons();
       overlays.sync(state, atlas);
     }
@@ -534,7 +544,9 @@ interface KrunkedDebugBridge {
       facingY: number;
       weapons: { weaponId: string; level: number; evolvedId: string | null }[];
       passives: { passiveId: string; level: number }[];
+      shrineBlessings: Partial<Record<string, number>>;
     };
+    shrines: { id: number; x: number; y: number; chargeRadius: number; chargeProgress: number; charging: boolean; spent: boolean }[];
     bosses: { name: string; spriteKey: string; x: number; y: number; hp: number }[];
     enemies: number;
     gems: number;
@@ -566,6 +578,7 @@ interface KrunkedDebugBridge {
   setPaused: (paused: boolean) => void;
   command: (cmd: PlaytestCommand) => void;
   choosePerk: (index: number) => boolean;
+  chooseShrineBlessing: (index: number) => boolean;
   openChestNow: (count?: 1 | 3 | 5) => void;
   dismissChest: () => boolean;
   positionBossNearPlayer: (offsetX: number, offsetY: number) => void;
@@ -603,7 +616,17 @@ const debugBridge: KrunkedDebugBridge = {
         facingY: state.player.facingY,
         weapons: state.player.weapons.map((w) => ({ weaponId: w.weaponId, level: w.level, evolvedId: w.evolvedId })),
         passives: state.player.passives.map((p) => ({ passiveId: p.passiveId, level: p.level })),
+        shrineBlessings: { ...state.player.shrineBlessings },
       },
+      shrines: state.shrines.map((s) => ({
+        id: s.id,
+        x: s.x,
+        y: s.y,
+        chargeRadius: s.chargeRadius,
+        chargeProgress: s.chargeProgress,
+        charging: s.charging,
+        spent: s.spent,
+      })),
       bosses: state.enemies
         .filter((e) => e.category === 'boss')
         .map((e) => ({ name: e.name, spriteKey: e.spriteKey, x: e.x, y: e.y, hp: e.hp })),
@@ -676,6 +699,17 @@ const debugBridge: KrunkedDebugBridge = {
     const ok = withCues(() => applyPerkChoice(state, index, rng));
     if (ok) {
       inputManager.restoreAfterInterrupt();
+      if (state.mode === 'playing') lastPolledInput = inputManager.poll();
+      syncHudActionButtons();
+      overlays.sync(state, atlas);
+    }
+    return ok;
+  },
+  chooseShrineBlessing(index) {
+    const ok = withCues(() => applyShrineBlessingChoice(state, index, rng));
+    if (ok) {
+      inputManager.restoreAfterInterrupt();
+      if (state.mode === 'playing') lastPolledInput = inputManager.poll();
       syncHudActionButtons();
       overlays.sync(state, atlas);
     }

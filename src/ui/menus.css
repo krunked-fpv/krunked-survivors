@@ -707,6 +707,63 @@
   white-space: nowrap;
 }
 
+.shrine-shell .screen-title {
+  --ds: 4px;
+}
+
+.perk-card.is-shrine {
+  min-height: 224px;
+}
+
+.perk-card.is-cursed {
+  border-image: var(--frame-hot);
+  box-shadow: inset 0 0 0 2px #e05a4f;
+}
+
+.perk-cursed-tag,
+.perk-stack-tag {
+  padding: 2px 6px;
+  font-size: 8px;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.perk-cursed-tag {
+  color: #fff0ed;
+  background: #651325;
+  box-shadow: 0 -2px #ff8f76, 0 2px #310a15;
+}
+
+.perk-stack-tag {
+  color: #0b1926;
+  background: #e0f6ff;
+  box-shadow: 0 -2px #ffffff, 0 2px #326592;
+}
+
+.perk-delta-line.is-drawback {
+  color: #ffb4a8;
+  background: #280d14;
+  box-shadow: 0 -2px #e05a4f, 0 2px #e05a4f, -2px 0 #e05a4f, 2px 0 #e05a4f;
+}
+
+.shrine-boons-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+
+.is-shrine-chip {
+  color: #e0f6ff;
+  box-shadow: 0 -2px #4ea8b8, 0 2px #4ea8b8, -2px 0 #4ea8b8, 2px 0 #4ea8b8;
+}
+
+.is-cursed-chip {
+  color: #ffb4a8;
+  box-shadow: 0 -2px #e05a4f, 0 2px #e05a4f, -2px 0 #e05a4f, 2px 0 #e05a4f;
+}
+
 @keyframes pipBlink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
@@ -1497,6 +1554,14 @@
 
   .levelup-shell .screen-title {
     --ds: 4px;
+  }
+
+  .shrine-shell .screen-title {
+    --ds: 3px;
+  }
+
+  .perk-card.is-shrine {
+    min-height: 128px;
   }
 
   .perk-grid {

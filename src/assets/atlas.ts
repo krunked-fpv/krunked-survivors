@@ -4,9 +4,87 @@ import {
   type AtlasCategory,
   type AtlasManifest,
   type AtlasManifestEntry,
+  type PassiveId,
 } from '../contracts/index.ts';
 
-export type SpriteVariant = 'base' | 'flash_white' | 'flash_crit' | 'frozen' | 'elite' | 'tile_ember' | 'tile_moor';
+export type SpriteVariant =
+  | 'base'
+  | 'flash_white'
+  | 'flash_crit'
+  | 'frozen'
+  | 'elite'
+  | 'shrine_spent'
+  | 'tile_ember'
+  | 'tile_moor';
+
+/** Canonical distinct `20x20` atlas icon key per passive relic. */
+export const PASSIVE_ICON_KEYS: Readonly<Record<PassiveId, string>> = Object.freeze({
+  vital_vessel: 'icon.passive.vital_vessel',
+  chrono_tome: 'icon.passive.chrono_tome',
+  stasis_coil: 'icon.passive.stasis_coil',
+  gilded_die: 'icon.passive.gilded_die',
+  echo_prism: 'icon.passive.echo_prism',
+  prism_lens: 'icon.passive.prism_lens',
+  ember_heart: 'icon.passive.ember_heart',
+  lodestone_ring: 'icon.passive.lodestone_ring',
+});
+
+export function getPassiveIconKey(passiveId: PassiveId): string {
+  return PASSIVE_ICON_KEYS[passiveId];
+}
+
+export const GILDED_DIE_ICON_PALETTE: Readonly<Record<string, string>> = Object.freeze({
+  K: '#0e101a',
+  d: '#6e3418',
+  b: '#a85a24',
+  g: '#e0912f',
+  G: '#f4a259',
+  y: '#ffd18c',
+  h: '#fff4d2',
+  p: '#24110b',
+  r: '#9c1f30',
+});
+
+/**
+ * Clean-room 20x20 beveled gilded die painted over `icon.passive.gilded_die`'s
+ * slot at atlas load (the legacy packed PNG cell at 348,102 holds a winged boot).
+ */
+export const GILDED_DIE_ICON_GRID: readonly string[] = Object.freeze([
+  '....................',
+  '.....KKKKKKKKKKKKKK.',
+  '....KhhhhhhhhhhhhgGK',
+  '...KhhyyyyppyyyyGgbK',
+  '..KhhhyyyyyyyyyGggbK',
+  '.KKKKKKKKKKKKKKgbgbK',
+  '.KGGGGGGGGGGGGKbpgbK',
+  '.KGhyyyyyyyyyGKbpgbK',
+  '.KGyppyyyyppyGKbgbdK',
+  '.KGyppyyyyppyGKbgbdK',
+  '.KGyyyyyyyyyyGKbgbdK',
+  '.KGyyyypryyyyGKbgbdK',
+  '.KGyyyyrpyyyyGKbpgbK',
+  '.KGyyyyyyyyyyGKbpgbK',
+  '.KGyppyyyyppyGKbgdK.',
+  '.KGyppyyyyppyGKbdK..',
+  '.KGyyyyyyyyyGGKdK...',
+  '.KGGGGGGGGGGGGKK....',
+  '.KKKKKKKKKKKKKK.....',
+  '....................',
+]);
+
+function paintGildedDieIcon(ctx: CanvasRenderingContext2D, dx: number, dy: number): void {
+  ctx.clearRect(dx, dy, 20, 20);
+  for (let row = 0; row < GILDED_DIE_ICON_GRID.length; row += 1) {
+    const line = GILDED_DIE_ICON_GRID[row]!;
+    for (let col = 0; col < line.length; col += 1) {
+      const ch = line[col]!;
+      const hex = GILDED_DIE_ICON_PALETTE[ch];
+      if (!hex) continue;
+      ctx.fillStyle = hex;
+      ctx.fillRect(dx + col, dy + row, 1, 1);
+    }
+  }
+}
 
 export interface LoadedAtlas {
   readonly manifest: AtlasManifest;
@@ -26,6 +104,7 @@ export function createEmptyLoadedAtlas(): LoadedAtlas {
       flash_crit: null,
       frozen: null,
       elite: null,
+      shrine_spent: null,
       tile_ember: null,
       tile_moor: null,
     },
@@ -117,6 +196,47 @@ function bakeEliteVariant(src: ImageData, entries: readonly AtlasManifestEntry[]
           d[idx + 2] = 89;
           d[idx + 3] = 255;
         }
+      }
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  return canvas;
+}
+
+/** Weathered desaturated stone variant for spent Runic Shrines with extinguished cyan runes. */
+function bakeShrineSpentVariant(src: ImageData, entries: readonly AtlasManifestEntry[]): HTMLCanvasElement {
+  const { width, height } = src;
+  const { canvas, ctx } = makeCanvas(width, height);
+  const out = new ImageData(new Uint8ClampedArray(src.data), width, height);
+  const s = src.data;
+  const d = out.data;
+
+  for (let eIdx = 0; eIdx < entries.length; eIdx += 1) {
+    const entry = entries[eIdx]!;
+    if (entry.key !== 'prop.rune_obelisk') continue;
+    const { x: fx, y: fy, w: fw, h: fh } = entry.frame;
+    for (let ly = 0; ly < fh; ly += 1) {
+      const py = fy + ly;
+      for (let lx = 0; lx < fw; lx += 1) {
+        const px = fx + lx;
+        const idx = (py * width + px) * 4;
+        if ((s[idx + 3] ?? 0) < 128) continue;
+        const sr = s[idx] ?? 0;
+        const sg = s[idx + 1] ?? 0;
+        const sb = s[idx + 2] ?? 0;
+        const isGlowingRune = sb > sr + 22 && (sg > 110 || sb > 140);
+        if (isGlowingRune) {
+          d[idx] = 34;
+          d[idx + 1] = 39;
+          d[idx + 2] = 52;
+        } else {
+          const lum = sr * 0.299 + sg * 0.587 + sb * 0.114;
+          const muted = Math.round(lum * 0.68);
+          d[idx] = Math.max(12, muted - 2);
+          d[idx + 1] = Math.max(14, muted);
+          d[idx + 2] = Math.min(255, Math.max(18, muted + 6));
+        }
+        d[idx + 3] = 255;
       }
     }
   }
@@ -277,6 +397,10 @@ export async function loadRuntimeAtlas(basePath = './art'): Promise<LoadedAtlas>
 
   const { canvas: baseCanvas, ctx: baseCtx } = makeCanvas(img.naturalWidth, img.naturalHeight);
   baseCtx.drawImage(img, 0, 0);
+  const gildedEntry = orderedSprites[PASSIVE_ICON_KEYS.gilded_die];
+  if (gildedEntry && gildedEntry.frame.w === 20 && gildedEntry.frame.h === 20) {
+    paintGildedDieIcon(baseCtx, gildedEntry.frame.x, gildedEntry.frame.y);
+  }
   const pixels = baseCtx.getImageData(0, 0, img.naturalWidth, img.naturalHeight);
   const entries = Object.values(orderedSprites);
 
@@ -290,6 +414,7 @@ export async function loadRuntimeAtlas(basePath = './art'): Promise<LoadedAtlas>
       flash_crit: bakeSolidSilhouette(pixels, 255, 209, 140),
       frozen: bakeFrozenTint(pixels),
       elite: bakeEliteVariant(pixels, entries),
+      shrine_spent: bakeShrineSpentVariant(pixels, entries),
       tile_ember: bakeBiomeTileVariant(pixels, entries, 'ember'),
       tile_moor: bakeBiomeTileVariant(pixels, entries, 'moor'),
     },

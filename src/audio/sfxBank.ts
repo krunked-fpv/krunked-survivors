@@ -441,6 +441,19 @@ export const SFX_BANK: Readonly<Record<SfxId, SfxSpec>> = {
       p.echo(0.13, 0.35, 0.3);
     },
   },
+  // Warm crystalline shimmer tuned to the active biome key (low-passed tail, zero shrill buzz)
+  shrine_activate: {
+    seconds: 1.15, gain: 0.32, cooldownSec: 0.35, priority: 3, tuned: true,
+    build: (p) => {
+      p.noise({ dur: 0.28, gain: 0.22, attack: 0.015, tau: 0.09, filter: 'lp', cutoff: 1100, cutoffEnd: 260 });
+      p.tone({ at: 0.005, dur: 0.72, wave: 'warm', hz: hz('D4'), detune: 6, gain: 0.48, attack: 0.018, tau: 0.26, filter: 'lp', cutoff: 1400, cutoffEnd: 580 });
+      p.tone({ at: 0.02, dur: 0.68, wave: 'warm', hz: hz('A4'), detune: -6, gain: 0.34, attack: 0.022, tau: 0.24, filter: 'lp', cutoff: 1600, cutoffEnd: 680 });
+      ['D5', 'F5', 'A5', 'C6', 'D6'].forEach((note, i) => {
+        warmChime(p, 0.01 + i * 0.052, note, 0.44 - i * 0.04, 0.15 + i * 0.018);
+      });
+      p.echo(0.11, 0.3, 0.25);
+    },
+  },
 
   // --- Treasure cascade ----------------------------------------------------
   chest_drop: {

@@ -113,7 +113,7 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
       { key: 'prop.crates', x: 168, y: -8, breakable: true, fire: false, size: 16, r: 8 },
       { key: 'prop.candelabra', x: -48, y: -104, breakable: true, fire: true, size: 32, r: 7 },
       { key: 'prop.candelabra', x: 52, y: 104, breakable: true, fire: true, size: 32, r: 7 },
-      { key: 'prop.rune_obelisk', x: 0, y: -132, breakable: false, fire: false, size: 32, r: 10 },
+      { key: 'prop.gravestone', x: 0, y: -132, breakable: false, fire: false, size: 32, r: 10 },
       { key: 'prop.gravestone', x: -206, y: -86, breakable: false, fire: false, size: 32, r: 9 },
       { key: 'prop.gravestone', x: 208, y: 84, breakable: false, fire: false, size: 32, r: 9 },
       { key: 'prop.lamppost', x: 186, y: -96, breakable: false, fire: true, size: 32, r: 6 },
@@ -129,7 +129,7 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
     ],
     decorProps: [
       { key: 'prop.gravestone', fire: false, size: 32, r: 9 },
-      { key: 'prop.rune_obelisk', fire: false, size: 32, r: 10 },
+      { key: 'prop.gargoyle_statue', fire: false, size: 32, r: 10 },
       { key: 'prop.lamppost', fire: true, size: 32, r: 6 },
       { key: 'prop.gargoyle_statue', fire: false, size: 32, r: 10 },
     ],
@@ -201,7 +201,7 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
     decorProps: [
       { key: 'prop.sarcophagus', fire: false, size: 32, r: 13 },
       { key: 'prop.gargoyle_statue', fire: false, size: 32, r: 10 },
-      { key: 'prop.rune_obelisk', fire: false, size: 32, r: 10 },
+      { key: 'prop.gargoyle_statue', fire: false, size: 32, r: 10 },
     ],
   },
   {

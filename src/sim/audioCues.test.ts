@@ -309,6 +309,28 @@ describe('sim audio cues', () => {
     assert.ok(run.state.audioCues.includes('boss_kill'));
   });
 
+  it('base Frost Nova 0-damage freeze pulse never fires the combat hit crunch cue', () => {
+    const run = quietRun();
+    grantWeaponToPlayer(run.state, 'frost_nova', 1);
+    pack(run, 4, { hp: 50, maxHp: 50 });
+    run.state.wave.globalFreezeSec = 0;
+    for (const enemy of run.state.enemies) enemy.speed = 0;
+    const heard = listen(run, 30);
+    assert.ok(heard.has('frost'), `expected frost cast cue, got ${[...heard].join()}`);
+    assert.equal(heard.has('hit'), false, `0-damage freeze pulse must not emit hit cue: ${[...heard].join()}`);
+    assert.equal(heard.has('crit'), false, `0-damage freeze pulse must not emit crit cue: ${[...heard].join()}`);
+    assert.ok(run.state.enemies.every((e) => e.freezeSec > 0), 'enemies should still be frozen');
+
+    const evoRun = quietRun();
+    grantWeaponToPlayer(evoRun.state, 'frost_nova', 8).evolvedId = CORE_WEAPONS.frost_nova.evolutionId;
+    pack(evoRun, 2, { hp: 500, maxHp: 500 });
+    evoRun.state.wave.globalFreezeSec = 0;
+    for (const enemy of evoRun.state.enemies) enemy.speed = 0;
+    const evoHeard = listen(evoRun, 60);
+    assert.ok(evoHeard.has('frost_evo'), `expected frost_evo cue, got ${[...evoHeard].join()}`);
+    assert.ok(evoHeard.has('hit') || evoHeard.has('kill'), `damaging Absolute Zero shatter should emit impact audio`);
+  });
+
   it('braziers burst differently from crates', () => {
     for (const emitsFire of [true, false]) {
       const run = quietRun();

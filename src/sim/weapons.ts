@@ -1004,8 +1004,10 @@ export function stepProjectiles(
         p.cursed && (p.kind === 'orbit_blade' || rng.nextFloat() < 0.35),
         rng,
       );
-      if (p.kind === 'orbit_blade') hooks.emitCue(state, 'blade_hit');
-      else if (p.weaponId === 'boomerang_cleaver') hooks.emitCue(state, 'cleaver_hit');
+      if (hitDamage > 0) {
+        if (p.kind === 'orbit_blade') hooks.emitCue(state, 'blade_hit');
+        else if (p.weaponId === 'boomerang_cleaver') hooks.emitCue(state, 'cleaver_hit');
+      }
       if (p.lifestealLeft > 0) {
         hooks.healPlayer(state, p.lifestealLeft);
         p.lifestealLeft = 0;

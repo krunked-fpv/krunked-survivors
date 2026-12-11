@@ -23,8 +23,12 @@ export interface SfxSpec {
   readonly build: (p: Pcm) => void;
 }
 
-/** MIDI pitch the XP chimes are rendered at; playback rate moves them along the ladder. */
-export const XP_RENDER_MIDI = 86;
+/** MIDI pitch (D4, 293.7 Hz) the warm XP marimba ticks render at; playback rate moves gently up the ladder. */
+export const XP_RENDER_MIDI = 62;
+/** Shared minimum retrigger window (70 ms) across all XP gem tiers so magnet vacuums ripple smoothly. */
+export const XP_COOLDOWN_SEC = 0.07;
+/** Low-pass ceiling baked into rendered XP buffers so highs stay rolled off under ~1.8 kHz at top streak pitch. */
+export const XP_LOWPASS_CUTOFF_HZ = 1200;
 /** Pitch class (D) that `tuned` effects are authored in. */
 export const TUNED_TONIC_MIDI = 74;
 
@@ -83,8 +87,46 @@ function coinPing(p: Pcm, at: number, note: string, gain: number): void {
   p.tone({ at, dur: 0.3, wave: 'glass', hz: hz(note), gain, attack: 0.001, tau: 0.07 });
 }
 
+/** Warm, low-passed glassy-marimba pickup tick (zero inharmonic bell partials). */
 function xpChime(p: Pcm, ratios: readonly number[], gap: number, tau: number): void {
-  ratios.forEach((r, i) => p.bell(i * gap, XP_HZ * r, 0.6 / (1 + i * 0.25), tau));
+  ratios.forEach((r, i) => {
+    const at = i * gap;
+    const amp = 0.72 / (1 + i * 0.28);
+    const freq = XP_HZ * r;
+    p.tone({
+      at,
+      dur: tau * 4.2,
+      wave: 'sine',
+      hz: freq,
+      gain: amp,
+      attack: 0.0025,
+      tau,
+      filter: 'lp',
+      cutoff: XP_LOWPASS_CUTOFF_HZ,
+      cutoffEnd: 620,
+    });
+    p.tone({
+      at,
+      dur: tau * 1.9,
+      wave: 'glass',
+      hz: freq * 2,
+      gain: amp * 0.14,
+      attack: 0.002,
+      tau: tau * 0.32,
+      filter: 'lp',
+      cutoff: XP_LOWPASS_CUTOFF_HZ,
+      cutoffEnd: 650,
+    });
+    p.noise({
+      at,
+      dur: 0.012,
+      gain: amp * 0.09,
+      attack: 0.001,
+      tau: 0.0028,
+      filter: 'lp',
+      cutoff: 980,
+    });
+  });
 }
 
 export const SFX_BANK: Readonly<Record<SfxId, SfxSpec>> = {
@@ -293,21 +335,21 @@ export const SFX_BANK: Readonly<Record<SfxId, SfxSpec>> = {
   },
 
   // --- Pickups & progression ----------------------------------------------
-  xp: { seconds: 0.3, gain: 0.23, cooldownSec: 0.045, priority: 2, build: (p) => xpChime(p, [1], 0, 0.06) },
-  xp_amber: { seconds: 0.36, gain: 0.26, cooldownSec: 0.045, priority: 2, build: (p) => xpChime(p, [1, 1.5], 0.012, 0.075) },
+  xp: { seconds: 0.2, gain: 0.13, cooldownSec: XP_COOLDOWN_SEC, priority: 2, build: (p) => xpChime(p, [1], 0, 0.045) },
+  xp_amber: { seconds: 0.26, gain: 0.145, cooldownSec: XP_COOLDOWN_SEC, priority: 2, build: (p) => xpChime(p, [1, 1.5], 0.014, 0.056) },
   xp_violet: {
-    seconds: 0.48, gain: 0.28, cooldownSec: 0.045, priority: 2,
+    seconds: 0.34, gain: 0.158, cooldownSec: XP_COOLDOWN_SEC, priority: 2,
     build: (p) => {
-      xpChime(p, [1, 1.1892, 1.5], 0.018, 0.09);
-      p.tone({ dur: 0.3, wave: 'warm', hz: XP_HZ / 2, detune: 14, gain: 0.3, tau: 0.07 });
+      xpChime(p, [1, 1.1892, 1.5], 0.016, 0.068);
+      p.tone({ dur: 0.24, wave: 'warm', hz: XP_HZ * 0.5, detune: 10, gain: 0.24, attack: 0.004, tau: 0.065, filter: 'lp', cutoff: 900 });
     },
   },
   xp_prismatic: {
-    seconds: 0.75, gain: 0.3, cooldownSec: 0.045, priority: 2,
+    seconds: 0.48, gain: 0.17, cooldownSec: XP_COOLDOWN_SEC, priority: 2,
     build: (p) => {
-      xpChime(p, [0.5, 0.75, 1, 1.1892, 1.5], 0.03, 0.12);
-      p.tone({ dur: 0.5, wave: 'warm', hz: XP_HZ / 4, detune: 16, gain: 0.35, tau: 0.12 });
-      p.echo(0.09, 0.4, 0.4);
+      xpChime(p, [0.75, 1, 1.1892, 1.5], 0.022, 0.09);
+      p.tone({ dur: 0.36, wave: 'warm', hz: XP_HZ * 0.5, detune: 12, gain: 0.3, attack: 0.005, tau: 0.095, filter: 'lp', cutoff: 850 });
+      p.echo(0.085, 0.28, 0.22);
     },
   },
   levelup: {

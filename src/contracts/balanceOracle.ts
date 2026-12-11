@@ -292,7 +292,7 @@ export const CHEST_JACKPOT_PROFILES: Readonly<Record<ChestProfileId, ChestJackpo
       oneItemBaseWeight: 50,
       threeItemChancePct: 10,
       fiveItemChancePct: 3,
-      canEvolve: false,
+      canEvolve: true,
       earliestMinute: 7,
     },
     mid_elite: {
@@ -843,6 +843,84 @@ export function xpRequiredForNextLevel(level: number): number {
     baseAt20 + (c.midTierEndLevel - c.midTierStartLevel) * c.midStepPerLevel + c.lateStepPerLevel;
   const milestone = lvl === c.lateTierStartLevel ? c.lateMilestoneBonusAt40 : 0;
   return baseAt40 + (lvl - c.lateTierStartLevel) * c.lateStepPerLevel + milestone;
+}
+
+export interface OrbitBladeCycleSpec {
+  readonly activeSec: number;
+  readonly offSec: number;
+}
+
+export interface WavePressureFloorSpec {
+  readonly minute: number;
+  readonly hpFloor: number;
+  readonly kbResFloor: number;
+  readonly contactDamage: number;
+  readonly speedMul: number;
+  readonly intervalMul: number;
+}
+
+/**
+ * Live-run pacing overlays layered cleanly above the frozen Wave 0 raw oracle tables.
+ * Tightens the unfocused early floor (Min 0-6) while rewarding focused synergy,
+ * evolutions (starting at Min 7 chests), and Luck-scaled Gilded high-rolls.
+ */
+export const RUN_PACING_TUNING = deepFreeze({
+  /** Breathed early incremental XP curve targeting Lv.2 around 00:18-00:25 and steady ramp into Min 7-10. */
+  earlyRunXpThresholds: [15, 22, 32, 48, 66, 86, 106, 126, 146, 166] as readonly number[],
+  earlyRunStepAfterTable: 16,
+  /** Escalating per-minute wave pressure floors (index clamped to final entry; damage climbs +2/min past Min 8). */
+  wavePressureFloors: [
+    { minute: 0, hpFloor: 6, kbResFloor: 0.0, contactDamage: 7, speedMul: 0.53, intervalMul: 0.86 },
+    { minute: 1, hpFloor: 7, kbResFloor: 0.14, contactDamage: 9, speedMul: 0.69, intervalMul: 0.86 },
+    { minute: 2, hpFloor: 26, kbResFloor: 0.58, contactDamage: 12, speedMul: 0.8, intervalMul: 0.8 },
+    { minute: 3, hpFloor: 46, kbResFloor: 0.64, contactDamage: 14, speedMul: 0.85, intervalMul: 0.8 },
+    { minute: 4, hpFloor: 74, kbResFloor: 0.7, contactDamage: 16, speedMul: 0.83, intervalMul: 0.8 },
+    { minute: 5, hpFloor: 125, kbResFloor: 0.74, contactDamage: 18, speedMul: 0.86, intervalMul: 0.8 },
+    { minute: 6, hpFloor: 138, kbResFloor: 0.74, contactDamage: 20, speedMul: 0.88, intervalMul: 0.78 },
+    { minute: 7, hpFloor: 72, kbResFloor: 0.48, contactDamage: 22, speedMul: 0.9, intervalMul: 0.68 },
+    { minute: 8, hpFloor: 62, kbResFloor: 0.42, contactDamage: 24, speedMul: 0.92, intervalMul: 0.55 },
+  ] as readonly WavePressureFloorSpec[],
+  lateContactDamageStepPerMin: 2,
+  maxContactDamageFloor: 42,
+  /** Authentic active/cooldown cadence for core Orbit Blades Lv 1-8 (Aegis Gyre evolution is continuous). */
+  orbitBladesCycleSec: [
+    { activeSec: 2.8, offSec: 2.4 },
+    { activeSec: 2.8, offSec: 2.3 },
+    { activeSec: 2.9, offSec: 2.1 },
+    { activeSec: 3.0, offSec: 1.9 },
+    { activeSec: 3.1, offSec: 1.6 },
+    { activeSec: 3.4, offSec: 1.1 },
+    { activeSec: 3.8, offSec: 0.55 },
+    { activeSec: 4.2, offSec: 0.25 },
+  ] as readonly OrbitBladeCycleSpec[],
+  /** Core weapon mastery multiplier spikes (Lv 1-5 unchanged at 1.0x so unfocused scatter gets no free lift). */
+  coreMasteryDamageMul: [1, 1, 1, 1, 1, 1.25, 1.5, 1.85] as readonly number[],
+  evoMasteryBaseMul: 2.25,
+  evoMasteryStepPerLevel: 0.3,
+  pairedSynergyResonanceMinLevel: 5,
+  pairedSynergyResonanceMul: 1.22,
+  minCooldownMul: 0.28,
+  /** Lucky GILDED high-roll level-up card odds (base 12%, scaled proportionally by player luckMul). */
+  gildedRollBaseChance: 0.12,
+  gildedRollMaxChance: 0.45,
+  gildedMightSurge: 0.3,
+  gildedAreaSurge: 0.3,
+  gildedBonusProjectiles: 2,
+});
+
+/** Computes incremental XP needed during a live run while leaving frozen `xpRequiredForNextLevel` untouched. */
+export function computeRunXpToNext(level: number): number {
+  const lvl = Math.max(1, Math.floor(level));
+  const table = RUN_PACING_TUNING.earlyRunXpThresholds;
+  if (lvl <= table.length) {
+    return table[lvl - 1]!;
+  }
+  const c = JUICE_CURVES.levelXpCurve;
+  const lastTable = table[table.length - 1]!;
+  if (lvl <= c.earlyTierEndLevel) {
+    return lastTable + (lvl - table.length) * RUN_PACING_TUNING.earlyRunStepAfterTable;
+  }
+  return xpRequiredForNextLevel(lvl);
 }
 
 /**

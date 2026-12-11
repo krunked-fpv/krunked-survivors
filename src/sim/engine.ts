@@ -8,13 +8,14 @@ import {
   JUICE_CURVES,
   PALETTE,
   PASSIVE_RELICS,
+  RUN_PACING_TUNING,
   UNIT_SCALE,
   computeEnemyHp,
+  computeRunXpToNext,
   getWaveForTimeSec,
   getWeaponLevelStats,
   resolveChestItemCount,
   snapshotPrevTransform,
-  xpRequiredForNextLevel,
   type BossRole,
   type ChestItemCount,
   type ChestProfileId,
@@ -23,6 +24,7 @@ import {
   type InterpolatedTransform,
   type PassiveId,
   type SeededRng,
+  type WavePressureFloorSpec,
   type WeaponId,
 } from '../contracts/index.ts';
 import { getBiomeById, type BiomeId } from './biomes.ts';
@@ -34,7 +36,9 @@ import type {
   ChestSpriteTier,
   DamageNumberTier,
   EnemyEntity,
+  EnemyProjectileEntity,
   EnemyTierCategory,
+  GildedBonusKind,
   PerkOffer,
   PickupKind,
   PlayerState,
@@ -69,9 +73,25 @@ const ALL_PASSIVE_IDS: readonly PassiveId[] = Object.keys(PASSIVE_RELICS) as Pas
 export const STAGE_VICTORY_TIME_SEC = UNIT_SCALE.stageTimeLimitSec;
 
 const RING_ENCIRCLEMENT_COUNT = 16;
+const PERIODIC_RING_FIRST_SEC = 148;
+const PERIODIC_RING_INTERVAL_SEC = 42;
+const PERIODIC_RING_DURATION_SEC = 24;
+const RING_MEMBER_SPEED_MUL = 1.0;
 const SWARM_RUSH_PACK_SIZE = 6;
 const TIMED_SURGE_PACK_SIZE = 12;
 const SWARM_TIMER_EPS = 1e-9;
+
+export const ARCHER_TELEGRAPH_SEC = 0.65;
+export const ARCHER_ARROW_SPEED_PX = 122;
+export const ARCHER_COOLDOWN_SEC = 2.9;
+const ARCHER_MIN_RANGE_PX = 44;
+const ARCHER_MAX_RANGE_PX = 235;
+const ARCHER_ARROW_RADIUS_PX = 3;
+const ARCHER_ARROW_LIFETIME_SEC = 2.6;
+const MAX_ENEMY_PROJECTILES = 28;
+
+export const GILDED_ROLL_BASE_CHANCE = RUN_PACING_TUNING.gildedRollBaseChance;
+export const GILDED_ROLL_MAX_CHANCE = RUN_PACING_TUNING.gildedRollMaxChance;
 
 /** Linear player movement response multipliers anchored to 60 Hz fixed ticks. */
 export const PLAYER_ACCEL_RATE_MUL = 26;
@@ -87,12 +107,12 @@ export const CAMERA_FOLLOW_SNAP_RATE = 30;
 export const ENEMY_SPEED_PARITY_MUL = 0.88;
 export const BOSS_SPEED_PARITY_MUL = 0.85;
 
-/** Player contact survivability tuning (applied without mutating frozen Wave 0 contracts). */
-export const PLAYER_CONTACT_INVULN_SEC = 0.35;
-export const PLAYER_BASE_REGEN_PER_SEC = 0.25;
+/** Player contact survivability anchored directly to frozen oracle stats (180 ms i-frames, 0 base regen, no radial hurt shield). */
+export const PLAYER_CONTACT_INVULN_SEC = BASE_HERO_STATS.contactInvulnMs / 1000;
+export const PLAYER_BASE_REGEN_PER_SEC = BASE_HERO_STATS.baseRegenPerSec;
 export const PLAYER_BASE_PICKUP_RADIUS_PX = 42;
-export const CONTACT_PUSHBACK_RADIUS_PX = 28;
-export const CONTACT_PUSHBACK_IMPULSE_PX = 105;
+export const CONTACT_PUSHBACK_RADIUS_PX = 0;
+export const CONTACT_PUSHBACK_IMPULSE_PX = 0;
 export const ROSARY_BASE_DROP_CHANCE = 0.04;
 export const ROSARY_MAX_DROP_CHANCE = 0.07;
 export const ROSARY_FLASH_SEC = 0.32;
@@ -105,18 +125,42 @@ export interface WaveOnboardingScaling {
   readonly intervalMul: number;
 }
 
-/** Smooth Minute 0-3 onboarding multipliers converging to full 1.0x oracle pacing at Minute 3+. */
+/** Returns minute-scaled HP, knockback-resistance, contact-damage, speed, and interval floors for `elapsedSec`. */
+export function getWavePressureProfile(elapsedSec: number): WavePressureFloorSpec {
+  const minute = Math.max(0, Math.floor(Number.isFinite(elapsedSec) ? elapsedSec / 60 : 0));
+  const table = RUN_PACING_TUNING.wavePressureFloors;
+  if (minute < table.length) {
+    return table[minute]!;
+  }
+  const tail = table[table.length - 1]!;
+  const extraMinutes = minute - tail.minute;
+  const contactDamage = Math.min(
+    RUN_PACING_TUNING.maxContactDamageFloor,
+    tail.contactDamage + extraMinutes * RUN_PACING_TUNING.lateContactDamageStepPerMin,
+  );
+  return { ...tail, minute, contactDamage };
+}
+
+/** Clean minute-scaled contact damage floor (`Min 0: 7`, `Min 2: 12`, `Min 5: 18`, `Min 8+: 24+`). */
+export function getScaledContactDamage(elapsedSec: number): number {
+  return getWavePressureProfile(elapsedSec).contactDamage;
+}
+
+/** Smooth per-minute speed and spawn cadence multipliers backed by `getWavePressureProfile`. */
 export function getWaveOnboardingScaling(elapsedSec: number): WaveOnboardingScaling {
-  if (elapsedSec < 60) {
-    return { speedMul: 0.7, hpMul: 0.85, damageMul: 0.6, intervalMul: 0.85 };
-  }
-  if (elapsedSec < 120) {
-    return { speedMul: 0.82, hpMul: 0.92, damageMul: 0.67, intervalMul: 0.88 };
-  }
-  if (elapsedSec < 180) {
-    return { speedMul: 0.9, hpMul: 1.0, damageMul: 0.9, intervalMul: 0.95 };
-  }
-  return { speedMul: 1.0, hpMul: 1.0, damageMul: 1.0, intervalMul: 1.0 };
+  const profile = getWavePressureProfile(elapsedSec);
+  return {
+    speedMul: profile.speedMul,
+    hpMul: 1.0,
+    damageMul: 1.0,
+    intervalMul: profile.intervalMul,
+  };
+}
+
+/** Effective probability that an eligible level-up offer upgrades into a GILDED high-roll card. */
+export function computeGildedRollChance(luckMul: number): number {
+  const luck = Number.isFinite(luckMul) ? Math.max(0.5, luckMul) : 1;
+  return Math.min(GILDED_ROLL_MAX_CHANCE, GILDED_ROLL_BASE_CHANCE * luck);
 }
 
 function ensureWeaponStats(state: SimState, weaponId: WeaponId): WeaponRunStats {
@@ -170,6 +214,9 @@ function snapshotAllMovableTransforms(state: SimState): void {
   }
   for (let i = 0; i < state.projectiles.length; i += 1) {
     snapshotPrevTransform(state.projectiles[i]!);
+  }
+  for (let i = 0; i < state.enemyProjectiles.length; i += 1) {
+    snapshotPrevTransform(state.enemyProjectiles[i]!);
   }
   for (let i = 0; i < state.gems.length; i += 1) {
     snapshotPrevTransform(state.gems[i]!);
@@ -320,7 +367,7 @@ function createPlayer(heroId: HeroId): PlayerState {
     hp: hero.maxHp,
     maxHp: hero.maxHp,
     xp: 0,
-    xpToNext: xpRequiredForNextLevel(1),
+    xpToNext: computeRunXpToNext(1),
     level: 1,
     invulnSec: 0,
     hitFlashSec: 0,
@@ -334,6 +381,9 @@ function createPlayer(heroId: HeroId): PlayerState {
     durationMul: BASE_HERO_STATS.durationMul,
     luckMul: hero.luckMul,
     bonusAmount: BASE_HERO_STATS.bonusAmount,
+    gildedMightBonus: 0,
+    gildedAreaBonus: 0,
+    gildedAmountBonus: 0,
     regenPerSec: BASE_HERO_STATS.baseRegenPerSec + PLAYER_BASE_REGEN_PER_SEC,
     pickupRadius: PLAYER_BASE_PICKUP_RADIUS_PX,
     cursedStrikes: hero.cursedStrikes,
@@ -394,11 +444,12 @@ function recalcPassiveDerivedStats(state: SimState): void {
   if (p.maxHp > oldMax) {
     p.hp = Math.min(p.maxHp, p.hp + (p.maxHp - oldMax));
   }
-  p.cooldownMul = Math.max(0.35, 1 + cdDelta);
+  p.mightMul = hero.mightMul + p.gildedMightBonus;
+  p.cooldownMul = Math.max(RUN_PACING_TUNING.minCooldownMul, 1 + cdDelta);
   p.durationMul = 1 + durBonus;
   p.luckMul = hero.luckMul + luckBonus;
-  p.bonusAmount = Math.round(amountBonus);
-  p.areaMul = 1 + areaBonus;
+  p.bonusAmount = Math.round(amountBonus) + p.gildedAmountBonus;
+  p.areaMul = 1 + areaBonus + p.gildedAreaBonus;
   p.regenPerSec = BASE_HERO_STATS.baseRegenPerSec + PLAYER_BASE_REGEN_PER_SEC + regenBonus;
   p.pickupRadius = PLAYER_BASE_PICKUP_RADIUS_PX * magnetMul;
 }
@@ -609,11 +660,11 @@ function spawnEnemyAt(
     isElite = true;
   }
 
-  const onboarding = getWaveOnboardingScaling(state.elapsedSec);
-  const baseHp = Math.max(3, Math.round((wave.avgBaseHpPoints || 5) * onboarding.hpMul));
+  const pressure = getWavePressureProfile(state.elapsedSec);
+  const baseHp = Math.max(pressure.hpFloor, Math.round(wave.avgBaseHpPoints || 5));
   const maxHp = Math.max(3, Math.round(baseHp * hpMul * biome.stageHpMul));
   const baseSpd = wave.logicalSpeedPxPerSec > 0 ? wave.logicalSpeedPxPerSec : 46;
-  const kbRes = Math.max(0, Math.min(1, wave.knockbackResistance + biome.stageKbResBonus));
+  const kbRes = Math.max(0, Math.min(1, Math.max(wave.knockbackResistance, pressure.kbResFloor) + biome.stageKbResBonus));
   const enemy: EnemyEntity = {
     id: allocId(state),
     prevX: x,
@@ -628,8 +679,8 @@ function spawnEnemyAt(
     radius,
     hp: maxHp,
     maxHp,
-    speed: baseSpd * spdMul * biome.stageSpdMul * ENEMY_SPEED_PARITY_MUL * onboarding.speedMul,
-    contactDamage: Math.max(3, Math.round((wave.contactDamage || 5) * onboarding.damageMul)),
+    speed: baseSpd * spdMul * biome.stageSpdMul * ENEMY_SPEED_PARITY_MUL * pressure.speedMul,
+    contactDamage: Math.max(pressure.contactDamage, Math.round(wave.contactDamage || 0)),
     knockbackRes: kbRes,
     xpReward: Math.max(1, Math.round(wave.avgXpReward || 1)),
     chestProfile: null,
@@ -646,6 +697,11 @@ function spawnEnemyAt(
     freezeSec: 0,
     despawnSec: 0,
     walkPhase: rng.nextFloat() * Math.PI * 2,
+    rangedCooldownSec: spriteKey === 'enemy.skeleton_archer' ? 1.2 + rng.nextFloat() * 1.4 : 0,
+    telegraphSec: 0,
+    aimX: 1,
+    aimY: 0,
+    isRingMember: false,
   };
   state.enemies.push(enemy);
   return enemy;
@@ -734,7 +790,7 @@ export function spawnBossEntity(
     hp: maxHp,
     maxHp,
     speed: Math.max(24, speedPx * biome.stageSpdMul * BOSS_SPEED_PARITY_MUL),
-    contactDamage,
+    contactDamage: Math.max(contactDamage, getScaledContactDamage(state.elapsedSec)),
     knockbackRes: clampedKbRes,
     xpReward,
     chestProfile: chestProfile ?? 'standard_late',
@@ -751,6 +807,11 @@ export function spawnBossEntity(
     freezeSec: 0,
     despawnSec: 0,
     walkPhase: 0,
+    rangedCooldownSec: 0,
+    telegraphSec: 0,
+    aimX: 1,
+    aimY: 0,
+    isRingMember: false,
   };
   state.enemies.push(boss);
   if (category === 'boss') {
@@ -932,6 +993,71 @@ function describePassiveDelta(passiveId: PassiveId, currentLevel: number): strin
   }
 }
 
+const GILDED_ACCENT_HEX = '#ffd166';
+
+function maybeGildPerkOffer(offer: PerkOffer, luckMul: number, rng: SeededRng): PerkOffer {
+  if (offer.kind === 'gold_heal') {
+    return offer;
+  }
+  if (rng.nextFloat() >= computeGildedRollChance(luckMul)) {
+    return offer;
+  }
+  const maxLevel = offer.kind === 'passive' ? PASSIVE_RELICS[offer.targetId as PassiveId].maxLevel : 8;
+  const canDouble = offer.currentLevel + 2 <= maxLevel;
+  const roll = rng.nextFloat();
+  let kind: GildedBonusKind;
+  if (canDouble && roll < 0.45) {
+    kind = 'double_level';
+  } else if (roll < (canDouble ? 0.68 : 0.35)) {
+    kind = 'bonus_amount';
+  } else {
+    kind = 'power_surge';
+  }
+
+  if (kind === 'double_level') {
+    const nextLevel = offer.currentLevel + 2;
+    const badge =
+      offer.kind === 'evolution'
+        ? `EVO LV ${nextLevel}`
+        : offer.currentLevel === 0
+          ? `GILDED LV ${nextLevel}`
+          : `LV ${offer.currentLevel} -> ${nextLevel}`;
+    const synergyTag =
+      offer.kind === 'weapon' && nextLevel === 8 && offer.synergyTag !== null
+        ? `EVO READY: ${EVOLVED_WEAPONS[CORE_WEAPONS[offer.targetId as WeaponId].evolutionId].name.toUpperCase()}`
+        : offer.synergyTag;
+    return {
+      ...offer,
+      badge,
+      nextLevel,
+      deltaLines: [...offer.deltaLines, 'LEVELS +2'],
+      accentHex: GILDED_ACCENT_HEX,
+      synergyTag,
+      gilded: true,
+      gildedBonus: { kind, label: '+2 LEVELS' },
+    };
+  }
+  if (kind === 'bonus_amount') {
+    const bonus = RUN_PACING_TUNING.gildedBonusProjectiles;
+    return {
+      ...offer,
+      deltaLines: [...offer.deltaLines, `PROJ +${bonus}`],
+      accentHex: GILDED_ACCENT_HEX,
+      gilded: true,
+      gildedBonus: { kind, label: `+${bonus} PROJECTILES` },
+    };
+  }
+  const mightPct = Math.round(RUN_PACING_TUNING.gildedMightSurge * 100);
+  const areaPct = Math.round(RUN_PACING_TUNING.gildedAreaSurge * 100);
+  return {
+    ...offer,
+    deltaLines: [...offer.deltaLines, `MIGHT +${mightPct}%`, `AREA +${areaPct}%`],
+    accentHex: GILDED_ACCENT_HEX,
+    gilded: true,
+    gildedBonus: { kind, label: `+${mightPct}% MIGHT & AREA` },
+  };
+}
+
 export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
   const p = state.player;
   const pool: { offer: PerkOffer; weight: number }[] = [];
@@ -967,11 +1093,14 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
               accentHex: PALETTE.accentAmberBright,
               synergyTag: `FROM ${spec.name.toUpperCase()}`,
               synergyIconKey: `icon.passive.${spec.pairedPassiveId}`,
+              gilded: false,
+              gildedBonus: null,
             },
             weight: 120,
           });
         }
       } else if (owned.level < 8) {
+        const focusBoost = owned.level >= 3 ? (owned.level - 2) * 0.25 : 0;
         pool.push({
           offer: {
             id: `wpn:${wid}`,
@@ -986,8 +1115,10 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
             accentHex: PALETTE.accentAmber,
             synergyTag: weaponSynergyTag,
             synergyIconKey: weaponSynergyIcon,
+            gilded: false,
+            gildedBonus: null,
           },
-          weight: spec.rarityWeight * 1.45,
+          weight: spec.rarityWeight * (1.45 + focusBoost),
         });
       }
     } else if (p.weapons.length < BASE_HERO_STATS.maxWeaponSlots) {
@@ -1005,6 +1136,8 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
           accentHex: PALETTE.accentFrost,
           synergyTag: weaponSynergyTag,
           synergyIconKey: weaponSynergyIcon,
+          gilded: false,
+          gildedBonus: null,
         },
         weight: spec.rarityWeight * (hasPairedPassive ? 1.25 : 1.0),
       });
@@ -1032,6 +1165,11 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
         : `EVOLVES ${CORE_WEAPONS[pairedWid].name.toUpperCase()}`
       : null;
     const passiveSynergyIcon = ownedPairedWeapon && pairedWid ? `icon.weapon.${pairedWid}` : null;
+    const passiveSynergyWeight = ownedPairedWeapon
+      ? !owned && ownedPairedWeapon.level >= 5
+        ? 2.1
+        : 1.35
+      : 1.0;
     pool.push({
       offer: {
         id: `pas:${pid}`,
@@ -1046,8 +1184,10 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
         accentHex: passiveSynergyTag ? PALETTE.accentAmberBright : PALETTE.accentArcane,
         synergyTag: passiveSynergyTag,
         synergyIconKey: passiveSynergyIcon,
+        gilded: false,
+        gildedBonus: null,
       },
-      weight: spec.rarityWeight * (owned ? 1.25 : 0.95) * (passiveSynergyTag ? 1.25 : 1.0),
+      weight: spec.rarityWeight * (owned ? 1.25 : 0.95) * passiveSynergyWeight,
     });
   }
 
@@ -1066,7 +1206,7 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
         break;
       }
     }
-    picked.push(pool[chosenIdx]!.offer);
+    picked.push(maybeGildPerkOffer(pool[chosenIdx]!.offer, p.luckMul, rng));
     pool.splice(chosenIdx, 1);
   }
 
@@ -1085,6 +1225,8 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
       accentHex: PALETTE.accentAmberBright,
       synergyTag: null,
       synergyIconKey: null,
+      gilded: false,
+      gildedBonus: null,
     });
   }
 
@@ -1100,32 +1242,35 @@ export function applyPerkChoice(state: SimState, index: number, rng: SeededRng):
     return false;
   }
   const p = state.player;
+  const levelGain = offer.gilded && offer.gildedBonus?.kind === 'double_level' ? 2 : 1;
   if (offer.kind === 'weapon') {
     const wid = offer.targetId as WeaponId;
     const owned = p.weapons.find((w) => w.weaponId === wid);
     if (owned) {
       if (!owned.evolvedId) {
-        owned.level = Math.min(8, owned.level + 1);
+        owned.level = Math.min(8, owned.level + levelGain);
         owned.cooldownSec = Math.min(owned.cooldownSec, 0.15);
       }
     } else if (p.weapons.length < BASE_HERO_STATS.maxWeaponSlots) {
-      p.weapons.push(createInitialWeaponSlot(wid));
+      const slot = createInitialWeaponSlot(wid);
+      slot.level = Math.min(8, levelGain);
+      p.weapons.push(slot);
       ensureWeaponStats(state, wid);
     }
   } else if (offer.kind === 'evolution') {
     const wid = offer.targetId as WeaponId;
     const owned = p.weapons.find((w) => w.weaponId === wid);
     if (owned && owned.evolvedId) {
-      owned.level = Math.min(8, owned.level + 1);
+      owned.level = Math.min(8, owned.level + levelGain);
     }
   } else if (offer.kind === 'passive') {
     const pid = offer.targetId as PassiveId;
     const spec = PASSIVE_RELICS[pid];
     const owned = p.passives.find((item) => item.passiveId === pid);
     if (owned) {
-      owned.level = Math.min(spec.maxLevel, owned.level + 1);
+      owned.level = Math.min(spec.maxLevel, owned.level + levelGain);
     } else if (p.passives.length < BASE_HERO_STATS.maxPassiveSlots) {
-      p.passives.push({ passiveId: pid, level: 1 });
+      p.passives.push({ passiveId: pid, level: Math.min(spec.maxLevel, levelGain) });
     }
     recalcPassiveDerivedStats(state);
   } else {
@@ -1134,6 +1279,19 @@ export function applyPerkChoice(state: SimState, index: number, rng: SeededRng):
     } else {
       state.gold += 25;
     }
+  }
+
+  if (offer.gilded && offer.gildedBonus) {
+    if (offer.gildedBonus.kind === 'bonus_amount') {
+      p.gildedAmountBonus += RUN_PACING_TUNING.gildedBonusProjectiles;
+      recalcPassiveDerivedStats(state);
+    } else if (offer.gildedBonus.kind === 'power_surge') {
+      p.gildedMightBonus += RUN_PACING_TUNING.gildedMightSurge;
+      p.gildedAreaBonus += RUN_PACING_TUNING.gildedAreaSurge;
+      recalcPassiveDerivedStats(state);
+    }
+    state.bannerText = `LUCKY ROLL! ${offer.gildedBonus.label}`;
+    state.bannerTimerSec = 1.6;
   }
 
   state.pendingLevelUps = Math.max(0, state.pendingLevelUps - 1);
@@ -1400,7 +1558,7 @@ function awardXp(state: SimState, amount: number, cue: SimAudioCue, rng: SeededR
   while (p.xp >= p.xpToNext) {
     p.xp -= p.xpToNext;
     p.level += 1;
-    p.xpToNext = xpRequiredForNextLevel(p.level);
+    p.xpToNext = computeRunXpToNext(p.level);
     state.pendingLevelUps += 1;
   }
   if (state.pendingLevelUps > 0 && state.mode === 'playing') {
@@ -1727,6 +1885,7 @@ function executeSwarmEvent(state: SimState, ev: Readonly<ScheduledSwarmEvent>, r
       const ang = (Math.PI * 2 * k) / RING_ENCIRCLEMENT_COUNT;
       const spawned = spawnEnemyOffscreen(state, ev.archetype, ang, 12, rng);
       spawned.despawnSec = ev.durationSec;
+      spawned.isRingMember = true;
     }
   } else if (ev.kind === 'swarm_rush') {
     const baseAng = rng.nextFloat() * Math.PI * 2;
@@ -1818,8 +1977,32 @@ function triggerMinuteMilestones(state: SimState, minute: number, rng: SeededRng
   }
 }
 
+function stepPeriodicEncirclement(state: SimState, dtSec: number, rng: SeededRng): void {
+  if (state.elapsedSec >= STAGE_VICTORY_TIME_SEC) {
+    return;
+  }
+  state.wave.periodicRingTimerSec -= dtSec;
+  if (state.wave.periodicRingTimerSec > SWARM_TIMER_EPS) {
+    return;
+  }
+  state.wave.periodicRingTimerSec = PERIODIC_RING_INTERVAL_SEC;
+  const archetype: EnemyArchetype = state.elapsedSec >= 240 ? 'heavy_elite' : 'standard';
+  const count = state.elapsedSec >= 240 ? 16 : 12;
+  for (let k = 0; k < count && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
+    const ang = (Math.PI * 2 * k) / count;
+    const spawned = spawnEnemyOffscreen(state, archetype, ang, 12, rng);
+    spawned.despawnSec = PERIODIC_RING_DURATION_SEC;
+    spawned.isRingMember = true;
+  }
+  if (state.bannerTimerSec <= 0) {
+    state.bannerText = 'ENCIRCLEMENT!';
+    state.bannerTimerSec = 1.6;
+  }
+}
+
 function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
   stepScheduledSwarmEvents(state, dtSec, rng);
+  stepPeriodicEncirclement(state, dtSec, rng);
 
   const maxWaveMinute = Math.min(30, Math.floor(STAGE_VICTORY_TIME_SEC / 60));
   const minute = Math.min(maxWaveMinute, Math.floor(state.elapsedSec / 60));
@@ -1863,6 +2046,63 @@ function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
       }
     }
   }
+}
+
+function damagePlayer(state: SimState, rawDamage: number, rng: SeededRng): boolean {
+  const player = state.player;
+  if (state.godMode || player.invulnSec > 0 || player.hp <= 0) {
+    return false;
+  }
+  const dmg = Math.max(1, Math.round(rawDamage));
+  player.hp = Math.max(0, player.hp - dmg);
+  player.invulnSec = PLAYER_CONTACT_INVULN_SEC;
+  player.hitFlashSec = JUICE_CURVES.hitFlash.standardMs / 1000;
+  state.screenShakeSec = 0.16;
+  state.screenShakeMag = 2;
+  emitCue(state, 'hurt');
+  pushDamageNumber(state, player.x, player.y - 12, `-${dmg}`, 'crit', rng);
+  if (player.hp <= 0) {
+    state.mode = 'gameover';
+  }
+  return true;
+}
+
+function stepEnemyProjectiles(state: SimState, dtSec: number, rng: SeededRng): void {
+  if (state.enemyProjectiles.length === 0) {
+    return;
+  }
+  const player = state.player;
+  const globalFrozen = state.wave.globalFreezeSec > 0;
+  const keep: EnemyProjectileEntity[] = [];
+
+  for (let i = 0; i < state.enemyProjectiles.length; i += 1) {
+    const proj = state.enemyProjectiles[i]!;
+    proj.ageSec += dtSec;
+    if (proj.ageSec >= proj.lifetimeSec) {
+      continue;
+    }
+    if (!globalFrozen) {
+      proj.x += proj.vx * dtSec;
+      proj.y += proj.vy * dtSec;
+    }
+    const dx = player.x - proj.x;
+    const dy = player.y - 4 - proj.y;
+    const hitR = BASE_HERO_STATS.hitboxRadiusLogicalPx + proj.radius - 1;
+    if (dx * dx + dy * dy <= hitR * hitR) {
+      if (state.godMode) {
+        continue;
+      }
+      if (damagePlayer(state, proj.damage, rng)) {
+        if (state.mode === 'gameover') {
+          state.enemyProjectiles = keep;
+          return;
+        }
+        continue;
+      }
+    }
+    keep.push(proj);
+  }
+  state.enemyProjectiles = keep;
 }
 
 function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
@@ -1923,12 +2163,65 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
 
     const frozen = globalFrozen || e.freezeSec > 0;
     if (!frozen) {
-      e.x += (dx / dist) * e.speed * dtSec;
-      e.y += (dy / dist) * e.speed * dtSec;
-      if (Math.abs(dx) > 1.5) {
-        e.faceRight = dx >= 0;
+      let drawingBow = false;
+      if (e.spriteKey === 'enemy.skeleton_archer') {
+        if (e.telegraphSec > 0) {
+          drawingBow = true;
+          e.telegraphSec -= dtSec;
+          if (Math.abs(e.aimX) > 0.05) {
+            e.faceRight = e.aimX >= 0;
+          }
+          if (e.telegraphSec <= 0) {
+            e.telegraphSec = 0;
+            e.rangedCooldownSec = ARCHER_COOLDOWN_SEC;
+            if (state.enemyProjectiles.length < MAX_ENEMY_PROJECTILES) {
+              const ax = e.x + e.aimX * 6;
+              const ay = e.y - 6 + e.aimY * 6;
+              state.enemyProjectiles.push({
+                id: allocId(state),
+                prevX: ax,
+                prevY: ay,
+                x: ax,
+                y: ay,
+                vx: e.aimX * ARCHER_ARROW_SPEED_PX,
+                vy: e.aimY * ARCHER_ARROW_SPEED_PX,
+                angle: Math.atan2(e.aimY, e.aimX),
+                radius: ARCHER_ARROW_RADIUS_PX,
+                damage: Math.max(6, Math.round(e.contactDamage * 0.85)),
+                ageSec: 0,
+                lifetimeSec: ARCHER_ARROW_LIFETIME_SEC,
+              });
+            }
+          }
+        } else {
+          if (e.rangedCooldownSec > 0) {
+            e.rangedCooldownSec = Math.max(0, e.rangedCooldownSec - dtSec);
+          }
+          if (
+            e.rangedCooldownSec <= 0 &&
+            dist >= ARCHER_MIN_RANGE_PX &&
+            dist <= ARCHER_MAX_RANGE_PX &&
+            state.enemyProjectiles.length < MAX_ENEMY_PROJECTILES
+          ) {
+            // Lock unit aim vector at draw start so lateral kiting reliably sidesteps incoming arrows
+            const aimDy = dy - 4;
+            const aimLen = Math.hypot(dx, aimDy) || 1;
+            e.aimX = dx / aimLen;
+            e.aimY = aimDy / aimLen;
+            e.telegraphSec = ARCHER_TELEGRAPH_SEC;
+            drawingBow = true;
+          }
+        }
       }
-      e.walkPhase += dtSec * (e.category === 'swarmer' ? 12.5 : e.category === 'boss' ? 6.5 : 9.2);
+      if (!drawingBow) {
+        const moveSpd = e.isRingMember ? e.speed * RING_MEMBER_SPEED_MUL : e.speed;
+        e.x += (dx / dist) * moveSpd * dtSec;
+        e.y += (dy / dist) * moveSpd * dtSec;
+        if (Math.abs(dx) > 1.5) {
+          e.faceRight = dx >= 0;
+        }
+        e.walkPhase += dtSec * (e.category === 'swarmer' ? 12.5 : e.category === 'boss' ? 6.5 : 9.2);
+      }
     }
 
     e.x += e.kbVx * dtSec;
@@ -1997,47 +2290,14 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
       }
     }
 
-    // Contact damage check against player
+    // Contact damage check against player (no free radial pushback pulse)
     if (!state.godMode && player.invulnSec <= 0 && a.hp > 0 && a.freezeSec <= 0 && !globalFrozen) {
       const pdx = player.x - a.x;
       const pdy = player.y - a.y;
       const pr = BASE_HERO_STATS.hitboxRadiusLogicalPx + a.radius - 2;
       if (pdx * pdx + pdy * pdy <= pr * pr) {
-        player.hp = Math.max(0, player.hp - a.contactDamage);
-        player.invulnSec = PLAYER_CONTACT_INVULN_SEC;
-        player.hitFlashSec = JUICE_CURVES.hitFlash.standardMs / 1000;
-        state.screenShakeSec = 0.16;
-        state.screenShakeMag = 2;
-        emitCue(state, 'hurt');
-        pushDamageNumber(state, player.x, player.y - 12, `-${a.contactDamage}`, 'crit', rng);
-        // Subtle radial knockback nudge on hugging non-boss enemies so crowds cannot stay stacked inside the hero hitbox
-        const pushRadiusSq = CONTACT_PUSHBACK_RADIUS_PX * CONTACT_PUSHBACK_RADIUS_PX;
-        for (let k = 0; k < live.length; k += 1) {
-          const other = live[k]!;
-          if (other.hp <= 0 || other.category === 'boss') {
-            continue;
-          }
-          const odx = other.x - player.x;
-          const ody = other.y - player.y;
-          const od2 = odx * odx + ody * ody;
-          if (od2 > pushRadiusSq) {
-            continue;
-          }
-          const od = Math.sqrt(od2);
-          const nx = od > 1e-4 ? odx / od : (other.id % 2 === 0 ? 1 : -1);
-          const ny = od > 1e-4 ? ody / od : 0;
-          const factor = Math.max(0.25, 1 - other.knockbackRes);
-          other.kbVx += nx * CONTACT_PUSHBACK_IMPULSE_PX * factor;
-          other.kbVy += ny * CONTACT_PUSHBACK_IMPULSE_PX * factor;
-          const kbSpeed = Math.hypot(other.kbVx, other.kbVy);
-          if (kbSpeed > MAX_KNOCKBACK_SPEED_PX) {
-            const clampScale = MAX_KNOCKBACK_SPEED_PX / kbSpeed;
-            other.kbVx *= clampScale;
-            other.kbVy *= clampScale;
-          }
-        }
-        if (player.hp <= 0) {
-          state.mode = 'gameover';
+        damagePlayer(state, a.contactDamage, rng);
+        if (state.mode === 'gameover') {
           return;
         }
       }
@@ -2074,6 +2334,9 @@ export function triggerRosaryWipe(state: SimState, rng: SeededRng): number {
   }
 
   state.enemies = remaining;
+  state.enemyProjectiles = state.enemyProjectiles.filter(
+    (proj) => Math.abs(proj.x - px) > halfW || Math.abs(proj.y - py) > halfH,
+  );
   enforceFloorGemClusterMerge(state);
   state.screenFlashSec = ROSARY_FLASH_SEC;
   state.screenFlashColor = PALETTE.textPrimary;
@@ -2302,6 +2565,10 @@ export function computeStateHash(state: Readonly<SimState>): string {
   }
   mix(gemXp);
   mix(state.projectiles.length);
+  mix(state.enemyProjectiles.length);
+  mix(Math.round(state.player.mightMul * 100));
+  mix(Math.round(state.player.areaMul * 100));
+  mix(state.player.bonusAmount);
   mix(state.chests.length);
   mix(state.wave.scheduledEvents.length);
   return h.toString(16).padStart(8, '0');
@@ -2392,6 +2659,7 @@ export function createInitialState(
     player: createPlayer(heroId),
     enemies: [],
     projectiles: [],
+    enemyProjectiles: [],
     gems: [],
     pickups: [],
     chests: [],
@@ -2407,6 +2675,7 @@ export function createInitialState(
       rushRemaining: 0,
       rushTimerSec: 0,
       scheduledEvents: [],
+      periodicRingTimerSec: PERIODIC_RING_FIRST_SEC,
       globalFreezeSec: 0,
     },
     hitStop: {
@@ -2464,7 +2733,7 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
       if (state.mode === 'playing' || state.mode === 'paused') {
         state.player.level += 1;
         state.player.xp = 0;
-        state.player.xpToNext = xpRequiredForNextLevel(state.player.level);
+        state.player.xpToNext = computeRunXpToNext(state.player.level);
         state.pendingLevelUps += 1;
         state.perkOffers = rollPerkOffers(state, rng);
         state.mode = 'level_up';
@@ -2511,6 +2780,7 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
         pushPixelBurst(state, e.x, e.y - 6, 4, [PALETTE.accentFrost, PALETTE.textPrimary], 22, 60, 0.26, rng);
       }
       state.enemies = [];
+      state.enemyProjectiles = [];
       enforceFloorGemClusterMerge(state);
       emitCue(state, 'pickup_rosary');
       emitCue(state, 'kill');
@@ -2735,6 +3005,9 @@ export function stepSim(
   stepWeapons(state, dtSec, rng, combatHooks);
   stepProjectiles(state, dtSec, rng, combatHooks);
   stepEnemies(state, dtSec, rng);
+  if (state.mode === 'playing') {
+    stepEnemyProjectiles(state, dtSec, rng);
+  }
   if (state.mode === 'playing') {
     stepLoot(state, dtSec, rng);
   }

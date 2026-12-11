@@ -25,6 +25,8 @@ export interface PerkCardModel {
   readonly chips: readonly string[];
   readonly note: string | null;
   readonly synergy: PerkSynergy | null;
+  readonly gilded: boolean;
+  readonly gildedTag: string | null;
 }
 
 const CHIP_RULES: readonly (readonly [RegExp, (m: RegExpExecArray) => readonly string[]])[] = [
@@ -90,7 +92,9 @@ export function describePerk(offer: PerkOffer): PerkCardModel {
   const [tone, banner] = BANNERS[offer.kind];
   const isNew = offer.currentLevel === 0 && offer.kind !== 'gold_heal';
   const chips =
-    offer.kind === 'evolution' ? [`RANK ${offer.nextLevel}`] : offer.deltaLines.flatMap((line) => toStatChips(line));
+    offer.kind === 'evolution'
+      ? [`RANK ${offer.nextLevel}`, ...offer.deltaLines.slice(2).flatMap((line) => toStatChips(line))]
+      : offer.deltaLines.flatMap((line) => toStatChips(line));
   const note = offer.deltaLines.find((line) => toStatChips(line).length === 0 && !/\d/.test(line)) ?? null;
   return {
     tone,
@@ -99,6 +103,8 @@ export function describePerk(offer: PerkOffer): PerkCardModel {
     chips,
     note,
     synergy: describeSynergy(offer),
+    gilded: offer.gilded,
+    gildedTag: offer.gilded ? 'LUCKY ROLL!' : null,
   };
 }
 

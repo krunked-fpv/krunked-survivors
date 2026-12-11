@@ -2,6 +2,8 @@ export type VoicePool = 'sfx' | 'music';
 
 export interface VoiceRequest {
   readonly id: string;
+  /** Optional shared bucket key for cross-cue cooldown throttling (defaults to `id`). */
+  readonly cooldownKey?: string;
   readonly pool: VoicePool;
   readonly priority: number;
   readonly cooldownSec: number;
@@ -59,7 +61,8 @@ export class VoiceBudget {
   }
 
   request(req: VoiceRequest): VoiceTicket | null {
-    const last = this.lastStart.get(req.id);
+    const cdKey = req.cooldownKey ?? req.id;
+    const last = this.lastStart.get(cdKey);
     if (last !== undefined && req.cooldownSec > 0 && req.nowSec - last < req.cooldownSec) {
       this.droppedByCooldown += 1;
       return null;
@@ -81,7 +84,7 @@ export class VoiceBudget {
       stop: null,
     };
     this.active.push(ticket);
-    this.lastStart.set(req.id, req.nowSec);
+    this.lastStart.set(cdKey, req.nowSec);
     this.peak = Math.max(this.peak, this.sum(startSec));
     return ticket;
   }

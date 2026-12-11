@@ -375,10 +375,15 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
   function buildPerkCard(atlas: LoadedAtlas, offer: PerkOffer, index: number): HTMLButtonElement {
     const model = describePerk(offer);
     const ready = model.synergy?.ready ?? false;
-    const card = button(`perk-card k-card${ready ? ' is-evo-ready' : ''}`, () => callbacks.onChoosePerk(index));
+    const gilded = model.gilded;
+    const card = button(
+      `perk-card k-card${ready ? ' is-evo-ready' : ''}${gilded ? ' is-gilded' : ''}`,
+      () => callbacks.onChoosePerk(index),
+    );
     card.dataset['perkIndex'] = String(index);
-    tintChrome(card, ready ? TONE_ACCENTS.evolution : TONE_ACCENTS[model.tone]);
-    card.style.setProperty('--tone', TONE_ACCENTS[model.tone]);
+    if (gilded) card.dataset['gilded'] = 'true';
+    tintChrome(card, gilded ? '#ffd166' : ready ? TONE_ACCENTS.evolution : TONE_ACCENTS[model.tone]);
+    card.style.setProperty('--tone', gilded ? '#ffd166' : TONE_ACCENTS[model.tone]);
 
     const key = el('span', 'perk-key', String(index + 1));
     key.setAttribute('aria-hidden', 'true');
@@ -387,7 +392,7 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       const { filled, max } = model.pips;
       const pips = el('div', 'perk-pips');
       for (let i = 0; i < max; i += 1) {
-        pips.append(el('i', i < filled ? 'is-lit' : i === filled ? 'is-next' : ''));
+        pips.append(el('i', i < filled ? 'is-lit' : i < offer.nextLevel ? 'is-next' : ''));
       }
       pips.append(el('span', 'perk-level', `Lv ${offer.nextLevel}`));
       body.append(pips);
@@ -402,8 +407,11 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       synergy.append(group('perk-synergy-copy', el('b', '', model.synergy.label), el('span', '', model.synergy.detail)));
       body.append(synergy);
     }
+    const banner = group('perk-banner', el('span', 'perk-type', model.banner));
+    if (model.gildedTag) banner.append(el('span', 'perk-lucky-tag', model.gildedTag));
+    banner.append(key);
     card.append(
-      group('perk-banner', el('span', 'perk-type', model.banner), key),
+      banner,
       group('k-well perk-icon-box', sprite(atlas, offer.iconKey, 'icon', 4)),
       body,
     );
@@ -617,7 +625,7 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       case 'title':
         return `title:${ready}`;
       case 'level_up':
-        return `lvl:${ready}:${state.player.level}:${state.pendingLevelUps}:${state.perkOffers.map((o) => `${o.id}:${o.currentLevel}:${o.synergyTag ?? ''}`).join(',')}`;
+        return `lvl:${ready}:${state.player.level}:${state.pendingLevelUps}:${state.perkOffers.map((o) => `${o.id}:${o.currentLevel}:${o.synergyTag ?? ''}:${o.gilded ? o.gildedBonus?.kind ?? '1' : '0'}`).join(',')}`;
       case 'chest':
         return `chest:${ready}:${state.chestReveal?.count ?? 0}:${state.chestReveal?.totalGold ?? 0}:${state.chestReveal?.hasEvolution ? 1 : 0}`;
       default:

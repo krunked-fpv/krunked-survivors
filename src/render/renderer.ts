@@ -1383,6 +1383,19 @@ export function renderFrame(
           drawFrozenCrystalGlints(ctx, sx, sy, shadowRx, e, animTimeSec);
         }
         drawEnemyHitStarburst(ctx, drawX, drawY + bob, e, animTimeSec);
+        if (e.telegraphSec > 0 && !isFrozen) {
+          const pulse = Math.floor(state.tick / 3) % 2 === 0;
+          const ox = drawX + Math.round(e.aimX * 5);
+          const oy = drawY + bob - 6 + Math.round(e.aimY * 5);
+          const prevA = ctx.globalAlpha;
+          ctx.globalAlpha = pulse ? 0.9 : 0.45;
+          ctx.fillStyle = pulse ? '#ff6b57' : PALETTE.accentAmberBright;
+          for (let step = 4; step <= 44; step += 6) {
+            ctx.fillRect(Math.round(ox + e.aimX * step), Math.round(oy + e.aimY * step), 2, 1);
+          }
+          ctx.fillRect(ox - 1, oy - 1, 3, 3);
+          ctx.globalAlpha = prevA;
+        }
         if (e.isElite && e.category !== 'boss' && e.hp < e.maxHp) {
           const bw = 20;
           const by = sy + 4;
@@ -1443,6 +1456,34 @@ export function renderFrame(
     if (renderedProjectiles.length < 24) {
       renderedProjectiles.push(coord);
     }
+  }
+
+  // 5b. Crisp pixel-stepped enemy archer arrows
+  for (let i = 0; i < state.enemyProjectiles.length; i += 1) {
+    const ep = state.enemyProjectiles[i]!;
+    const pos = lerpTransform(ep, clampedAlpha, false);
+    const sx = quantizeToBackingGrid(pos.x - qCamX, scale);
+    const sy = quantizeToBackingGrid(pos.y - qCamY, scale);
+    if (sx < -16 || sx > W + 16 || sy < -16 || sy > H + 16) continue;
+    const spd = Math.hypot(ep.vx, ep.vy) || 1;
+    const nx = ep.vx / spd;
+    const ny = ep.vy / spd;
+    for (let seg = -4; seg <= 2; seg += 1) {
+      const px = Math.round(sx + nx * seg);
+      const py = Math.round(sy + ny * seg);
+      ctx.fillStyle = '#0e101a';
+      ctx.fillRect(px - 1, py - 1, 3, 3);
+    }
+    for (let seg = -4; seg <= 1; seg += 1) {
+      const px = Math.round(sx + nx * seg);
+      const py = Math.round(sy + ny * seg);
+      ctx.fillStyle = seg <= -3 ? '#e05a4f' : PALETTE.textPrimary;
+      ctx.fillRect(px, py, 1, 1);
+    }
+    const tipX = Math.round(sx + nx * 2);
+    const tipY = Math.round(sy + ny * 2);
+    ctx.fillStyle = '#ff6b57';
+    ctx.fillRect(tipX - 1, tipY - 1, 2, 2);
   }
 
   // 6. Crisp interpolated pixel particles & atlas sprite burst VFX

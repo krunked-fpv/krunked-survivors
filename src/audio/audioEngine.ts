@@ -23,6 +23,8 @@ import { VoiceBudget } from './voiceBudget.ts';
 /** Ceiling on simultaneous source nodes across SFX and music. */
 export const MAX_VOICES = 56;
 export const MAX_SFX_VOICES = 18;
+/** Shifts XP pickup base pitch one octave below the active song's tonic (out of the piercing upper register). */
+export const XP_OCTAVE_OFFSET = -12;
 
 const PUMP_INTERVAL_MS = 40;
 const HIDE_FADE_MS = 140;
@@ -243,12 +245,13 @@ export function createAudioEngine(deps: AudioEngineDeps): AudioEngine {
     const isXp = id.startsWith('xp');
     const ticket = budget.request({
       id,
+      cooldownKey: isXp ? 'xp' : id,
       pool: 'sfx',
       priority: spec.priority,
       cooldownSec: spec.cooldownSec,
       nowSec: now,
-      // Low XP rungs and downward jitter stretch playback past the rendered length
-      durSec: spec.seconds * (isXp ? 2.4 : 1.15),
+      // Downward biome tonic transposition and random jitter stretch playback slightly past rendered length
+      durSec: spec.seconds * (isXp ? 1.35 : 1.15),
     });
     if (!ticket) {
       if (isXp) ladder.touch(now);
@@ -260,8 +263,8 @@ export function createAudioEngine(deps: AudioEngineDeps): AudioEngine {
     let level = spec.gain;
     if (isXp) {
       const rung = ladder.next(now);
-      semitones = tonic + rung.semitones - XP_RENDER_MIDI;
-      if (rung.shimmer) level *= 0.72;
+      semitones = tonic + XP_OCTAVE_OFFSET + rung.semitones - XP_RENDER_MIDI;
+      if (rung.shimmer) level *= 0.78;
     } else {
       if (spec.tuned) semitones += tonic - TUNED_TONIC_MIDI;
       if (spec.jitter) semitones += (deps.random() - 0.5) * spec.jitter;

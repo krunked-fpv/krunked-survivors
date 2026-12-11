@@ -106,6 +106,9 @@ export interface PlayerState extends InterpolatedTransform {
   durationMul: number;
   luckMul: number;
   bonusAmount: number;
+  gildedMightBonus: number;
+  gildedAreaBonus: number;
+  gildedAmountBonus: number;
   regenPerSec: number;
   pickupRadius: number;
   cursedStrikes: boolean;
@@ -141,6 +144,22 @@ export interface EnemyEntity extends InterpolatedTransform {
   freezeSec: number;
   despawnSec: number;
   walkPhase: number;
+  rangedCooldownSec: number;
+  telegraphSec: number;
+  aimX: number;
+  aimY: number;
+  isRingMember: boolean;
+}
+
+export interface EnemyProjectileEntity extends InterpolatedTransform {
+  id: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  radius: number;
+  damage: number;
+  ageSec: number;
+  lifetimeSec: number;
 }
 
 export type ProjectileKind =
@@ -256,6 +275,13 @@ export interface VfxParticleEntity extends InterpolatedTransform {
   maxRadius: number;
 }
 
+export type GildedBonusKind = 'double_level' | 'bonus_amount' | 'power_surge';
+
+export interface GildedRollSpec {
+  readonly kind: GildedBonusKind;
+  readonly label: string;
+}
+
 export interface PerkOffer {
   readonly id: string;
   readonly kind: 'weapon' | 'passive' | 'evolution' | 'gold_heal';
@@ -269,6 +295,8 @@ export interface PerkOffer {
   readonly accentHex: string;
   readonly synergyTag: string | null;
   readonly synergyIconKey: string | null;
+  readonly gilded: boolean;
+  readonly gildedBonus: GildedRollSpec | null;
 }
 
 export interface ChestRewardEntry {
@@ -308,6 +336,7 @@ export interface WaveTrackerState {
   rushRemaining: number;
   rushTimerSec: number;
   scheduledEvents: ScheduledSwarmEvent[];
+  periodicRingTimerSec: number;
   globalFreezeSec: number;
 }
 
@@ -346,6 +375,7 @@ export interface SimState {
   player: PlayerState;
   enemies: EnemyEntity[];
   projectiles: ProjectileEntity[];
+  enemyProjectiles: EnemyProjectileEntity[];
   gems: XpGemEntity[];
   pickups: WorldPickupEntity[];
   chests: ChestEntity[];

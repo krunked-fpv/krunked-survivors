@@ -23,10 +23,15 @@ import {
   type WeaponId,
 } from '../contracts/index.ts';
 import {
+  ARCHER_TELEGRAPH_SEC,
   BIOME_ROSTER,
   BOSS_SPEED_PARITY_MUL,
   CAMERA_DEADBAND_PX,
+  CONTACT_PUSHBACK_IMPULSE_PX,
+  CONTACT_PUSHBACK_RADIUS_PX,
   ENEMY_SPEED_PARITY_MUL,
+  GILDED_ROLL_BASE_CHANCE,
+  GILDED_ROLL_MAX_CHANCE,
   HERO_ROSTER,
   PLAYER_BASE_REGEN_PER_SEC,
   PLAYER_CONTACT_INVULN_SEC,
@@ -34,11 +39,16 @@ import {
   STAGE_VICTORY_TIME_SEC,
   applyPerkChoice,
   applyPlaytestCommand,
+  computeGildedRollChance,
   computeOffscreenSpawnPoint,
   computeStateHash,
   createSeededRng,
   dismissChestReveal,
   enforceFloorGemClusterMerge,
+  getOrbitBladeCycleSec,
+  getScaledContactDamage,
+  getWavePressureProfile,
+  getWeaponMasteryMultiplier,
   grantPassiveToPlayer,
   grantWeaponToPlayer,
   isWalkableTileCell,
@@ -619,11 +629,41 @@ describe('Wave 1 deterministic simulation', () => {
     const avgVolleyMs = ((volleyStarts[4]! - volleyStarts[0]!) / 4) * dt * 1000;
     assert.ok(Math.abs(avgVolleyMs - 460) <= 5, `expected starfall_barrage volley avg ~460 ms, got ${avgVolleyMs.toFixed(2)} ms`);
 
-    // orbit_blades Lv1 (3000 ms cd / 3000 ms dur) & Lv8 (3000 ms cd / 4000 ms dur): re-launches every 180 ticks
-    const orbitLv1 = recordSpawnTicks('orbit_blades', 1, null, 380);
-    assert.deepEqual(orbitLv1, [3, 183, 363]);
-    const orbitLv8 = recordSpawnTicks('orbit_blades', 8, null, 380);
-    assert.deepEqual(orbitLv8, [3, 3, 3, 3, 183, 183, 183, 183, 363, 363, 363, 363]);
+    // orbit_blades Lv1 (2.8s active / 2.4s off = 312 ticks) carries real downtime; Lv8 tightens to 4.2s / 0.25s (267 ticks)
+    const lv1Cycle = getOrbitBladeCycleSec(1, false, 1, 1);
+    assert.equal(lv1Cycle.activeSec, 2.8);
+    assert.equal(lv1Cycle.offSec, 2.4);
+    const orbitLv1 = recordSpawnTicks('orbit_blades', 1, null, 340);
+    assert.deepEqual(orbitLv1, [3, 315]);
+
+    const lv8Cycle = getOrbitBladeCycleSec(8, false, 1, 1);
+    assert.ok(lv8Cycle.offSec > 0 && lv8Cycle.offSec < lv1Cycle.offSec * 0.2);
+    const orbitLv8 = recordSpawnTicks('orbit_blades', 8, null, 280);
+    assert.deepEqual(orbitLv8, [3, 3, 3, 3, 270, 270, 270, 270]);
+
+    // Evolved Aegis Gyre removes orbit downtime completely (continuous active ring)
+    const evoCycle = getOrbitBladeCycleSec(1, true, 1, 1);
+    assert.equal(evoCycle.offSec, 0);
+    const aegisRng = createSeededRng(6199);
+    const aegisState = startRun('lantern_knight', aegisRng);
+    aegisState.godMode = true;
+    aegisState.enemies = [];
+    aegisState.player.weapons = [];
+    aegisState.player.passives = [];
+    grantWeaponToPlayer(aegisState, 'orbit_blades', 8);
+    grantPassiveToPlayer(aegisState, 'stasis_coil', 1);
+    openChestReveal(aegisState, 'standard_late', 1, aegisRng);
+    dismissChestReveal(aegisState, aegisRng);
+    aegisState.hitStop.remainingSec = 0;
+    aegisState.player.weapons[0]!.cooldownSec = 0.05;
+    for (let tick = 1; tick <= 260; tick += 1) {
+      aegisState.wave.spawnTimerSec = 999;
+      stepSim(aegisState, makeInput(), dt, aegisRng);
+      if (tick >= 3) {
+        const activeBlades = aegisState.projectiles.filter((p) => p.kind === 'orbit_blade').length;
+        assert.ok(activeBlades >= 4, `expected continuous Aegis Gyre ring on tick ${tick}, found ${activeBlades}`);
+      }
+    }
   });
 
   it('spawns periodic enemies, rushes, rings, and recycled stragglers outside landscape and portrait viewports', () => {
@@ -1006,18 +1046,33 @@ describe('Wave 1 deterministic simulation', () => {
     }
   });
 
-  it('enforces 350ms global contact i-frames, radial non-boss pushback, Minute 0-1 chip damage, and natural regen', () => {
+  it('enforces 180ms global contact i-frames, zero radial hurt pushback, scaled minute damage, and 0 baseline regen', () => {
     const dt = DISPLAY_CONTRACT.fixedTickDtSec;
     const rng = createSeededRng(5150);
     const state = startRun('lantern_knight', rng, 'ashwood_courtyard');
     assert.equal(state.godMode, false);
-    assert.equal(PLAYER_CONTACT_INVULN_SEC, 0.35);
-    assert.equal(PLAYER_BASE_REGEN_PER_SEC, 0.25);
+    assert.equal(PLAYER_CONTACT_INVULN_SEC, 0.18);
+    assert.equal(PLAYER_BASE_REGEN_PER_SEC, 0);
+    assert.equal(CONTACT_PUSHBACK_RADIUS_PX, 0);
+    assert.equal(CONTACT_PUSHBACK_IMPULSE_PX, 0);
+    assert.equal(getScaledContactDamage(0), 7);
+    assert.equal(getScaledContactDamage(120), 12);
+    assert.equal(getScaledContactDamage(300), 18);
+    assert.equal(getScaledContactDamage(480), 24);
+    assert.ok(getScaledContactDamage(600) > 24);
+
+    // Base HP and knockback-resistance floors escalate strictly across Min 1 -> 2 -> 4 -> 6
+    const p1 = getWavePressureProfile(60);
+    const p2 = getWavePressureProfile(120);
+    const p4 = getWavePressureProfile(240);
+    const p6 = getWavePressureProfile(360);
+    assert.ok(p1.hpFloor < p2.hpFloor && p2.hpFloor < p4.hpFloor && p4.hpFloor < p6.hpFloor);
+    assert.ok(p1.kbResFloor < p2.kbResFloor && p2.kbResFloor < p4.kbResFloor && p4.kbResFloor < p6.kbResFloor);
 
     const template = state.enemies[0]!;
-    assert.ok(template.contactDamage >= 3 && template.contactDamage <= 5, `Min 0 dmg=${template.contactDamage}`);
+    assert.equal(template.contactDamage, 7);
 
-    // Minute 1 spawned enemy contact damage also stays in the 3-5 chip range
+    // Minute 1 spawned enemy uses the scaled Min 1 damage floor (9)
     const m1Rng = createSeededRng(5151);
     const m1 = startRun('lantern_knight', m1Rng, 'ashwood_courtyard');
     m1.godMode = true;
@@ -1029,10 +1084,10 @@ describe('Wave 1 deterministic simulation', () => {
     stepSim(m1, makeInput(), dt, m1Rng);
     assert.ok(m1.enemies.length > 0);
     for (const e of m1.enemies) {
-      assert.ok(e.contactDamage >= 3 && e.contactDamage <= 5, `Min 1 dmg=${e.contactDamage}`);
+      assert.ok(e.contactDamage >= 9, `Min 1 dmg=${e.contactDamage}`);
     }
 
-    // Five overlapping swarmers deal only a single hit and are pushed radially outward
+    // Five overlapping swarmers deal only a single hit inside the tick with zero radial pushback impulse
     state.player.weapons = [];
     const startHp = state.player.hp;
     const overlap = Array.from({ length: 5 }, (_, idx) => ({
@@ -1051,37 +1106,37 @@ describe('Wave 1 deterministic simulation', () => {
     assert.equal(state.player.hp, startHp - template.contactDamage);
     assert.equal(state.player.invulnSec, PLAYER_CONTACT_INVULN_SEC);
     for (const e of overlap) {
-      assert.ok(Math.hypot(e.kbVx, e.kbVy) > 20, `expected outward radial pushback for enemy ${e.id}`);
+      assert.equal(e.kbVx, 0, `expected zero radial hurt pushback for enemy ${e.id}`);
+      assert.equal(e.kbVy, 0, `expected zero radial hurt pushback for enemy ${e.id}`);
     }
 
-    // Remaining ~300 ms inside the i-frame window absorbs sustained contact without stacking damage
+    // Remaining ~150 ms inside the 180 ms i-frame window absorbs sustained contact, then the next hit lands
     const afterFirstHitHp = state.player.hp;
-    for (let tick = 0; tick < 18; tick += 1) {
+    for (let tick = 0; tick < 9; tick += 1) {
       overlap[0]!.x = state.player.x;
       overlap[0]!.y = state.player.y;
       stepSim(state, makeInput(), dt, rng);
     }
     assert.equal(state.player.hp, afterFirstHitHp);
+    for (let tick = 0; tick < 4; tick += 1) {
+      overlap[0]!.x = state.player.x;
+      overlap[0]!.y = state.player.y;
+      stepSim(state, makeInput(), dt, rng);
+    }
+    assert.equal(state.player.hp, afterFirstHitHp - template.contactDamage);
 
-    // Boss contact still respects immunity from radial pushback
-    applyPlaytestCommand(state, { type: 'spawn_boss' }, rng);
-    const boss = state.enemies.find((e) => e.category === 'boss')!;
-    boss.x = state.player.x;
-    boss.y = state.player.y;
-    boss.speed = 0;
-    boss.kbVx = 0;
-    boss.kbVy = 0;
-    state.enemies = [boss];
-    state.player.invulnSec = 0;
-    stepSim(state, makeInput(), dt, rng);
-    assert.equal(boss.kbVx, 0);
-    assert.equal(boss.kbVy, 0);
-
-    // Natural 0.25 HP/s base recovery restores +1 HP over ~4 seconds
+    // Zero free passive HP regen unless granted by Ember Heart
     state.enemies = [];
     state.player.hp = 80;
     state.player.regenAccum = 0;
-    for (let tick = 0; tick < 245; tick += 1) {
+    for (let tick = 0; tick < 300; tick += 1) {
+      state.wave.spawnTimerSec = 999;
+      stepSim(state, makeInput(), dt, rng);
+    }
+    assert.equal(state.player.hp, 80);
+    grantPassiveToPlayer(state, 'ember_heart', 1);
+    for (let tick = 0; tick < 305; tick += 1) {
+      state.wave.spawnTimerSec = 999;
       stepSim(state, makeInput(), dt, rng);
     }
     assert.equal(state.player.hp, 81);
@@ -1307,6 +1362,345 @@ describe('Wave 1 deterministic simulation', () => {
         state.elapsedSec >= 12,
         `AFK ${heroId} (${width}x${height}) died at ${state.elapsedSec.toFixed(2)}s (< 12s)`,
       );
+    }
+  });
+
+  it('fires telegraphed dodgeable archer arrows, periodic encirclement rings, mastery spikes, and luck-scaled GILDED cards', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    const runArcherDuel = (sidestep: boolean): { readonly fired: boolean; readonly damaged: boolean } => {
+      const rng = createSeededRng(8101);
+      const st = startRun('lantern_knight', rng, 'ashwood_courtyard');
+      st.player.weapons = [];
+      st.props = [];
+      const base = st.enemies[0]!;
+      st.enemies = [
+        {
+          ...base,
+          id: 901,
+          spriteKey: 'enemy.skeleton_archer',
+          category: 'standard',
+          prevX: 110,
+          prevY: 0,
+          x: 110,
+          y: 0,
+          speed: 30,
+          contactDamage: 12,
+          rangedCooldownSec: 0,
+          telegraphSec: 0,
+          aimX: -1,
+          aimY: 0,
+          isRingMember: false,
+        },
+      ];
+      const startHp = st.player.hp;
+      let sawTelegraph = false;
+      let fired = false;
+      for (let tick = 0; tick < 150; tick += 1) {
+        st.wave.spawnTimerSec = 999;
+        if (st.enemies[0]!.telegraphSec > 0) sawTelegraph = true;
+        if (st.enemyProjectiles.length > 0) fired = true;
+        const dodge = sidestep && sawTelegraph;
+        stepSim(st, makeInput(dodge ? { moveY: 1, facingY: 1, source: 'keyboard' } : {}), dt, rng);
+      }
+      assert.ok(sawTelegraph && ARCHER_TELEGRAPH_SEC >= 0.5);
+      return { fired, damaged: st.player.hp < startHp };
+    };
+    assert.deepEqual(runArcherDuel(false), { fired: true, damaged: true });
+    assert.deepEqual(runArcherDuel(true), { fired: true, damaged: false });
+
+    const ringRng = createSeededRng(8102);
+    const ringState = startRun('lantern_knight', ringRng, 'ashwood_courtyard');
+    ringState.enemies = [];
+    ringState.player.weapons = [];
+    ringState.elapsedSec = 148;
+    ringState.wave.periodicRingTimerSec = dt * 0.5;
+    ringState.wave.spawnTimerSec = 999;
+    stepSim(ringState, makeInput(), dt, ringRng);
+    assert.ok(ringState.enemies.filter((e) => e.isRingMember).length >= 12);
+
+    assert.equal(getWeaponMasteryMultiplier(1, false, false), 1);
+    assert.equal(getWeaponMasteryMultiplier(4, false, true), 1);
+    assert.ok(getWeaponMasteryMultiplier(8, false, true) > getWeaponMasteryMultiplier(6, false, false));
+    assert.ok(getWeaponMasteryMultiplier(1, true, true) > getWeaponMasteryMultiplier(8, false, true));
+
+    assert.equal(GILDED_ROLL_BASE_CHANCE, 0.12);
+    assert.equal(computeGildedRollChance(1), 0.12);
+    assert.ok(computeGildedRollChance(1.5) > computeGildedRollChance(1));
+    assert.equal(computeGildedRollChance(10), GILDED_ROLL_MAX_CHANCE);
+
+    const seenKinds = new Set<string>();
+    const gRng = createSeededRng(8103);
+    for (let i = 0; i < 400 && seenKinds.size < 3; i += 1) {
+      const st = startRun('plague_alchemist', gRng);
+      st.player.luckMul = 2.0;
+      const offers = rollPerkOffers(st, gRng);
+      const idx = offers.findIndex((o) => o.gilded && o.gildedBonus && !seenKinds.has(o.gildedBonus.kind));
+      if (idx < 0) continue;
+      const offer = offers[idx]!;
+      const kind = offer.gildedBonus!.kind;
+      const prevMight = st.player.mightMul;
+      const prevArea = st.player.areaMul;
+      const prevAmt = st.player.bonusAmount;
+      st.mode = 'level_up';
+      st.pendingLevelUps = 1;
+      st.perkOffers = offers;
+      applyPerkChoice(st, idx, gRng);
+      if (kind === 'double_level') {
+        const gained =
+          offer.kind === 'weapon'
+            ? st.player.weapons.find((w) => w.weaponId === offer.targetId)?.level
+            : st.player.passives.find((p) => p.passiveId === offer.targetId)?.level;
+        assert.equal(gained, offer.currentLevel + 2);
+      } else if (kind === 'bonus_amount') {
+        assert.equal(st.player.bonusAmount, prevAmt + 2);
+      } else if (kind === 'power_surge') {
+        assert.ok(st.player.mightMul >= prevMight + 0.29);
+        assert.ok(st.player.areaMul >= prevArea + 0.29);
+      }
+      seenKinds.add(kind);
+    }
+    assert.deepEqual([...seenKinds].sort(), ['bonus_amount', 'double_level', 'power_surge']);
+  });
+
+  it('proves two-build contrast and opening pacing rails with GOD MODE OFF', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    const dirs = Array.from({ length: 16 }, (_, i) => {
+      const a = (Math.PI * 2 * i) / 16;
+      return [Math.cos(a), Math.sin(a)] as const;
+    });
+    const steerKite = (state: ReturnType<typeof startRun>, seekChests: boolean): InputSnapshot => {
+      const px = state.player.x;
+      const py = state.player.y;
+      let tx = px + Math.cos(state.elapsedSec * 0.25) * 120;
+      let ty = py + Math.sin(state.elapsedSec * 0.25) * 90;
+      let targetWeight = 0.35;
+      if (seekChests && state.chests.length > 0) {
+        let best = state.chests[0]!;
+        let bestD = Number.POSITIVE_INFINITY;
+        for (const c of state.chests) {
+          const d = Math.hypot(c.x - px, c.y - py);
+          if (d < bestD) {
+            bestD = d;
+            best = c;
+          }
+        }
+        tx = best.x;
+        ty = best.y;
+        targetWeight = 2.0;
+      } else if (state.pickups.length > 0 && state.player.hp < state.player.maxHp * 0.85) {
+        tx = state.pickups[0]!.x;
+        ty = state.pickups[0]!.y;
+        targetWeight = 2.4;
+      } else if (state.gems.length > 0) {
+        let best = state.gems[0]!;
+        let bestScore = Number.POSITIVE_INFINITY;
+        for (const g of state.gems) {
+          const d = Math.hypot(g.x - px, g.y - py);
+          const score = d / (1 + Math.log2(Math.max(1, g.value)));
+          if (score < bestScore) {
+            bestScore = score;
+            best = g;
+          }
+        }
+        tx = best.x;
+        ty = best.y;
+        targetWeight = 1.15;
+      }
+      const tlen = Math.hypot(tx - px, ty - py) || 1;
+      const tnx = (tx - px) / tlen;
+      const tny = (ty - py) / tlen;
+      let bestDx = tnx;
+      let bestDy = tny;
+      let bestUtility = Number.NEGATIVE_INFINITY;
+      for (const [dx, dy] of dirs) {
+        let danger = 0;
+        for (const stepDist of [8, 22]) {
+          const nx = px + dx * stepDist;
+          const ny = py + dy * stepDist;
+          for (let i = 0; i < state.enemies.length; i += 1) {
+            const e = state.enemies[i]!;
+            const d = Math.hypot(e.x - nx, e.y - ny);
+            const safe = e.radius + (stepDist === 8 ? 28 : 44);
+            if (d < safe) {
+              const pen = (safe - d) / safe;
+              danger += pen * pen * (stepDist === 8 ? 14 : 5);
+            }
+          }
+          for (let i = 0; i < state.enemyProjectiles.length; i += 1) {
+            const p = state.enemyProjectiles[i]!;
+            const t = stepDist / 57;
+            const d = Math.hypot(p.x + p.vx * t - nx, p.y + p.vy * t - (ny - 4));
+            if (d < 22) danger += ((22 - d) / 22) * 18;
+          }
+          for (let i = 0; i < state.props.length; i += 1) {
+            const pr = state.props[i]!;
+            if (pr.breakable) continue;
+            if (Math.hypot(pr.x - nx, pr.y - ny) < pr.radius + 9) danger += 25;
+          }
+        }
+        const u = (dx * tnx + dy * tny) * targetWeight + (dx * state.player.facingX + dy * state.player.facingY) * 0.25 - danger;
+        if (u > bestUtility) {
+          bestUtility = u;
+          bestDx = dx;
+          bestDy = dy;
+        }
+      }
+      return makeInput({ moveX: bestDx, moveY: bestDy, facingX: bestDx, facingY: bestDy, source: 'keyboard' });
+    };
+    const pickFocusedOffer = (
+      offers: ReturnType<typeof rollPerkOffers>,
+      coreSet: ReadonlySet<WeaponId>,
+      passiveSet: ReadonlySet<PassiveId>,
+    ): number => {
+      let bestIdx = 0;
+      let bestScore = Number.NEGATIVE_INFINITY;
+      offers.forEach((o, idx) => {
+        let s = 0;
+        if (o.kind === 'evolution') s += 200;
+        else if (o.kind === 'weapon' && coreSet.has(o.targetId as WeaponId)) s += 130 + o.currentLevel * 14;
+        else if (o.kind === 'passive' && passiveSet.has(o.targetId as PassiveId)) s += 90 + (o.currentLevel === 0 ? 15 : 0);
+        else if (o.kind === 'weapon' && o.currentLevel > 0) s += 40;
+        else if (o.kind === 'passive' && o.currentLevel > 0) s += 30;
+        else s -= 20;
+        if (o.gilded) s += 40;
+        if (s > bestScore) {
+          bestScore = s;
+          bestIdx = idx;
+        }
+      });
+      return bestIdx;
+    };
+
+    // 1. AFK Start Test: survives >= 10s AND dies strictly before 40s for all 4 heroes
+    for (const hero of HERO_ROSTER) {
+      const rng = createSeededRng(20261210);
+      const st = startRun(hero.id, rng, 'ashwood_courtyard', 640, 360);
+      assert.equal(st.godMode, false);
+      while (st.elapsedSec < 40 && st.mode !== 'gameover') {
+        if (st.mode === 'level_up') {
+          st.pendingLevelUps = 0;
+          st.perkOffers = [];
+          st.mode = 'playing';
+        }
+        stepSim(st, makeInput(), dt, rng);
+      }
+      assert.equal(st.mode, 'gameover', `AFK ${hero.id} survived >= 40s`);
+      assert.ok(st.elapsedSec >= 10 && st.elapsedSec < 40, `AFK ${hero.id} died at ${st.elapsedSec.toFixed(2)}s`);
+    }
+
+    // 2. Unfocused Soup AFK Fail Test: scatter picks across Lv 1-2 weapons until 02:30, then stop -> dies within 40s
+    for (const hero of HERO_ROSTER) {
+      const rng = createSeededRng(20261210);
+      const st = startRun(hero.id, rng, 'ashwood_courtyard', 640, 360);
+      let reachedStop = false;
+      while (st.elapsedSec < 190 && st.mode !== 'gameover') {
+        if (st.mode === 'level_up') {
+          let bestIdx = 0;
+          let bestScore = Number.NEGATIVE_INFINITY;
+          st.perkOffers.forEach((o, idx) => {
+            let s = 0;
+            if (o.kind === 'weapon' && o.currentLevel === 0) s = 100 + rng.nextFloat() * 10;
+            else if (o.kind === 'weapon' && o.currentLevel === 1) s = 70 + rng.nextFloat() * 10;
+            else if (o.kind === 'weapon') s = 20 - o.currentLevel * 8;
+            else if (o.kind === 'passive') s = 40 - o.currentLevel * 6;
+            if (o.gilded) s -= 15;
+            if (s > bestScore) {
+              bestScore = s;
+              bestIdx = idx;
+            }
+          });
+          applyPerkChoice(st, bestIdx, rng);
+          continue;
+        }
+        if (st.mode === 'chest') {
+          dismissChestReveal(st, rng);
+          continue;
+        }
+        if (st.elapsedSec >= 150) reachedStop = true;
+        stepSim(st, reachedStop ? makeInput() : steerKite(st, false), dt, rng);
+      }
+      assert.equal(reachedStop, true, `soup ${hero.id} failed to reach 02:30 (died at ${st.elapsedSec.toFixed(1)}s)`);
+      assert.equal(st.mode, 'gameover', `soup ${hero.id} survived > 40s AFK past 02:30`);
+      assert.ok(st.elapsedSec - 150 < 40, `soup ${hero.id} took ${(st.elapsedSec - 150).toFixed(2)}s to die AFK`);
+    }
+
+    // 3. Opening Pacing Rail: all 4 heroes actively kite past 03:00 and reach Lv.2 at >= 00:16
+    for (const hero of HERO_ROSTER) {
+      const rng = createSeededRng(20261210);
+      const st = startRun(hero.id, rng, 'ashwood_courtyard', 640, 360);
+      const coreSet = new Set<WeaponId>([hero.starterWeapon, 'homing_bolt', 'storm_strike']);
+      if (coreSet.size < 3) coreSet.add('arc_whip');
+      const passiveSet = new Set<PassiveId>([...coreSet].map((w) => CORE_WEAPONS[w].pairedPassiveId));
+      passiveSet.add('chrono_tome');
+      passiveSet.add('echo_prism');
+      passiveSet.add('prism_lens');
+      let lv2Sec: number | null = null;
+      while (st.elapsedSec < 181 && st.mode !== 'gameover') {
+        if (st.mode === 'level_up') {
+          applyPerkChoice(st, pickFocusedOffer(st.perkOffers, coreSet, passiveSet), rng);
+          continue;
+        }
+        if (st.mode === 'chest') {
+          dismissChestReveal(st, rng);
+          continue;
+        }
+        stepSim(st, steerKite(st, true), dt, rng);
+        if (lv2Sec === null && st.player.level >= 2) lv2Sec = st.elapsedSec;
+      }
+      assert.equal(st.mode, 'playing', `${hero.id} failed opening pacing rail at ${st.elapsedSec.toFixed(1)}s`);
+      assert.ok(lv2Sec !== null && lv2Sec >= 16, `${hero.id} hit Lv.2 too early at ${lv2Sec?.toFixed(2) ?? 'never'}s`);
+    }
+
+    // 4. Focused Synergy / High-Roll God-Build Test: 10-minute run evolves and achieves exponential DPS & kill-rate spike
+    for (const heroId of ['lantern_knight', 'dusk_gunslinger'] as const) {
+      const rng = createSeededRng(20261210);
+      const st = startRun(heroId, rng, 'ashwood_courtyard', 640, 360);
+      const coreSet = new Set<WeaponId>([st.player.weapons[0]!.weaponId, 'homing_bolt', 'storm_strike']);
+      if (coreSet.size < 3) coreSet.add('arc_whip');
+      const passiveSet = new Set<PassiveId>([...coreSet].map((w) => CORE_WEAPONS[w].pairedPassiveId));
+      passiveSet.add('chrono_tome');
+      passiveSet.add('echo_prism');
+      passiveSet.add('prism_lens');
+      let earlyDmg = 0;
+      let earlyKills = 0;
+      let preLateDmg = 0;
+      let preLateKills = 0;
+      let capturedEarly = false;
+      let capturedPreLate = false;
+      while (st.elapsedSec < 600 && st.mode !== 'gameover') {
+        if (st.mode === 'level_up') {
+          applyPerkChoice(st, pickFocusedOffer(st.perkOffers, coreSet, passiveSet), rng);
+          continue;
+        }
+        if (st.mode === 'chest') {
+          dismissChestReveal(st, rng);
+          continue;
+        }
+        stepSim(st, steerKite(st, true), dt, rng);
+        const totalDmg = Object.values(st.weaponStats).reduce((sum, entry) => sum + (entry?.damage ?? 0), 0);
+        if (!capturedEarly && st.elapsedSec >= 120) {
+          earlyDmg = totalDmg;
+          earlyKills = st.kills;
+          capturedEarly = true;
+        }
+        if (!capturedPreLate && st.elapsedSec >= 480) {
+          preLateDmg = totalDmg;
+          preLateKills = st.kills;
+          capturedPreLate = true;
+        }
+      }
+      const totalDmg = Object.values(st.weaponStats).reduce((sum, entry) => sum + (entry?.damage ?? 0), 0);
+      const earlyDps = earlyDmg / 120;
+      const lateDps = (totalDmg - preLateDmg) / 120;
+      const earlyKpm = earlyKills / 2;
+      const lateKpm = (st.kills - preLateKills) / 2;
+      assert.equal(st.mode, 'playing', `focused ${heroId} died at ${st.elapsedSec.toFixed(1)}s`);
+      assert.ok(
+        st.player.weapons.some((w) => w.evolvedId !== null),
+        `focused ${heroId} failed to evolve by 10:00`,
+      );
+      assert.ok(lateDps >= earlyDps * 15, `focused ${heroId} late DPS ${lateDps.toFixed(0)} vs early ${earlyDps.toFixed(0)}`);
+      assert.ok(lateKpm >= earlyKpm * 1.5, `focused ${heroId} late KPM ${lateKpm.toFixed(0)} vs early ${earlyKpm.toFixed(0)}`);
     }
   });
 });

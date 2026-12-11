@@ -75,7 +75,28 @@ describe('perk cards', () => {
     assert.deepEqual(toStatChips('CD 4.50S'), ['4.5S COOLDOWN']);
     assert.deepEqual(toStatChips('DMG 15  AMT 2'), ['15 DMG', '2 PROJ']);
     assert.deepEqual(toStatChips('HEAL +30 HP'), ['+30 HP']);
+    assert.deepEqual(toStatChips('LEVELS +2'), ['+2 LEVELS']);
+    assert.deepEqual(toStatChips('PROJ +2'), ['+2 PROJ']);
+    assert.deepEqual(toStatChips('MIGHT +30%'), ['+30% MIGHT']);
     assert.deepEqual(toStatChips('RESTORE VIGOR'), []);
+  });
+
+  it('tags GILDED lucky high-roll offers with LUCKY ROLL! and keeps bonus chips readable', () => {
+    const offers = rollEveryOffer();
+    const gilded = offers.filter((o) => o.gilded);
+    assert.ok(gilded.length > 0, 'expected gilded perk offers in roll pool');
+    const bonusKinds = new Set(gilded.map((o) => o.gildedBonus?.kind));
+    assert.deepEqual([...bonusKinds].sort(), ['bonus_amount', 'double_level', 'power_surge']);
+    for (const offer of gilded) {
+      const model = describePerk(offer);
+      assert.equal(model.gilded, true);
+      assert.equal(model.gildedTag, 'LUCKY ROLL!');
+    }
+    for (const offer of offers.filter((o) => !o.gilded)) {
+      const model = describePerk(offer);
+      assert.equal(model.gilded, false);
+      assert.equal(model.gildedTag, null);
+    }
   });
 });
 

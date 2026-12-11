@@ -3,6 +3,7 @@ import {
   EVOLVED_WEAPONS,
   JUICE_CURVES,
   PALETTE,
+  RUN_PACING_TUNING,
   getEvolutionLevelStats,
   getWeaponLevelStats,
   snapshotPrevTransform,
@@ -115,8 +116,64 @@ function snapToWalkableTileCenter(
   return { x: Math.round(rawX), y: Math.round(rawY) };
 }
 
-const STARTER_KNOCKBACK_MUL = 1.35;
+const STARTER_KNOCKBACK_MUL = 1.0;
 const ORBIT_BASE_ANGULAR_SPEED = 4.65;
+
+/**
+ * Superlinear damage multiplier rewarding focused Lv 6-8 spikes, Evolutions, and paired-relic resonance.
+ * Core Lv 1-5 weapons stay strictly at `1.0x` so scattered low-level builds gain no free floor buff.
+ */
+export function getWeaponMasteryMultiplier(
+  level: number,
+  evolved: boolean,
+  hasPairedPassive: boolean,
+): number {
+  const clamped = Math.max(1, Math.min(8, Math.floor(level)));
+  const base = evolved
+    ? RUN_PACING_TUNING.evoMasteryBaseMul + (clamped - 1) * RUN_PACING_TUNING.evoMasteryStepPerLevel
+    : (RUN_PACING_TUNING.coreMasteryDamageMul[clamped - 1] ?? 1);
+  const resonance =
+    hasPairedPassive && (evolved || clamped >= RUN_PACING_TUNING.pairedSynergyResonanceMinLevel)
+      ? RUN_PACING_TUNING.pairedSynergyResonanceMul
+      : 1;
+  return base * resonance;
+}
+
+/**
+ * Returns Orbit Blades active duration and post-expiry cooldown downtime in seconds.
+ * Core Lv 1-5 rings carry clear downtime so low-level Orbit Blades aren't a permanent shield;
+ * downtime tightens at Lv 7-8 and drops to `0` once evolved into `Aegis Gyre`.
+ */
+export function getOrbitBladeCycleSec(
+  level: number,
+  evolved: boolean,
+  durationMul: number,
+  cooldownMul: number,
+): { readonly activeSec: number; readonly offSec: number } {
+  const dur = Math.max(0.25, durationMul);
+  const cd = Math.max(RUN_PACING_TUNING.minCooldownMul, cooldownMul);
+  if (evolved) {
+    const evoStats = getEvolutionLevelStats('aegis_gyre', level);
+    return { activeSec: Math.max(0.5, (evoStats.durationMs / 1000) * dur), offSec: 0 };
+  }
+  const table = RUN_PACING_TUNING.orbitBladesCycleSec;
+  const idx = Math.max(0, Math.min(table.length - 1, Math.floor(level) - 1));
+  const entry = table[idx]!;
+  return {
+    activeSec: entry.activeSec * dur,
+    offSec: Math.max(0.1, entry.offSec * cd),
+  };
+}
+
+function slotHasPairedPassive(state: Readonly<SimState>, weaponId: WeaponId): boolean {
+  const pairedId = CORE_WEAPONS[weaponId].pairedPassiveId;
+  for (let i = 0; i < state.player.passives.length; i += 1) {
+    if (state.player.passives[i]!.passiveId === pairedId) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface WeaponCombatHooks {
   readonly damageEnemy: (
@@ -275,11 +332,12 @@ function fireSingleRepeat(
   if (countWeaponProjectiles(state, slot.weaponId) >= poolLimit) {
     return;
   }
-  const dmg = Math.max(0, Math.round(stats.damage * player.mightMul));
+  const evo = slot.evolvedId !== null;
+  const masteryMul = getWeaponMasteryMultiplier(slot.level, evo, slotHasPairedPassive(state, slot.weaponId));
+  const dmg = Math.max(0, Math.round(stats.damage * player.mightMul * masteryMul));
   const area = stats.areaMul * player.areaMul;
   const speedMul = stats.speedMul;
   const durMul = player.durationMul;
-  const evo = slot.evolvedId !== null;
   const freezeSec = (stats.freezeDurationMs / 1000) * durMul;
 
   switch (slot.weaponId) {
@@ -427,7 +485,7 @@ function fireSingleRepeat(
         tx = picked.x;
         ty = picked.y;
       }
-      const radius = Math.round(18 * Math.min(2.7, Math.sqrt(area)));
+      const radius = Math.round(18 * Math.min(evo ? 3.8 : 2.7, Math.sqrt(area)));
       const proj = makeBaseProjectile(
         state,
         slot,
@@ -477,6 +535,10 @@ function fireSingleRepeat(
     }
     case 'frost_nova': {
       const radius = Math.round((evo ? 108 : 88) * area);
+      // Prevent Lv 1-5 360-degree pulse from permanently stunlocking melee packs while standing AFK;
+      // freeze uptime ramps with level and hits full oracle duration + shatter on Absolute Zero evolution.
+      const coreFreezeScale = evo ? 1 : 0.45 + (Math.max(1, Math.min(8, slot.level)) - 1) * 0.055;
+      const appliedFreezeSec = evo ? Math.max(2.0, freezeSec) : Math.max(0.75, freezeSec * coreFreezeScale);
       const proj = makeBaseProjectile(
         state,
         slot,
@@ -487,7 +549,7 @@ function fireSingleRepeat(
         0,
         1,
         stats.knockback,
-        Math.max(2.0, freezeSec),
+        appliedFreezeSec,
         -1,
         0.38,
       );
@@ -518,7 +580,7 @@ function fireSingleRepeat(
       break;
     }
     case 'ward_aura': {
-      const radius = Math.round(36 * Math.min(2.6, Math.sqrt(area) * 1.12));
+      const radius = Math.round(36 * Math.min(evo ? 3.3 : 2.6, Math.sqrt(area) * 1.12));
       const proj = makeBaseProjectile(
         state,
         slot,
@@ -578,7 +640,7 @@ function fireSingleRepeat(
         -1,
         durSec,
       );
-      proj.radius = Math.round(20 * Math.min(2.4, Math.sqrt(area) * 1.1));
+      proj.radius = Math.round(20 * Math.min(evo ? 3.1 : 2.4, Math.sqrt(area) * 1.1));
       proj.tickIntervalSec = Math.max(0.28, stats.hitboxDelayMs / 1000);
       proj.followsPlayer = followsPlayer;
       state.projectiles.push(proj);
@@ -605,14 +667,22 @@ function fireSingleRepeat(
   }
 }
 
-function spawnOrbitRing(state: SimState, slot: WeaponSlotState, hooks: WeaponCombatHooks): void {
+function spawnOrbitRing(
+  state: SimState,
+  slot: WeaponSlotState,
+  cdMul: number,
+  hooks: WeaponCombatHooks,
+): void {
   const player = state.player;
+  const evo = slot.evolvedId !== null;
   const { stats, critChance, critMultiplier } = resolveSlotCurve(slot);
+  const cycle = getOrbitBladeCycleSec(slot.level, evo, player.durationMul, cdMul);
   const count = Math.max(1, stats.amount + player.bonusAmount);
   const radius = Math.round(40 * stats.areaMul * player.areaMul);
-  const durSec = Math.max(0.1, (stats.durationMs / 1000) * player.durationMul);
+  const durSec = cycle.activeSec;
   const angularSpeed = ORBIT_BASE_ANGULAR_SPEED * stats.speedMul;
-  const dmg = Math.max(1, Math.round(stats.damage * player.mightMul));
+  const masteryMul = getWeaponMasteryMultiplier(slot.level, evo, slotHasPairedPassive(state, slot.weaponId));
+  const dmg = Math.max(1, Math.round(stats.damage * player.mightMul * masteryMul));
 
   // Clear previous ring belonging to this slot before launching fresh blades
   state.projectiles = state.projectiles.filter((p) => p.kind !== 'orbit_blade');
@@ -643,7 +713,8 @@ function spawnOrbitRing(state: SimState, slot: WeaponSlotState, hooks: WeaponCom
     state.projectiles.push(proj);
   }
   slot.orbitActiveSec = durSec;
-  hooks.emitCue(state, slot.evolvedId ? 'blade_evo' : 'blade');
+  slot.cooldownSec = cycle.offSec;
+  hooks.emitCue(state, evo ? 'blade_evo' : 'blade');
 }
 
 const WEAPON_TIMER_EPS = 1e-9;
@@ -655,7 +726,7 @@ export function stepWeapons(
   hooks: WeaponCombatHooks,
 ): void {
   const player = state.player;
-  const cdMul = Math.max(0.35, player.cooldownMul);
+  const cdMul = Math.max(RUN_PACING_TUNING.minCooldownMul, player.cooldownMul);
 
   for (let i = 0; i < player.weapons.length; i += 1) {
     const slot = player.weapons[i]!;
@@ -664,16 +735,16 @@ export function stepWeapons(
     slot.orbitPhase += dtSec * ORBIT_BASE_ANGULAR_SPEED * stats.speedMul;
 
     if (slot.weaponId === 'orbit_blades') {
-      if (slot.orbitActiveSec > 0) {
+      if (slot.orbitActiveSec > WEAPON_TIMER_EPS) {
         slot.orbitActiveSec = Math.max(0, slot.orbitActiveSec - dtSec);
+        if (continuousOrbit && slot.orbitActiveSec <= WEAPON_TIMER_EPS) {
+          spawnOrbitRing(state, slot, cdMul, hooks);
+        }
+        continue;
       }
       slot.cooldownSec -= dtSec;
       if (slot.cooldownSec <= WEAPON_TIMER_EPS) {
-        spawnOrbitRing(state, slot, hooks);
-        slot.cooldownSec = Math.max(WEAPON_TIMER_EPS, slot.cooldownSec + cooldownPeriodSec);
-      } else if (continuousOrbit && slot.orbitActiveSec <= WEAPON_TIMER_EPS) {
-        spawnOrbitRing(state, slot, hooks);
-        slot.cooldownSec = cooldownPeriodSec;
+        spawnOrbitRing(state, slot, cdMul, hooks);
       }
       continue;
     }

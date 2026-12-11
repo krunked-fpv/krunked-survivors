@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { GameMode } from '../sim/types.ts';
-import { MAX_VOICES, createAudioEngine, type AudioEngine } from './audioEngine.ts';
+import { MAX_VOICES, XP_OCTAVE_OFFSET, createAudioEngine, type AudioEngine } from './audioEngine.ts';
 import { MODE_MIX } from './mixer.ts';
 import { AUDIO_SETTINGS_KEY, type AudioSettingsStorage } from './settings.ts';
-import { SFX_IDS } from './sfxBank.ts';
+import { SFX_IDS, XP_COOLDOWN_SEC, XP_RENDER_MIDI } from './sfxBank.ts';
+import { XP_LADDER_SEMITONES } from './theory.ts';
 import { FakeAudioContext, type FakeNode } from './testing/fakeAudioContext.ts';
 
 interface Rig {
@@ -123,16 +124,34 @@ describe('sound effects', () => {
     assert.equal(r.ctx.started('buffer').length, 1);
   });
 
-  it('XP chimes climb in pitch while collecting and reset after idling', () => {
+  it('XP ticks climb gently along the capped warm ladder, share a cooldown across tiers, and reset after idling', () => {
+    assert.equal(XP_OCTAVE_OFFSET, -12);
+    assert.equal(XP_RENDER_MIDI, 62);
+    assert.ok(XP_COOLDOWN_SEC >= 0.065 && XP_COOLDOWN_SEC <= 0.075, `cooldown ${XP_COOLDOWN_SEC}`);
+    assert.ok(XP_LADDER_SEMITONES[XP_LADDER_SEMITONES.length - 1]! <= 7, 'streak climb must stay <= 7 semitones');
+
     const r = rig();
     r.engine.unlock();
     const rates: number[] = [];
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < XP_LADDER_SEMITONES.length; i += 1) {
       r.engine.playCues(['xp']);
       rates.push(last(r.ctx.started('buffer')).playbackRate.value);
-      r.ctx.currentTime += 0.06;
+      r.ctx.currentTime += XP_COOLDOWN_SEC + 0.005;
     }
+    assert.ok(Math.abs(rates[0]! - 1) < 1e-6, `Ashwood base XP tick should sit at D4 (rate 1.0), got ${rates[0]}`);
     for (let i = 1; i < rates.length; i += 1) assert.ok(rates[i]! > rates[i - 1]!, `${rates}`);
+    const maxClimbRatio = Math.pow(2, 7 / 12);
+    assert.ok(rates[rates.length - 1]! <= rates[0]! * maxClimbRatio + 1e-6, `top rate ${rates[rates.length - 1]} exceeds +7st`);
+
+    // Cross-tier XP triggers inside the shared 70 ms window are coalesced into the velvet ripple
+    const beforeBurst = r.ctx.started('buffer').length;
+    r.engine.playCues(['xp']);
+    r.ctx.currentTime += 0.05;
+    r.engine.playCues(['xp_amber']);
+    r.ctx.currentTime += 0.015;
+    r.engine.playCues(['xp_violet']);
+    assert.equal(r.ctx.started('buffer').length, beforeBurst + 1, 'mixed XP tiers must share minimum cooldown');
+
     r.ctx.currentTime += 0.5;
     r.engine.playCues(['xp_prismatic']);
     assert.equal(last(r.ctx.started('buffer')).playbackRate.value, rates[0]);

@@ -3,7 +3,16 @@ import { describe, it } from 'node:test';
 import { EVOLVED_WEAPONS } from '../contracts/index.ts';
 import { BIOME_ROSTER } from '../sim/biomes.ts';
 import { PCM_RATE } from './dsp.ts';
-import { DRUM_IDS, SFX_BANK, SFX_IDS, renderDrum, renderSfx, type SfxId } from './sfxBank.ts';
+import {
+  DRUM_IDS,
+  SFX_BANK,
+  SFX_IDS,
+  XP_COOLDOWN_SEC,
+  XP_LOWPASS_CUTOFF_HZ,
+  renderDrum,
+  renderSfx,
+  type SfxId,
+} from './sfxBank.ts';
 import { MODE_MIX } from './mixer.ts';
 import { MAX_MUSIC_VOICES, PATCHES, isDrum, noteCost, noteDurationSec } from './musicPlayer.ts';
 import { SONGS, type NoteEvent, type SongDef } from './songs.ts';
@@ -184,6 +193,20 @@ describe('procedural SFX bank', () => {
       assert.ok(SFX_BANK[id].cooldownSec >= 0.04, id);
       assert.ok(SFX_BANK[id].priority < SFX_BANK.chest_1.priority, id);
       assert.ok(SFX_BANK[id].priority < SFX_BANK.boss.priority, id);
+    }
+  });
+
+  it('keeps XP pickup ticks warm, low-passed below 1.8 kHz, throttled, and softer than combat hits', () => {
+    assert.ok(XP_LOWPASS_CUTOFF_HZ <= 1400, `XP low-pass cutoff ${XP_LOWPASS_CUTOFF_HZ} Hz is too bright`);
+    assert.ok(XP_COOLDOWN_SEC >= 0.065 && XP_COOLDOWN_SEC <= 0.075);
+    const xpIds = ['xp', 'xp_amber', 'xp_violet', 'xp_prismatic'] as const;
+    for (const id of xpIds) {
+      const spec = SFX_BANK[id];
+      assert.equal(spec.cooldownSec, XP_COOLDOWN_SEC, id);
+      assert.ok(spec.gain <= 0.18 && spec.gain < SFX_BANK.whip.gain, `${id} gain ${spec.gain} too loud`);
+      const pcm = renderSfx(id);
+      const c = centroidHz(pcm);
+      assert.ok(c < 1000, `${id} spectral centroid ${Math.round(c)} Hz should stay warm`);
     }
   });
 

@@ -72,10 +72,10 @@ export function parseMelody(source: string): MelodyNote[] {
   return notes;
 }
 
-/** Minor-pentatonic rungs (semitones above the active song's tonic) climbed by rapid gem pickups. */
-export const XP_LADDER_SEMITONES: readonly number[] = [0, 3, 5, 7, 10, 12, 15, 17, 19, 22, 24, 27, 29];
+/** Warm minor-pentatonic rungs (capped at +7 semitones) climbed gently by rapid gem pickups. */
+export const XP_LADDER_SEMITONES: readonly number[] = [0, 3, 5, 7];
 export const XP_LADDER_RESET_SEC = 0.35;
-const XP_SHIMMER_SEMITONES: readonly number[] = [24, 29, 27];
+const XP_SHIMMER_SEMITONES: readonly number[] = [5, 7, 3];
 
 export interface XpRung {
   readonly semitones: number;

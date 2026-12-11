@@ -86,6 +86,9 @@ steam-recon/
 *.glsl
 *.spv
 
+# Original packed 1x runtime sprite atlas (explicit negation per IP-firewall policy)
+!public/art/atlas_main.png
+
 # Secrets (never track)
 .env
 .env.*

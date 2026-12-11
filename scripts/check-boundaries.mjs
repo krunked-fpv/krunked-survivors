@@ -44,6 +44,30 @@ function walkFiles(dirPath) {
   return results;
 }
 
+const ALLOWED_PACKED_ATLAS_PNGS = new Set([
+  'public/art/atlas_main.png',
+  'dist/art/atlas_main.png',
+]);
+
+const MAX_ATLAS_PNG_BYTES = 700 * 1024;
+
+function validateAllowedAtlasPng(rel, fullPath, checkName) {
+  const buf = readFileSync(fullPath);
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (buf.length < 26 || !buf.subarray(0, 8).equals(sig)) {
+    fail(checkName, `Allowlisted atlas ${rel} is not a valid PNG file`);
+    return;
+  }
+  const bitDepth = buf[24];
+  const colorType = buf[25];
+  if (bitDepth !== 8 || colorType !== 6) {
+    fail(checkName, `Allowlisted atlas ${rel} must be 8-bit RGBA (8,6), got (${bitDepth},${colorType})`);
+  }
+  if (buf.length >= MAX_ATLAS_PNG_BYTES) {
+    fail(checkName, `Allowlisted atlas ${rel} exceeds 700 KB budget (${buf.length} bytes)`);
+  }
+}
+
 const DISALLOWED_MEDIA_AND_BINARY_EXTS = new Set([
   // Images & spritesheets
   '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tga', '.tif', '.tiff', '.ico', '.svg', '.avif',
@@ -222,7 +246,11 @@ for (const rel of trackedFiles) {
     fail('markdown-policy', `Only README.md may be tracked; found ${rel}`);
   }
   if (DISALLOWED_MEDIA_AND_BINARY_EXTS.has(ext)) {
-    fail('ip-firewall', `Tracked disallowed media/binary asset detected: ${rel}`);
+    if (ALLOWED_PACKED_ATLAS_PNGS.has(rel)) {
+      validateAllowedAtlasPng(rel, path.join(repoRoot, rel), 'ip-firewall');
+    } else {
+      fail('ip-firewall', `Tracked disallowed media/binary asset detected: ${rel}`);
+    }
   }
   if (TEXT_SCAN_EXTS.has(ext) && rel !== 'package-lock.json') {
     const contentLower = readFileSync(path.join(repoRoot, rel), 'utf8').toLowerCase();
@@ -241,7 +269,11 @@ for (const full of distFiles) {
   const rel = path.relative(repoRoot, full).replace(/\\/g, '/');
   const ext = path.extname(rel).toLowerCase();
   if (DISALLOWED_MEDIA_AND_BINARY_EXTS.has(ext)) {
-    fail('dist-firewall', `Built output contains disallowed media/binary file: ${rel}`);
+    if (ALLOWED_PACKED_ATLAS_PNGS.has(rel)) {
+      validateAllowedAtlasPng(rel, full, 'dist-firewall');
+    } else {
+      fail('dist-firewall', `Built output contains disallowed media/binary file: ${rel}`);
+    }
   }
   if (TEXT_SCAN_EXTS.has(ext)) {
     const contentLower = readFileSync(full, 'utf8').toLowerCase();

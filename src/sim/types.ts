@@ -1,0 +1,311 @@
+import type {
+  AtlasCategory,
+  BossRole,
+  ChestItemCount,
+  ChestProfileId,
+  EvolutionId,
+  InterpolatedTransform,
+  PassiveId,
+  WeaponId,
+} from '../contracts/index.ts';
+import type { HeroId } from './heroes.ts';
+
+export type GameMode = 'title' | 'playing' | 'paused' | 'level_up' | 'chest' | 'gameover' | 'victory';
+
+export type EnemyTierCategory = Extract<AtlasCategory, 'swarmer' | 'standard' | 'elite' | 'boss'>;
+
+export type DamageNumberTier = 'normal' | 'crit' | 'frost' | 'curse' | 'heal';
+
+export type XpGemVisualTier = 'shard' | 'diamond' | 'prism' | 'vault_cluster';
+
+export type PickupKind = 'gold_pouch' | 'roast' | 'magnet' | 'stopwatch';
+
+export type ChestSpriteTier = 'chest.wood' | 'chest.iron' | 'chest.royal' | 'chest.arcane';
+
+export type SimAudioCue =
+  | 'whip'
+  | 'bolt'
+  | 'blade'
+  | 'cleaver'
+  | 'strike'
+  | 'frost'
+  | 'aura'
+  | 'cinder'
+  | 'hit'
+  | 'crit'
+  | 'kill'
+  | 'xp'
+  | 'levelup'
+  | 'chest'
+  | 'hurt'
+  | 'prop_break'
+  | 'boss';
+
+export interface WeaponSlotState {
+  weaponId: WeaponId;
+  level: number;
+  evolvedId: EvolutionId | null;
+  cooldownSec: number;
+  pendingRepeats: number;
+  repeatTimerSec: number;
+  orbitPhase: number;
+  orbitActiveSec: number;
+}
+
+export interface PassiveSlotState {
+  passiveId: PassiveId;
+  level: number;
+}
+
+export interface PlayerState extends InterpolatedTransform {
+  vx: number;
+  vy: number;
+  facingX: number;
+  facingY: number;
+  faceRight: boolean;
+  hp: number;
+  maxHp: number;
+  xp: number;
+  xpToNext: number;
+  level: number;
+  invulnSec: number;
+  hitFlashSec: number;
+  walkPhase: number;
+  dustTimerSec: number;
+  regenAccum: number;
+  moveSpeedMul: number;
+  mightMul: number;
+  cooldownMul: number;
+  areaMul: number;
+  durationMul: number;
+  luckMul: number;
+  bonusAmount: number;
+  regenPerSec: number;
+  pickupRadius: number;
+  cursedStrikes: boolean;
+  weapons: WeaponSlotState[];
+  passives: PassiveSlotState[];
+}
+
+export interface EnemyEntity extends InterpolatedTransform {
+  id: number;
+  spriteKey: string;
+  category: EnemyTierCategory;
+  name: string;
+  bossRole: BossRole | null;
+  isElite: boolean;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  contactDamage: number;
+  knockbackRes: number;
+  xpReward: number;
+  chestProfile: ChestProfileId | null;
+  kbVx: number;
+  kbVy: number;
+  faceRight: boolean;
+  hitFlashSec: number;
+  hitFlashCrit: boolean;
+  freezeSec: number;
+  walkPhase: number;
+}
+
+export type ProjectileKind =
+  | 'whip_slash'
+  | 'homing_bolt'
+  | 'orbit_blade'
+  | 'boomerang_cleaver'
+  | 'storm_bolt'
+  | 'frost_pulse'
+  | 'ward_ring'
+  | 'cinder_zone';
+
+export interface ProjectileEntity extends InterpolatedTransform {
+  id: number;
+  kind: ProjectileKind;
+  weaponId: WeaponId;
+  evolved: boolean;
+  vx: number;
+  vy: number;
+  accelX: number;
+  accelY: number;
+  angle: number;
+  orbitRadius: number;
+  orbitAngle: number;
+  orbitSpeed: number;
+  radius: number;
+  halfW: number;
+  halfH: number;
+  damage: number;
+  critChance: number;
+  critMultiplier: number;
+  knockback: number;
+  freezeSec: number;
+  pierceLeft: number;
+  ageSec: number;
+  lifetimeSec: number;
+  tickIntervalSec: number;
+  faceRight: boolean;
+  cursed: boolean;
+  hitCooldowns: Record<number, number>;
+}
+
+export interface XpGemEntity extends InterpolatedTransform {
+  id: number;
+  value: number;
+  tier: XpGemVisualTier;
+  spriteKey: string;
+  spawnTick: number;
+  magnetState: 'idle' | 'hop' | 'pull';
+  magnetTimerSec: number;
+  pullSpeed: number;
+  hopDirX: number;
+  hopDirY: number;
+  bobOffset: number;
+}
+
+export interface WorldPickupEntity extends InterpolatedTransform {
+  id: number;
+  kind: PickupKind;
+  spriteKey: string;
+  value: number;
+  bobOffset: number;
+}
+
+export interface ChestEntity extends InterpolatedTransform {
+  id: number;
+  spriteKey: ChestSpriteTier;
+  profileId: ChestProfileId;
+  forcedCount: ChestItemCount | null;
+  bobOffset: number;
+}
+
+export interface WorldPropEntity {
+  id: number;
+  spriteKey: string;
+  x: number;
+  y: number;
+  radius: number;
+  breakable: boolean;
+  emitsFire: boolean;
+  hp: number;
+  maxHp: number;
+  hitFlashSec: number;
+  sizePx: 16 | 32;
+}
+
+export interface DamageNumberEntity {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  text: string;
+  tier: DamageNumberTier;
+  ageSec: number;
+  lifetimeSec: number;
+}
+
+export interface VfxParticleEntity {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  ageSec: number;
+  lifetimeSec: number;
+  kind: 'pixel' | 'ring' | 'sprite_burst';
+  spriteKey: string | null;
+  maxRadius: number;
+}
+
+export interface PerkOffer {
+  readonly id: string;
+  readonly kind: 'weapon' | 'passive' | 'evolution' | 'gold_heal';
+  readonly targetId: string;
+  readonly title: string;
+  readonly badge: string;
+  readonly iconKey: string;
+  readonly currentLevel: number;
+  readonly nextLevel: number;
+  readonly deltaLines: readonly string[];
+  readonly accentHex: string;
+}
+
+export interface ChestRewardEntry {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly iconKey: string;
+  readonly badge: string;
+  readonly accentHex: string;
+  readonly goldBonus: number;
+}
+
+export interface ChestRevealState {
+  readonly tierSprite: ChestSpriteTier;
+  readonly count: ChestItemCount;
+  readonly rewards: readonly ChestRewardEntry[];
+  readonly totalGold: number;
+  readonly openAgeSec: number;
+}
+
+export interface WaveTrackerState {
+  lastMinuteTriggered: number;
+  spawnTimerSec: number;
+  propSpawnTimerSec: number;
+  rushRemaining: number;
+  rushTimerSec: number;
+  globalFreezeSec: number;
+}
+
+export interface HitStopState {
+  remainingSec: number;
+  cooldownSec: number;
+  windowUsedMs: number;
+  windowResetSec: number;
+}
+
+export interface SimState {
+  mode: GameMode;
+  tick: number;
+  seed: number;
+  rngState: number;
+  elapsedSec: number;
+  heroId: HeroId;
+  nextEntityId: number;
+  kills: number;
+  gold: number;
+  pendingLevelUps: number;
+  godMode: boolean;
+  screenShakeSec: number;
+  screenShakeMag: number;
+  bannerText: string;
+  bannerTimerSec: number;
+  player: PlayerState;
+  enemies: EnemyEntity[];
+  projectiles: ProjectileEntity[];
+  gems: XpGemEntity[];
+  pickups: WorldPickupEntity[];
+  chests: ChestEntity[];
+  props: WorldPropEntity[];
+  damageNumbers: DamageNumberEntity[];
+  particles: VfxParticleEntity[];
+  perkOffers: PerkOffer[];
+  chestReveal: ChestRevealState | null;
+  wave: WaveTrackerState;
+  hitStop: HitStopState;
+  audioCues: SimAudioCue[];
+  lastStateHash: string;
+  mergedGemEvents: number;
+}
+
+export type PlaytestCommand =
+  | { readonly type: 'toggle_god_mode' }
+  | { readonly type: 'set_god_mode'; readonly enabled: boolean }
+  | { readonly type: 'force_level_up' }
+  | { readonly type: 'spawn_chest'; readonly count: ChestItemCount }
+  | { readonly type: 'warp_minute'; readonly deltaMinutes: number }
+  | { readonly type: 'spawn_boss' }
+  | { readonly type: 'kill_all' };

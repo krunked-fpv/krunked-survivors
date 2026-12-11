@@ -1,0 +1,1119 @@
+{
+  "schemaVersion": 1,
+  "pixelGrid": 1,
+  "sheets": {
+    "main": {
+      "width": 512,
+      "height": 176,
+      "ready": true
+    }
+  },
+  "sprites": {
+    "hero.lantern_knight": {
+      "key": "hero.lantern_knight",
+      "sheet": "main",
+      "category": "hero",
+      "frame": {
+        "x": 54,
+        "y": 102,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "hero.dusk_gunslinger": {
+      "key": "hero.dusk_gunslinger",
+      "sheet": "main",
+      "category": "hero",
+      "frame": {
+        "x": 2,
+        "y": 102,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "hero.plague_alchemist": {
+      "key": "hero.plague_alchemist",
+      "sheet": "main",
+      "category": "hero",
+      "frame": {
+        "x": 80,
+        "y": 102,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "hero.hollow_reaper": {
+      "key": "hero.hollow_reaper",
+      "sheet": "main",
+      "category": "hero",
+      "frame": {
+        "x": 28,
+        "y": 102,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "enemy.bat": {
+      "key": "enemy.bat",
+      "sheet": "main",
+      "category": "swarmer",
+      "frame": {
+        "x": 222,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.85
+    },
+    "enemy.spider": {
+      "key": "enemy.spider",
+      "sheet": "main",
+      "category": "swarmer",
+      "frame": {
+        "x": 258,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.85
+    },
+    "enemy.rat": {
+      "key": "enemy.rat",
+      "sheet": "main",
+      "category": "swarmer",
+      "frame": {
+        "x": 240,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.85
+    },
+    "enemy.ghoul": {
+      "key": "enemy.ghoul",
+      "sheet": "main",
+      "category": "standard",
+      "frame": {
+        "x": 404,
+        "y": 68,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "enemy.skeleton_archer": {
+      "key": "enemy.skeleton_archer",
+      "sheet": "main",
+      "category": "standard",
+      "frame": {
+        "x": 456,
+        "y": 68,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "enemy.halberd_guard": {
+      "key": "enemy.halberd_guard",
+      "sheet": "main",
+      "category": "standard",
+      "frame": {
+        "x": 430,
+        "y": 68,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "enemy.wraith": {
+      "key": "enemy.wraith",
+      "sheet": "main",
+      "category": "standard",
+      "frame": {
+        "x": 482,
+        "y": 68,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "enemy.bone_hound": {
+      "key": "enemy.bone_hound",
+      "sheet": "main",
+      "category": "standard",
+      "frame": {
+        "x": 378,
+        "y": 68,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "enemy.gargoyle": {
+      "key": "enemy.gargoyle",
+      "sheet": "main",
+      "category": "elite",
+      "frame": {
+        "x": 416,
+        "y": 2,
+        "w": 32,
+        "h": 32
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "enemy.iron_brute": {
+      "key": "enemy.iron_brute",
+      "sheet": "main",
+      "category": "elite",
+      "frame": {
+        "x": 450,
+        "y": 2,
+        "w": 32,
+        "h": 32
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "enemy.lich_lord": {
+      "key": "enemy.lich_lord",
+      "sheet": "main",
+      "category": "boss",
+      "frame": {
+        "x": 366,
+        "y": 2,
+        "w": 48,
+        "h": 48
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "enemy.dread_warden": {
+      "key": "enemy.dread_warden",
+      "sheet": "main",
+      "category": "boss",
+      "frame": {
+        "x": 316,
+        "y": 2,
+        "w": 48,
+        "h": 48
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "enemy.ashwood_necrolord": {
+      "key": "enemy.ashwood_necrolord",
+      "sheet": "main",
+      "category": "boss",
+      "frame": {
+        "x": 266,
+        "y": 2,
+        "w": 48,
+        "h": 48
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "tile.flagstone_a": {
+      "key": "tile.flagstone_a",
+      "sheet": "main",
+      "category": "tile",
+      "frame": {
+        "x": 20,
+        "y": 150,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.0,
+      "anchorY": 0.0
+    },
+    "tile.flagstone_b": {
+      "key": "tile.flagstone_b",
+      "sheet": "main",
+      "category": "tile",
+      "frame": {
+        "x": 38,
+        "y": 150,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.0,
+      "anchorY": 0.0
+    },
+    "tile.cobble_c": {
+      "key": "tile.cobble_c",
+      "sheet": "main",
+      "category": "tile",
+      "frame": {
+        "x": 492,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.0,
+      "anchorY": 0.0
+    },
+    "tile.grate_d": {
+      "key": "tile.grate_d",
+      "sheet": "main",
+      "category": "tile",
+      "frame": {
+        "x": 56,
+        "y": 150,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.0,
+      "anchorY": 0.0
+    },
+    "tile.ashwood_flag": {
+      "key": "tile.ashwood_flag",
+      "sheet": "main",
+      "category": "tile",
+      "frame": {
+        "x": 474,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.0,
+      "anchorY": 0.0
+    },
+    "tile.obsidian_slab": {
+      "key": "tile.obsidian_slab",
+      "sheet": "main",
+      "category": "tile",
+      "frame": {
+        "x": 74,
+        "y": 150,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.0,
+      "anchorY": 0.0
+    },
+    "tile.dusk_stone": {
+      "key": "tile.dusk_stone",
+      "sheet": "main",
+      "category": "tile",
+      "frame": {
+        "x": 2,
+        "y": 150,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.0,
+      "anchorY": 0.0
+    },
+    "tile.ash_leaves": {
+      "key": "tile.ash_leaves",
+      "sheet": "main",
+      "category": "tile",
+      "frame": {
+        "x": 456,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.0,
+      "anchorY": 0.0
+    },
+    "prop.crates": {
+      "key": "prop.crates",
+      "sheet": "main",
+      "category": "prop",
+      "frame": {
+        "x": 438,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "prop.brazier": {
+      "key": "prop.brazier",
+      "sheet": "main",
+      "category": "prop",
+      "frame": {
+        "x": 2,
+        "y": 68,
+        "w": 32,
+        "h": 32
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "prop.gravestone": {
+      "key": "prop.gravestone",
+      "sheet": "main",
+      "category": "prop",
+      "frame": {
+        "x": 104,
+        "y": 68,
+        "w": 32,
+        "h": 32
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "prop.rune_obelisk": {
+      "key": "prop.rune_obelisk",
+      "sheet": "main",
+      "category": "prop",
+      "frame": {
+        "x": 172,
+        "y": 68,
+        "w": 32,
+        "h": 32
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "prop.lamppost": {
+      "key": "prop.lamppost",
+      "sheet": "main",
+      "category": "prop",
+      "frame": {
+        "x": 138,
+        "y": 68,
+        "w": 32,
+        "h": 32
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "prop.well": {
+      "key": "prop.well",
+      "sheet": "main",
+      "category": "prop",
+      "frame": {
+        "x": 240,
+        "y": 68,
+        "w": 32,
+        "h": 32
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "prop.gargoyle_statue": {
+      "key": "prop.gargoyle_statue",
+      "sheet": "main",
+      "category": "prop",
+      "frame": {
+        "x": 70,
+        "y": 68,
+        "w": 32,
+        "h": 32
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "prop.candelabra": {
+      "key": "prop.candelabra",
+      "sheet": "main",
+      "category": "prop",
+      "frame": {
+        "x": 36,
+        "y": 68,
+        "w": 32,
+        "h": 32
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "prop.sarcophagus": {
+      "key": "prop.sarcophagus",
+      "sheet": "main",
+      "category": "prop",
+      "frame": {
+        "x": 206,
+        "y": 68,
+        "w": 32,
+        "h": 32
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.9
+    },
+    "icon.weapon.arc_whip": {
+      "key": "icon.weapon.arc_whip",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 458,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.weapon.homing_bolt": {
+      "key": "icon.weapon.homing_bolt",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 46,
+        "y": 128,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.weapon.orbit_blades": {
+      "key": "icon.weapon.orbit_blades",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 68,
+        "y": 128,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.weapon.boomerang_cleaver": {
+      "key": "icon.weapon.boomerang_cleaver",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 480,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.weapon.storm_strike": {
+      "key": "icon.weapon.storm_strike",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 90,
+        "y": 128,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.weapon.frost_nova": {
+      "key": "icon.weapon.frost_nova",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 24,
+        "y": 128,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.weapon.ward_aura": {
+      "key": "icon.weapon.ward_aura",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 112,
+        "y": 128,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.weapon.cinder_trail": {
+      "key": "icon.weapon.cinder_trail",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 2,
+        "y": 128,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.passive.vital_vessel": {
+      "key": "icon.passive.vital_vessel",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 436,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.passive.chrono_tome": {
+      "key": "icon.passive.chrono_tome",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 282,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.passive.stasis_coil": {
+      "key": "icon.passive.stasis_coil",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 414,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.passive.gilded_die": {
+      "key": "icon.passive.gilded_die",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 348,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.passive.echo_prism": {
+      "key": "icon.passive.echo_prism",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 304,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.passive.prism_lens": {
+      "key": "icon.passive.prism_lens",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 392,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.passive.ember_heart": {
+      "key": "icon.passive.ember_heart",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 326,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.passive.lodestone_ring": {
+      "key": "icon.passive.lodestone_ring",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 370,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.xp_cyan": {
+      "key": "pickup.xp_cyan",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 384,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.xp_amber": {
+      "key": "pickup.xp_amber",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 366,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.xp_violet": {
+      "key": "pickup.xp_violet",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 420,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.xp_prismatic": {
+      "key": "pickup.xp_prismatic",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 402,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.gold_pouch": {
+      "key": "pickup.gold_pouch",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 276,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.roast": {
+      "key": "pickup.roast",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 312,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.magnet": {
+      "key": "pickup.magnet",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 294,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.stopwatch": {
+      "key": "pickup.stopwatch",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 348,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.rosary": {
+      "key": "pickup.rosary",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 330,
+        "y": 128,
+        "w": 16,
+        "h": 16
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "chest.wood": {
+      "key": "chest.wood",
+      "sheet": "main",
+      "category": "chest",
+      "frame": {
+        "x": 352,
+        "y": 68,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "chest.iron": {
+      "key": "chest.iron",
+      "sheet": "main",
+      "category": "chest",
+      "frame": {
+        "x": 300,
+        "y": 68,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "chest.royal": {
+      "key": "chest.royal",
+      "sheet": "main",
+      "category": "chest",
+      "frame": {
+        "x": 326,
+        "y": 68,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "chest.arcane": {
+      "key": "chest.arcane",
+      "sheet": "main",
+      "category": "chest",
+      "frame": {
+        "x": 274,
+        "y": 68,
+        "w": 24,
+        "h": 24
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.88
+    },
+    "pickup.vfx_spark_gold": {
+      "key": "pickup.vfx_spark_gold",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 200,
+        "y": 128,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.vfx_coins": {
+      "key": "pickup.vfx_coins",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 156,
+        "y": 128,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.vfx_shock_cyan": {
+      "key": "pickup.vfx_shock_cyan",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 178,
+        "y": 128,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "pickup.vfx_burst_fire": {
+      "key": "pickup.vfx_burst_fire",
+      "sheet": "main",
+      "category": "pickup",
+      "frame": {
+        "x": 134,
+        "y": 128,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "portrait.lantern_knight": {
+      "key": "portrait.lantern_knight",
+      "sheet": "main",
+      "category": "hero_portrait",
+      "frame": {
+        "x": 134,
+        "y": 2,
+        "w": 64,
+        "h": 64
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 1.0
+    },
+    "portrait.dusk_gunslinger": {
+      "key": "portrait.dusk_gunslinger",
+      "sheet": "main",
+      "category": "hero_portrait",
+      "frame": {
+        "x": 2,
+        "y": 2,
+        "w": 64,
+        "h": 64
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 1.0
+    },
+    "portrait.plague_alchemist": {
+      "key": "portrait.plague_alchemist",
+      "sheet": "main",
+      "category": "hero_portrait",
+      "frame": {
+        "x": 200,
+        "y": 2,
+        "w": 64,
+        "h": 64
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 1.0
+    },
+    "portrait.hollow_reaper": {
+      "key": "portrait.hollow_reaper",
+      "sheet": "main",
+      "category": "hero_portrait",
+      "frame": {
+        "x": 68,
+        "y": 2,
+        "w": 64,
+        "h": 64
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 1.0
+    },
+    "icon.evo.crimson_lash": {
+      "key": "icon.evo.crimson_lash",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 150,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.evo.starfall_barrage": {
+      "key": "icon.evo.starfall_barrage",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 238,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.evo.aegis_gyre": {
+      "key": "icon.evo.aegis_gyre",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 128,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.evo.eclipse_disc": {
+      "key": "icon.evo.eclipse_disc",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 172,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.evo.tempest_spire": {
+      "key": "icon.evo.tempest_spire",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 260,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.evo.absolute_zero": {
+      "key": "icon.evo.absolute_zero",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 106,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.evo.sanctum_pulse": {
+      "key": "icon.evo.sanctum_pulse",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 216,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    },
+    "icon.evo.inferno_wake": {
+      "key": "icon.evo.inferno_wake",
+      "sheet": "main",
+      "category": "icon",
+      "frame": {
+        "x": 194,
+        "y": 102,
+        "w": 20,
+        "h": 20
+      },
+      "frames": 1,
+      "anchorX": 0.5,
+      "anchorY": 0.5
+    }
+  }
+}

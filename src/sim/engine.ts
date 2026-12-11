@@ -1,0 +1,2008 @@
+import {
+  BASE_HERO_STATS,
+  CORE_WEAPONS,
+  DISPLAY_CONTRACT,
+  EVOLVED_WEAPONS,
+  JUICE_CURVES,
+  PALETTE,
+  PASSIVE_RELICS,
+  UNIT_SCALE,
+  computeEnemyHp,
+  getWaveForTimeSec,
+  getWeaponLevelStats,
+  resolveChestItemCount,
+  snapshotPrevTransform,
+  xpRequiredForNextLevel,
+  type BossRole,
+  type ChestItemCount,
+  type ChestProfileId,
+  type EnemyArchetype,
+  type InputSnapshot,
+  type PassiveId,
+  type SeededRng,
+  type WeaponId,
+} from '../contracts/index.ts';
+import { getHeroById, type HeroId } from './heroes.ts';
+import { hashCoords2D } from './rng.ts';
+import type {
+  ChestRevealState,
+  ChestRewardEntry,
+  ChestSpriteTier,
+  DamageNumberTier,
+  EnemyEntity,
+  EnemyTierCategory,
+  PerkOffer,
+  PickupKind,
+  PlayerState,
+  PlaytestCommand,
+  SimAudioCue,
+  SimState,
+  WeaponSlotState,
+  WorldPropEntity,
+  XpGemEntity,
+  XpGemVisualTier,
+} from './types.ts';
+import { stepProjectiles, stepWeapons, type WeaponCombatHooks } from './weapons.ts';
+
+const MAX_DAMAGE_NUMBERS = 96;
+const MAX_PARTICLES = 200;
+const SPATIAL_CELL_PX = 28;
+const CORE_STARTER_IDS: readonly WeaponId[] = [
+  'arc_whip',
+  'homing_bolt',
+  'orbit_blades',
+  'boomerang_cleaver',
+];
+const ALL_WEAPON_IDS: readonly WeaponId[] = Object.keys(CORE_WEAPONS) as WeaponId[];
+const ALL_PASSIVE_IDS: readonly PassiveId[] = Object.keys(PASSIVE_RELICS) as PassiveId[];
+
+function allocId(state: SimState): number {
+  const id = state.nextEntityId;
+  state.nextEntityId += 1;
+  return id;
+}
+
+function emitCue(state: SimState, cue: SimAudioCue): void {
+  if (state.audioCues.length < 16 && !state.audioCues.includes(cue)) {
+    state.audioCues.push(cue);
+  }
+}
+
+function classifyXpGem(value: number): { readonly tier: XpGemVisualTier; readonly spriteKey: string } {
+  const rounded = Math.max(1, Math.round(value));
+  if (rounded >= 50) {
+    return { tier: 'vault_cluster', spriteKey: 'pickup.xp_prismatic' };
+  }
+  if (rounded >= 10) {
+    return { tier: 'prism', spriteKey: 'pickup.xp_violet' };
+  }
+  if (rounded >= 2) {
+    return { tier: 'diamond', spriteKey: 'pickup.xp_amber' };
+  }
+  return { tier: 'shard', spriteKey: 'pickup.xp_cyan' };
+}
+
+function chestSpriteForCount(count: ChestItemCount, canEvolve: boolean): ChestSpriteTier {
+  if (count >= 5) {
+    return 'chest.royal';
+  }
+  if (count === 3) {
+    return canEvolve ? 'chest.arcane' : 'chest.iron';
+  }
+  return canEvolve ? 'chest.arcane' : 'chest.wood';
+}
+
+function createInitialWeaponSlot(weaponId: WeaponId): WeaponSlotState {
+  return {
+    weaponId,
+    level: 1,
+    evolvedId: null,
+    // Snappy opening salvo so Wave 1 action clicks right away
+    cooldownSec: weaponId === 'orbit_blades' ? 0.1 : 0.25,
+    pendingRepeats: 0,
+    repeatTimerSec: 0,
+    orbitPhase: 0,
+    orbitActiveSec: 0,
+  };
+}
+
+function createPlayer(heroId: HeroId): PlayerState {
+  const hero = getHeroById(heroId);
+  return {
+    prevX: 0,
+    prevY: 0,
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    facingX: 1,
+    facingY: 0,
+    faceRight: true,
+    hp: hero.maxHp,
+    maxHp: hero.maxHp,
+    xp: 0,
+    xpToNext: xpRequiredForNextLevel(1),
+    level: 1,
+    invulnSec: 0,
+    hitFlashSec: 0,
+    walkPhase: 0,
+    dustTimerSec: 0,
+    regenAccum: 0,
+    moveSpeedMul: hero.speedMul,
+    mightMul: hero.mightMul,
+    cooldownMul: BASE_HERO_STATS.cooldownMul,
+    areaMul: BASE_HERO_STATS.areaMul,
+    durationMul: BASE_HERO_STATS.durationMul,
+    luckMul: hero.luckMul,
+    bonusAmount: BASE_HERO_STATS.bonusAmount,
+    regenPerSec: BASE_HERO_STATS.baseRegenPerSec,
+    pickupRadius: BASE_HERO_STATS.pickupRadiusLogicalPx,
+    cursedStrikes: hero.cursedStrikes,
+    weapons: [createInitialWeaponSlot(hero.starterWeapon)],
+    passives: [],
+  };
+}
+
+function recalcPassiveDerivedStats(state: SimState): void {
+  const hero = getHeroById(state.heroId);
+  const p = state.player;
+  const oldMax = p.maxHp;
+
+  let maxHpBonus = 0;
+  let cdDelta = 0;
+  let durBonus = 0;
+  let luckBonus = 0;
+  let amountBonus = 0;
+  let areaBonus = 0;
+  let regenBonus = 0;
+  let magnetMul = 1;
+
+  for (let i = 0; i < p.passives.length; i += 1) {
+    const slot = p.passives[i]!;
+    const spec = PASSIVE_RELICS[slot.passiveId];
+    for (let lv = 0; lv < slot.level && lv < spec.perLevelDeltas.length; lv += 1) {
+      const delta = spec.perLevelDeltas[lv]!;
+      switch (spec.stat) {
+        case 'maxHp':
+          maxHpBonus += delta;
+          break;
+        case 'cooldown':
+          cdDelta += delta;
+          break;
+        case 'duration':
+          durBonus += delta;
+          break;
+        case 'luck':
+          luckBonus += delta;
+          break;
+        case 'amount':
+          amountBonus += delta;
+          break;
+        case 'area':
+          areaBonus += delta;
+          break;
+        case 'regen':
+          regenBonus += delta;
+          break;
+        case 'magnet':
+          magnetMul *= 1 + delta;
+          break;
+      }
+    }
+  }
+
+  p.maxHp = Math.round(hero.maxHp * (1 + maxHpBonus));
+  if (p.maxHp > oldMax) {
+    p.hp = Math.min(p.maxHp, p.hp + (p.maxHp - oldMax));
+  }
+  p.cooldownMul = Math.max(0.35, 1 + cdDelta);
+  p.durationMul = 1 + durBonus;
+  p.luckMul = hero.luckMul + luckBonus;
+  p.bonusAmount = Math.round(amountBonus);
+  p.areaMul = 1 + areaBonus;
+  p.regenPerSec = BASE_HERO_STATS.baseRegenPerSec + regenBonus;
+  p.pickupRadius = BASE_HERO_STATS.pickupRadiusLogicalPx * magnetMul;
+}
+
+function pushDamageNumber(
+  state: SimState,
+  x: number,
+  y: number,
+  text: string,
+  tier: DamageNumberTier,
+  rng: SeededRng,
+): void {
+  if (state.damageNumbers.length >= MAX_DAMAGE_NUMBERS) {
+    state.damageNumbers.shift();
+  }
+  state.damageNumbers.push({
+    id: allocId(state),
+    x: x + (rng.nextFloat() * 2 - 1) * 5,
+    y: y - 10,
+    vx: (rng.nextFloat() * 2 - 1) * 14,
+    vy: tier === 'crit' ? -52 : -36,
+    text,
+    tier,
+    ageSec: 0,
+    lifetimeSec: tier === 'crit' ? 0.78 : 0.62,
+  });
+}
+
+function pushPixelBurst(
+  state: SimState,
+  x: number,
+  y: number,
+  count: number,
+  colors: readonly string[],
+  speedMin: number,
+  speedMax: number,
+  lifetimeSec: number,
+  rng: SeededRng,
+): void {
+  for (let i = 0; i < count; i += 1) {
+    if (state.particles.length >= MAX_PARTICLES) {
+      state.particles.shift();
+    }
+    const ang = rng.nextFloat() * Math.PI * 2;
+    const spd = speedMin + rng.nextFloat() * (speedMax - speedMin);
+    const color = colors[i % colors.length] ?? PALETTE.textPrimary;
+    state.particles.push({
+      x,
+      y,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 10,
+      size: rng.nextFloat() < 0.45 ? 2 : 1,
+      color,
+      ageSec: 0,
+      lifetimeSec: lifetimeSec * (0.75 + rng.nextFloat() * 0.45),
+      kind: 'pixel',
+      spriteKey: null,
+      maxRadius: 0,
+    });
+  }
+}
+
+function requestHitStop(state: SimState, durationMs: number): void {
+  if (durationMs <= 0) {
+    return;
+  }
+  const cfg = JUICE_CURVES.hitStop;
+  const hs = state.hitStop;
+  if (hs.cooldownSec > 0) {
+    return;
+  }
+  const budgetLeft = cfg.maxFreezeMsPerSecond - hs.windowUsedMs;
+  if (budgetLeft < 8) {
+    return;
+  }
+  const appliedMs = Math.min(durationMs, budgetLeft);
+  hs.remainingSec = Math.max(hs.remainingSec, appliedMs / 1000);
+  hs.windowUsedMs += appliedMs;
+  hs.cooldownSec = cfg.minCooldownBetweenFreezesMs / 1000;
+}
+
+function spawnXpGem(state: SimState, x: number, y: number, value: number, rng: SeededRng): void {
+  const { tier, spriteKey } = classifyXpGem(value);
+  const ox = (rng.nextFloat() * 2 - 1) * 5;
+  const oy = (rng.nextFloat() * 2 - 1) * 4;
+  state.gems.push({
+    id: allocId(state),
+    prevX: x + ox,
+    prevY: y + oy,
+    x: x + ox,
+    y: y + oy,
+    value: Math.max(1, Math.round(value)),
+    tier,
+    spriteKey,
+    spawnTick: state.tick,
+    magnetState: 'idle',
+    magnetTimerSec: 0,
+    pullSpeed: JUICE_CURVES.magnet.initialPullSpeedPxPerSec,
+    hopDirX: 0,
+    hopDirY: 0,
+    bobOffset: rng.nextFloat() * Math.PI * 2,
+  });
+}
+
+function spawnPickup(state: SimState, x: number, y: number, kind: PickupKind, value: number, rng: SeededRng): void {
+  const spriteKey = `pickup.${kind}`;
+  state.pickups.push({
+    id: allocId(state),
+    prevX: x,
+    prevY: y,
+    x,
+    y,
+    kind,
+    spriteKey,
+    value,
+    bobOffset: rng.nextFloat() * Math.PI * 2,
+  });
+}
+
+export function spawnChestAt(
+  state: SimState,
+  x: number,
+  y: number,
+  profileId: ChestProfileId,
+  forcedCount: ChestItemCount | null,
+  rng: SeededRng,
+): void {
+  const previewCount = forcedCount ?? 1;
+  const canEvolve = profileId === 'tutorial_m01' || profileId === 'mid_elite' || profileId === 'standard_late';
+  state.chests.push({
+    id: allocId(state),
+    prevX: x,
+    prevY: y,
+    x,
+    y,
+    spriteKey: chestSpriteForCount(previewCount, canEvolve),
+    profileId,
+    forcedCount,
+    bobOffset: rng.nextFloat() * Math.PI * 2,
+  });
+}
+
+function spawnEnemyByArchetype(
+  state: SimState,
+  archetype: EnemyArchetype,
+  angle: number,
+  distance: number,
+  rng: SeededRng,
+): EnemyEntity {
+  const wave = getWaveForTimeSec(state.elapsedSec);
+  const x = state.player.x + Math.cos(angle) * distance;
+  const y = state.player.y + Math.sin(angle) * distance * 0.7;
+
+  let spriteKey = 'enemy.bat';
+  let category: EnemyTierCategory = 'swarmer';
+  let name = 'Dusk Bat';
+  let radius = 6;
+  let hpMul = 1;
+  let spdMul = 1;
+  let isElite = false;
+
+  if (archetype === 'swarmer') {
+    const pick = rng.nextInt(0, 3);
+    if (pick === 0) {
+      spriteKey = 'enemy.bat';
+      name = 'Dusk Bat';
+      spdMul = 1.04;
+    } else if (pick === 1) {
+      spriteKey = 'enemy.spider';
+      name = 'Crypt Spider';
+      spdMul = 0.94;
+    } else {
+      spriteKey = 'enemy.rat';
+      name = 'Ash Rat';
+      spdMul = 0.98;
+    }
+    category = 'swarmer';
+    radius = 6;
+  } else if (archetype === 'standard') {
+    const pick = rng.nextInt(0, 5);
+    if (pick === 0) {
+      spriteKey = 'enemy.ghoul';
+      name = 'Pale Ghoul';
+      hpMul = 1.15;
+    } else if (pick === 1) {
+      spriteKey = 'enemy.skeleton_archer';
+      name = 'Bone Marksman';
+      hpMul = 1.05;
+    } else if (pick === 2) {
+      spriteKey = 'enemy.halberd_guard';
+      name = 'Crypt Halberdier';
+      hpMul = 1.3;
+      spdMul = 0.9;
+    } else if (pick === 3) {
+      spriteKey = 'enemy.wraith';
+      name = 'Moon Wraith';
+      hpMul = 0.95;
+      spdMul = 1.1;
+    } else {
+      spriteKey = 'enemy.bone_hound';
+      name = 'Ashen Hound';
+      hpMul = 1.05;
+      spdMul = 1.22;
+    }
+    category = 'standard';
+    radius = 8;
+  } else {
+    const pick = rng.nextInt(0, 2);
+    spriteKey = pick === 0 ? 'enemy.gargoyle' : 'enemy.iron_brute';
+    name = pick === 0 ? 'Stone Gargoyle' : 'Iron Executioner';
+    category = 'elite';
+    radius = 12;
+    hpMul = archetype === 'mini_boss' ? 2.0 : 1.35;
+    spdMul = 0.88;
+    isElite = true;
+  }
+
+  const baseHp = Math.max(5, wave.avgBaseHpPoints || 8);
+  const maxHp = Math.max(5, Math.round(baseHp * hpMul));
+  const baseSpd = wave.logicalSpeedPxPerSec > 0 ? wave.logicalSpeedPxPerSec : 46;
+  const enemy: EnemyEntity = {
+    id: allocId(state),
+    prevX: x,
+    prevY: y,
+    x,
+    y,
+    spriteKey,
+    category,
+    name,
+    bossRole: null,
+    isElite,
+    radius,
+    hp: maxHp,
+    maxHp,
+    speed: baseSpd * spdMul * 0.72,
+    contactDamage: Math.max(4, Math.round(wave.contactDamage || 5)),
+    knockbackRes: wave.knockbackResistance,
+    xpReward: Math.max(1, Math.round(wave.avgXpReward || 1)),
+    chestProfile: null,
+    kbVx: 0,
+    kbVy: 0,
+    faceRight: state.player.x >= x,
+    hitFlashSec: 0,
+    hitFlashCrit: false,
+    freezeSec: 0,
+    walkPhase: rng.nextFloat() * Math.PI * 2,
+  };
+  state.enemies.push(enemy);
+  return enemy;
+}
+
+export function spawnBossEntity(
+  state: SimState,
+  role: BossRole,
+  baseHpUnits: number,
+  scalesWithPlayerLevel: boolean,
+  speedPx: number,
+  contactDamage: number,
+  knockbackRes: number,
+  xpReward: number,
+  chestProfile: ChestProfileId | null,
+  rng: SeededRng,
+): EnemyEntity {
+  const ang = rng.nextFloat() * Math.PI * 2;
+  const dist = 165;
+  const x = state.player.x + Math.cos(ang) * dist;
+  const y = state.player.y + Math.sin(ang) * dist * 0.62;
+
+  let spriteKey = 'enemy.ashwood_necrolord';
+  let category: EnemyTierCategory = 'boss';
+  let name = 'Ashwood Necrolord';
+  let radius = 17;
+
+  if (role === 'field_elite') {
+    spriteKey = rng.nextFloat() < 0.5 ? 'enemy.gargoyle' : 'enemy.iron_brute';
+    category = 'elite';
+    name = spriteKey === 'enemy.gargoyle' ? 'Gilded Gargoyle' : 'Dread Executioner';
+    radius = 13;
+  } else if (role === 'heavy_warden') {
+    spriteKey = 'enemy.dread_warden';
+    category = 'boss';
+    name = 'Dread Warden';
+    radius = 17;
+  } else if (role === 'overtime_warden') {
+    spriteKey = 'enemy.lich_lord';
+    category = 'boss';
+    name = 'Overtime Archlich';
+    radius = 18;
+  }
+
+  const maxHp = computeEnemyHp(baseHpUnits, state.player.level, scalesWithPlayerLevel);
+  const boss: EnemyEntity = {
+    id: allocId(state),
+    prevX: x,
+    prevY: y,
+    x,
+    y,
+    spriteKey,
+    category,
+    name,
+    bossRole: role,
+    isElite: true,
+    radius,
+    hp: maxHp,
+    maxHp,
+    speed: Math.max(24, speedPx * 0.68),
+    contactDamage,
+    knockbackRes,
+    xpReward,
+    chestProfile: chestProfile ?? 'standard_late',
+    kbVx: 0,
+    kbVy: 0,
+    faceRight: state.player.x >= x,
+    hitFlashSec: 0,
+    hitFlashCrit: false,
+    freezeSec: 0,
+    walkPhase: 0,
+  };
+  state.enemies.push(boss);
+  if (category === 'boss') {
+    state.bannerText = `${name.toUpperCase()} AWAKENS`;
+    state.bannerTimerSec = 3.2;
+    emitCue(state, 'boss');
+  }
+  return boss;
+}
+
+function seedCourtyardProps(state: SimState): void {
+  // Hand-framed Moonlit Ashwood Courtyard sanctum opening around (0, 0)
+  const anchors: readonly { key: string; x: number; y: number; breakable: boolean; fire: boolean; size: 16 | 32; r: number }[] = [
+    { key: 'prop.brazier', x: -86, y: -48, breakable: true, fire: true, size: 32, r: 9 },
+    { key: 'prop.brazier', x: 86, y: -48, breakable: true, fire: true, size: 32, r: 9 },
+    { key: 'prop.brazier', x: -86, y: 54, breakable: true, fire: true, size: 32, r: 9 },
+    { key: 'prop.brazier', x: 86, y: 54, breakable: true, fire: true, size: 32, r: 9 },
+    { key: 'prop.crates', x: -136, y: 12, breakable: true, fire: false, size: 16, r: 8 },
+    { key: 'prop.crates', x: 138, y: -6, breakable: true, fire: false, size: 16, r: 8 },
+    { key: 'prop.candelabra', x: -42, y: -88, breakable: true, fire: true, size: 32, r: 7 },
+    { key: 'prop.candelabra', x: 48, y: 88, breakable: true, fire: true, size: 32, r: 7 },
+    { key: 'prop.rune_obelisk', x: 0, y: -116, breakable: false, fire: false, size: 32, r: 10 },
+    { key: 'prop.gravestone', x: -168, y: -76, breakable: false, fire: false, size: 32, r: 9 },
+    { key: 'prop.gravestone', x: 174, y: 74, breakable: false, fire: false, size: 32, r: 9 },
+    { key: 'prop.lamppost', x: 156, y: -86, breakable: false, fire: true, size: 32, r: 6 },
+    { key: 'prop.lamppost', x: -158, y: 84, breakable: false, fire: true, size: 32, r: 6 },
+    { key: 'prop.well', x: -230, y: -12, breakable: false, fire: false, size: 32, r: 12 },
+    { key: 'prop.gargoyle_statue', x: 228, y: 14, breakable: false, fire: false, size: 32, r: 10 },
+    { key: 'prop.sarcophagus', x: 0, y: 148, breakable: false, fire: false, size: 32, r: 13 },
+  ];
+
+  for (let i = 0; i < anchors.length; i += 1) {
+    const a = anchors[i]!;
+    state.props.push({
+      id: allocId(state),
+      spriteKey: a.key,
+      x: a.x,
+      y: a.y,
+      radius: a.r,
+      breakable: a.breakable,
+      emitsFire: a.fire,
+      hp: 15,
+      maxHp: 15,
+      hitFlashSec: 0,
+      sizePx: a.size,
+    });
+  }
+}
+
+function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng): void {
+  const px = state.player.x;
+  const py = state.player.y;
+  // Cull far-away props so active list stays lean
+  state.props = state.props.filter((prop) => Math.hypot(prop.x - px, prop.y - py) < 420);
+
+  let breakableCount = 0;
+  for (let i = 0; i < state.props.length; i += 1) {
+    const prop = state.props[i]!;
+    if (prop.hitFlashSec > 0) {
+      prop.hitFlashSec = Math.max(0, prop.hitFlashSec - dtSec);
+    }
+    if (prop.breakable) {
+      breakableCount += 1;
+    }
+    if (prop.emitsFire && state.particles.length < MAX_PARTICLES - 12) {
+      if ((state.tick + prop.id * 7) % 16 === 0) {
+        state.particles.push({
+          x: prop.x + (rng.nextFloat() * 2 - 1) * 3,
+          y: prop.y - (prop.spriteKey === 'prop.lamppost' ? 23 : 17),
+          vx: (rng.nextFloat() * 2 - 1) * 6,
+          vy: -12 - rng.nextFloat() * 10,
+          size: 1,
+          color: rng.nextFloat() < 0.55 ? PALETTE.accentAmberBright : PALETTE.accentAmber,
+          ageSec: 0,
+          lifetimeSec: 0.45,
+          kind: 'pixel',
+          spriteKey: null,
+          maxRadius: 0,
+        });
+      }
+    }
+  }
+
+  state.wave.propSpawnTimerSec -= dtSec;
+  if (state.wave.propSpawnTimerSec <= 0) {
+    state.wave.propSpawnTimerSec = 1.6;
+    if (breakableCount < 10) {
+      const ang = rng.nextFloat() * Math.PI * 2;
+      const dist = 195 + rng.nextFloat() * 95;
+      const nx = Math.round(px + Math.cos(ang) * dist);
+      const ny = Math.round(py + Math.sin(ang) * dist * 0.72);
+      const pick = hashCoords2D(nx, ny, state.seed) % 3;
+      const spec =
+        pick === 0
+          ? { key: 'prop.brazier', fire: true, size: 32 as const, r: 9 }
+          : pick === 1
+            ? { key: 'prop.crates', fire: false, size: 16 as const, r: 8 }
+            : { key: 'prop.candelabra', fire: true, size: 32 as const, r: 7 };
+      state.props.push({
+        id: allocId(state),
+        spriteKey: spec.key,
+        x: nx,
+        y: ny,
+        radius: spec.r,
+        breakable: true,
+        emitsFire: spec.fire,
+        hp: 15,
+        maxHp: 15,
+        hitFlashSec: 0,
+        sizePx: spec.size,
+      });
+    }
+    if (state.props.length < 18) {
+      const ang = rng.nextFloat() * Math.PI * 2;
+      const dist = 240 + rng.nextFloat() * 100;
+      const nx = Math.round(px + Math.cos(ang) * dist);
+      const ny = Math.round(py + Math.sin(ang) * dist * 0.72);
+      const decorKeys = ['prop.gravestone', 'prop.rune_obelisk', 'prop.lamppost', 'prop.gargoyle_statue', 'prop.sarcophagus'] as const;
+      const chosen = decorKeys[rng.nextInt(0, decorKeys.length)]!;
+      state.props.push({
+        id: allocId(state),
+        spriteKey: chosen,
+        x: nx,
+        y: ny,
+        radius: 9,
+        breakable: false,
+        emitsFire: chosen === 'prop.lamppost',
+        hp: 999,
+        maxHp: 999,
+        hitFlashSec: 0,
+        sizePx: 32,
+      });
+    }
+  }
+}
+
+function describeWeaponDelta(weaponId: WeaponId, currentLevel: number): string[] {
+  const next = getWeaponLevelStats(weaponId, currentLevel + 1);
+  if (currentLevel === 0) {
+    return [`DMG ${next.damage}  AMT ${next.amount}`, `CD ${(next.cooldownMs / 1000).toFixed(2)}S`];
+  }
+  const prev = getWeaponLevelStats(weaponId, currentLevel);
+  const lines: string[] = [];
+  if (next.damage > prev.damage) {
+    lines.push(`DMG +${next.damage - prev.damage} (${next.damage})`);
+  }
+  if (next.amount > prev.amount) {
+    lines.push(`PROJ +${next.amount - prev.amount} (${next.amount})`);
+  }
+  if (next.cooldownMs < prev.cooldownMs) {
+    lines.push(`CD -${prev.cooldownMs - next.cooldownMs}MS`);
+  }
+  if (next.areaMul > prev.areaMul) {
+    lines.push(`AREA +${Math.round((next.areaMul - prev.areaMul) * 100)}%`);
+  }
+  if (next.speedMul > prev.speedMul) {
+    lines.push(`SPD +${Math.round((next.speedMul - prev.speedMul) * 100)}%`);
+  }
+  if (next.pierce > prev.pierce && prev.pierce > 0) {
+    lines.push(`PIERCE +${next.pierce - prev.pierce}`);
+  }
+  if (next.durationMs > prev.durationMs) {
+    lines.push(`DUR +${((next.durationMs - prev.durationMs) / 1000).toFixed(1)}S`);
+  }
+  if (lines.length === 0) {
+    lines.push(`POWER LV ${currentLevel + 1}`);
+  }
+  return lines.slice(0, 2);
+}
+
+function describePassiveDelta(passiveId: PassiveId, currentLevel: number): string[] {
+  const spec = PASSIVE_RELICS[passiveId];
+  const delta = spec.perLevelDeltas[Math.min(currentLevel, spec.perLevelDeltas.length - 1)] ?? 0;
+  switch (spec.stat) {
+    case 'maxHp':
+      return [`MAX HP +${Math.round(delta * 100)}%`, 'HEALS GAINED HP'];
+    case 'cooldown':
+      return [`COOLDOWN ${Math.round(delta * 100)}%`, 'FASTER VOLLEYS'];
+    case 'duration':
+      return [`DURATION +${Math.round(delta * 100)}%`, 'LONGER EFFECTS'];
+    case 'luck':
+      return [`LUCK +${Math.round(delta * 100)}%`, 'BETTER CHESTS'];
+    case 'amount':
+      return [`AMOUNT +${delta}`, 'EXTRA PROJECTILE'];
+    case 'area':
+      return [`AREA +${Math.round(delta * 100)}%`, 'WIDER STRIKES'];
+    case 'regen':
+      return [`REGEN +${delta.toFixed(1)}/S`, 'STEADY RECOVERY'];
+    case 'magnet':
+      return [`PICKUP +${Math.round(delta * 100)}%`, 'WIDER VACUUM'];
+  }
+}
+
+export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
+  const p = state.player;
+  const pool: { offer: PerkOffer; weight: number }[] = [];
+
+  for (let i = 0; i < ALL_WEAPON_IDS.length; i += 1) {
+    const wid = ALL_WEAPON_IDS[i]!;
+    const spec = CORE_WEAPONS[wid];
+    const owned = p.weapons.find((w) => w.weaponId === wid);
+    if (owned) {
+      if (owned.evolvedId) {
+        if (owned.level < 8) {
+          const evoSpec = EVOLVED_WEAPONS[owned.evolvedId];
+          pool.push({
+            offer: {
+              id: `evo:${owned.evolvedId}`,
+              kind: 'evolution',
+              targetId: wid,
+              title: evoSpec.name,
+              badge: `EVO LV ${owned.level + 1}`,
+              iconKey: `icon.evo.${owned.evolvedId}`,
+              currentLevel: owned.level,
+              nextLevel: owned.level + 1,
+              deltaLines: ['EVOLVED MASTERY', `RANK ${owned.level} -> ${owned.level + 1}`],
+              accentHex: PALETTE.accentAmberBright,
+            },
+            weight: 120,
+          });
+        }
+      } else if (owned.level < 8) {
+        pool.push({
+          offer: {
+            id: `wpn:${wid}`,
+            kind: 'weapon',
+            targetId: wid,
+            title: spec.name,
+            badge: `LV ${owned.level} -> ${owned.level + 1}`,
+            iconKey: `icon.weapon.${wid}`,
+            currentLevel: owned.level,
+            nextLevel: owned.level + 1,
+            deltaLines: describeWeaponDelta(wid, owned.level),
+            accentHex: PALETTE.accentAmber,
+          },
+          weight: spec.rarityWeight * 1.45,
+        });
+      }
+    } else if (p.weapons.length < BASE_HERO_STATS.maxWeaponSlots) {
+      const starterBoost = CORE_STARTER_IDS.includes(wid) ? 1.55 : 0.72;
+      pool.push({
+        offer: {
+          id: `wpn:${wid}`,
+          kind: 'weapon',
+          targetId: wid,
+          title: spec.name,
+          badge: 'NEW WEAPON',
+          iconKey: `icon.weapon.${wid}`,
+          currentLevel: 0,
+          nextLevel: 1,
+          deltaLines: describeWeaponDelta(wid, 0),
+          accentHex: PALETTE.accentFrost,
+        },
+        weight: spec.rarityWeight * starterBoost,
+      });
+    }
+  }
+
+  for (let i = 0; i < ALL_PASSIVE_IDS.length; i += 1) {
+    const pid = ALL_PASSIVE_IDS[i]!;
+    const spec = PASSIVE_RELICS[pid];
+    const owned = p.passives.find((item) => item.passiveId === pid);
+    const curLv = owned ? owned.level : 0;
+    if (curLv >= spec.maxLevel) {
+      continue;
+    }
+    if (!owned && p.passives.length >= BASE_HERO_STATS.maxPassiveSlots) {
+      continue;
+    }
+    pool.push({
+      offer: {
+        id: `pas:${pid}`,
+        kind: 'passive',
+        targetId: pid,
+        title: spec.name,
+        badge: curLv === 0 ? 'NEW RELIC' : `LV ${curLv} -> ${curLv + 1}`,
+        iconKey: `icon.passive.${pid}`,
+        currentLevel: curLv,
+        nextLevel: curLv + 1,
+        deltaLines: describePassiveDelta(pid, curLv),
+        accentHex: PALETTE.accentArcane,
+      },
+      weight: spec.rarityWeight * (owned ? 1.25 : 0.9),
+    });
+  }
+
+  const picked: PerkOffer[] = [];
+  while (picked.length < 3 && pool.length > 0) {
+    let totalW = 0;
+    for (let i = 0; i < pool.length; i += 1) {
+      totalW += pool[i]!.weight;
+    }
+    let roll = rng.nextFloat() * totalW;
+    let chosenIdx = 0;
+    for (let i = 0; i < pool.length; i += 1) {
+      roll -= pool[i]!.weight;
+      if (roll <= 0) {
+        chosenIdx = i;
+        break;
+      }
+    }
+    picked.push(pool[chosenIdx]!.offer);
+    pool.splice(chosenIdx, 1);
+  }
+
+  while (picked.length < 3) {
+    const isHeal = picked.length % 2 === 0;
+    picked.push({
+      id: `bonus:${picked.length}`,
+      kind: 'gold_heal',
+      targetId: isHeal ? 'roast' : 'gold',
+      title: isHeal ? 'Courtyard Roast' : 'Gilded Pouch',
+      badge: 'SUPPLY',
+      iconKey: isHeal ? 'icon.passive.vital_vessel' : 'icon.passive.gilded_die',
+      currentLevel: 0,
+      nextLevel: 1,
+      deltaLines: isHeal ? ['HEAL +30 HP', 'RESTORE VIGOR'] : ['GOLD +25', 'TREASURY SPOILS'],
+      accentHex: PALETTE.accentAmberBright,
+    });
+  }
+
+  return picked;
+}
+
+export function applyPerkChoice(state: SimState, index: number, rng: SeededRng): boolean {
+  if (state.mode !== 'level_up') {
+    return false;
+  }
+  const offer = state.perkOffers[index];
+  if (!offer) {
+    return false;
+  }
+  const p = state.player;
+  if (offer.kind === 'weapon') {
+    const wid = offer.targetId as WeaponId;
+    const owned = p.weapons.find((w) => w.weaponId === wid);
+    if (owned) {
+      owned.level = Math.min(8, owned.level + 1);
+      owned.cooldownSec = Math.min(owned.cooldownSec, 0.15);
+    } else if (p.weapons.length < BASE_HERO_STATS.maxWeaponSlots) {
+      p.weapons.push(createInitialWeaponSlot(wid));
+    }
+  } else if (offer.kind === 'evolution') {
+    const wid = offer.targetId as WeaponId;
+    const owned = p.weapons.find((w) => w.weaponId === wid);
+    if (owned && owned.evolvedId) {
+      owned.level = Math.min(8, owned.level + 1);
+    }
+  } else if (offer.kind === 'passive') {
+    const pid = offer.targetId as PassiveId;
+    const spec = PASSIVE_RELICS[pid];
+    const owned = p.passives.find((item) => item.passiveId === pid);
+    if (owned) {
+      owned.level = Math.min(spec.maxLevel, owned.level + 1);
+    } else if (p.passives.length < BASE_HERO_STATS.maxPassiveSlots) {
+      p.passives.push({ passiveId: pid, level: 1 });
+    }
+    recalcPassiveDerivedStats(state);
+  } else {
+    if (offer.targetId === 'roast') {
+      p.hp = Math.min(p.maxHp, p.hp + 30);
+    } else {
+      state.gold += 25;
+    }
+  }
+
+  state.pendingLevelUps = Math.max(0, state.pendingLevelUps - 1);
+  if (state.pendingLevelUps > 0) {
+    state.perkOffers = rollPerkOffers(state, rng);
+    state.mode = 'level_up';
+  } else {
+    state.perkOffers = [];
+    state.mode = 'playing';
+  }
+  state.rngState = rng.getState();
+  state.lastStateHash = computeStateHash(state);
+  return true;
+}
+
+export function openChestReveal(
+  state: SimState,
+  profileId: ChestProfileId,
+  forcedCount: ChestItemCount | null,
+  rng: SeededRng,
+): ChestRevealState {
+  const count = forcedCount ?? resolveChestItemCount(rng.nextFloat(), profileId, state.player.luckMul);
+  const canEvolve = forcedCount !== null || profileId === 'tutorial_m01' || profileId === 'mid_elite' || profileId === 'standard_late';
+  const rewards: ChestRewardEntry[] = [];
+  let totalGold = 0;
+
+  for (let i = 0; i < count; i += 1) {
+    const goldBonus = 15 + rng.nextInt(5, 22) * (count === 5 ? 2 : 1);
+    totalGold += goldBonus;
+    const p = state.player;
+
+    // Evolution check when a weapon is Lv8 and its paired passive is held
+    const evoCandidate = canEvolve
+      ? p.weapons.find((slot) => {
+          if (slot.evolvedId || slot.level < 8) {
+            return false;
+          }
+          const core = CORE_WEAPONS[slot.weaponId];
+          return p.passives.some((pas) => pas.passiveId === core.pairedPassiveId);
+        })
+      : undefined;
+
+    if (evoCandidate) {
+      const core = CORE_WEAPONS[evoCandidate.weaponId];
+      const evo = EVOLVED_WEAPONS[core.evolutionId];
+      evoCandidate.evolvedId = evo.id;
+      evoCandidate.level = 1;
+      rewards.push({
+        title: evo.name,
+        subtitle: `EVOLVED FROM ${core.name.toUpperCase()}`,
+        iconKey: `icon.evo.${evo.id}`,
+        badge: 'EVOLUTION!',
+        accentHex: PALETTE.accentAmberBright,
+        goldBonus,
+      });
+      requestHitStop(state, JUICE_CURVES.hitStop.evolutionTriggerMs);
+      continue;
+    }
+
+    const upgradeWeapon = p.weapons.find((w) => w.level < 8);
+    if (upgradeWeapon) {
+      upgradeWeapon.level += 1;
+      const label = upgradeWeapon.evolvedId
+        ? EVOLVED_WEAPONS[upgradeWeapon.evolvedId].name
+        : CORE_WEAPONS[upgradeWeapon.weaponId].name;
+      const iconKey = upgradeWeapon.evolvedId
+        ? `icon.evo.${upgradeWeapon.evolvedId}`
+        : `icon.weapon.${upgradeWeapon.weaponId}`;
+      rewards.push({
+        title: label,
+        subtitle: `UPGRADED TO LV ${upgradeWeapon.level}`,
+        iconKey,
+        badge: `LV ${upgradeWeapon.level}`,
+        accentHex: PALETTE.accentAmber,
+        goldBonus,
+      });
+      continue;
+    }
+
+    const upgradePassive = p.passives.find((pas) => pas.level < PASSIVE_RELICS[pas.passiveId].maxLevel);
+    if (upgradePassive) {
+      upgradePassive.level += 1;
+      recalcPassiveDerivedStats(state);
+      const spec = PASSIVE_RELICS[upgradePassive.passiveId];
+      rewards.push({
+        title: spec.name,
+        subtitle: `RELIC RANK LV ${upgradePassive.level}`,
+        iconKey: `icon.passive.${upgradePassive.passiveId}`,
+        badge: `LV ${upgradePassive.level}`,
+        accentHex: PALETTE.accentArcane,
+        goldBonus,
+      });
+      continue;
+    }
+
+    // Unlock a random missing core weapon or grant a rich coin pouch
+    const missing = CORE_STARTER_IDS.find((wid) => !p.weapons.some((w) => w.weaponId === wid));
+    if (missing && p.weapons.length < BASE_HERO_STATS.maxWeaponSlots) {
+      p.weapons.push(createInitialWeaponSlot(missing));
+      rewards.push({
+        title: CORE_WEAPONS[missing].name,
+        subtitle: 'ADDED TO ARSENAL',
+        iconKey: `icon.weapon.${missing}`,
+        badge: 'NEW!',
+        accentHex: PALETTE.accentFrost,
+        goldBonus,
+      });
+    } else {
+      const extraGold = 35;
+      totalGold += extraGold;
+      rewards.push({
+        title: 'Royal Coin Spoils',
+        subtitle: 'ASHWOOD TREASURY',
+        iconKey: 'icon.passive.gilded_die',
+        badge: `+${extraGold + goldBonus}G`,
+        accentHex: PALETTE.accentAmberBright,
+        goldBonus: extraGold + goldBonus,
+      });
+    }
+  }
+
+  state.gold += totalGold;
+  const reveal: ChestRevealState = {
+    tierSprite: chestSpriteForCount(count, canEvolve),
+    count,
+    rewards,
+    totalGold,
+    openAgeSec: 0,
+  };
+  state.chestReveal = reveal;
+  state.mode = 'chest';
+  emitCue(state, 'chest');
+  pushPixelBurst(
+    state,
+    state.player.x,
+    state.player.y - 8,
+    18,
+    [PALETTE.accentAmberBright, PALETTE.accentAmber, PALETTE.accentFrost, PALETTE.textPrimary],
+    35,
+    110,
+    0.55,
+    rng,
+  );
+  state.rngState = rng.getState();
+  state.lastStateHash = computeStateHash(state);
+  return reveal;
+}
+
+export function dismissChestReveal(state: SimState, rng: SeededRng): boolean {
+  if (state.mode !== 'chest') {
+    return false;
+  }
+  state.chestReveal = null;
+  if (state.pendingLevelUps > 0) {
+    state.perkOffers = rollPerkOffers(state, rng);
+    state.mode = 'level_up';
+  } else {
+    state.mode = 'playing';
+  }
+  state.lastStateHash = computeStateHash(state);
+  return true;
+}
+
+function awardXp(state: SimState, amount: number, rng: SeededRng): void {
+  const p = state.player;
+  p.xp += amount;
+  emitCue(state, 'xp');
+  while (p.xp >= p.xpToNext) {
+    p.xp -= p.xpToNext;
+    p.level += 1;
+    p.xpToNext = xpRequiredForNextLevel(p.level);
+    state.pendingLevelUps += 1;
+  }
+  if (state.pendingLevelUps > 0 && state.mode === 'playing') {
+    state.perkOffers = rollPerkOffers(state, rng);
+    state.mode = 'level_up';
+    emitCue(state, 'levelup');
+  }
+}
+
+export function enforceFloorGemClusterMerge(state: SimState): boolean {
+  const cfg = JUICE_CURVES.gemClusterMerge;
+  if (state.gems.length <= cfg.floorThreshold) {
+    return false;
+  }
+  const px = state.player.x;
+  const py = state.player.y;
+  const halfW = DISPLAY_CONTRACT.logicalWidth * 0.5 + 14;
+  const halfH = DISPLAY_CONTRACT.logicalHeight * 0.5 + 14;
+
+  const candidates: XpGemEntity[] = [];
+  for (let i = 0; i < state.gems.length; i += 1) {
+    const gem = state.gems[i]!;
+    if (cfg.preserveMagnetizedGems && gem.magnetState !== 'idle') {
+      continue;
+    }
+    const offscreen = Math.abs(gem.x - px) > halfW || Math.abs(gem.y - py) > halfH;
+    if (offscreen) {
+      candidates.push(gem);
+    }
+  }
+
+  // If even onscreen unmagnetized idle gems push total past cap, fold oldest idle gems furthest from player
+  const needToRemove = state.gems.length - cfg.targetActiveAfterMerge + 1;
+  if (candidates.length < needToRemove) {
+    for (let i = 0; i < state.gems.length; i += 1) {
+      const gem = state.gems[i]!;
+      if (cfg.preserveMagnetizedGems && gem.magnetState !== 'idle') {
+        continue;
+      }
+      if (!candidates.includes(gem)) {
+        candidates.push(gem);
+      }
+    }
+  }
+  if (candidates.length < 2) {
+    return false;
+  }
+
+  candidates.sort((a, b) => {
+    const aOff = Math.abs(a.x - px) > halfW || Math.abs(a.y - py) > halfH ? 0 : 1;
+    const bOff = Math.abs(b.x - px) > halfW || Math.abs(b.y - py) > halfH ? 0 : 1;
+    if (aOff !== bOff) {
+      return aOff - bOff;
+    }
+    return a.spawnTick - b.spawnTick || a.id - b.id;
+  });
+
+  const batchCount = Math.min(candidates.length, Math.max(2, needToRemove));
+  const mergeIds = new Set<number>();
+  let sumXp = 0;
+  const anchor = candidates[0]!;
+  for (let i = 0; i < batchCount; i += 1) {
+    const g = candidates[i]!;
+    mergeIds.add(g.id);
+    sumXp += g.value;
+  }
+  const cappedXp = Math.min(cfg.maxVaultGemValue, sumXp);
+  const classified = classifyXpGem(Math.max(50, cappedXp));
+  state.gems = state.gems.filter((g) => !mergeIds.has(g.id));
+  state.gems.push({
+    id: allocId(state),
+    prevX: anchor.x,
+    prevY: anchor.y,
+    x: anchor.x,
+    y: anchor.y,
+    value: cappedXp,
+    tier: classified.tier,
+    spriteKey: classified.spriteKey,
+    spawnTick: state.tick,
+    magnetState: 'idle',
+    magnetTimerSec: 0,
+    pullSpeed: JUICE_CURVES.magnet.initialPullSpeedPxPerSec,
+    hopDirX: 0,
+    hopDirY: 0,
+    bobOffset: 0,
+  });
+  state.mergedGemEvents += 1;
+  return true;
+}
+
+const combatHooks: WeaponCombatHooks = {
+  damageEnemy(state, enemy, rawDamage, critChance, critMul, kbX, kbY, kbStrength, freezeSec, cursed, rng) {
+    if (enemy.hp <= 0) {
+      return;
+    }
+    if (freezeSec > 0) {
+      enemy.freezeSec = Math.max(enemy.freezeSec, freezeSec * (enemy.category === 'boss' ? 0.35 : 1));
+    }
+    const effectiveCrit = Math.min(0.75, critChance * (0.85 + 0.15 * state.player.luckMul));
+    const isCrit = rawDamage > 0 && effectiveCrit > 0 && rng.nextFloat() < effectiveCrit;
+    const finalDmg = Math.max(rawDamage > 0 ? 1 : 0, Math.round(rawDamage * (isCrit ? critMul : 1)));
+
+    enemy.hp -= finalDmg;
+    enemy.hitFlashCrit = isCrit;
+    enemy.hitFlashSec = (isCrit ? JUICE_CURVES.hitFlash.heavyCritMs : JUICE_CURVES.hitFlash.standardMs) / 1000;
+
+    const kbFactor = Math.max(0, 1 - enemy.knockbackRes);
+    if (kbFactor > 0 && kbStrength > 0) {
+      enemy.kbVx += kbX * kbStrength * kbFactor;
+      enemy.kbVy += kbY * kbStrength * kbFactor;
+    }
+
+    const tier: DamageNumberTier =
+      freezeSec > 0 && !isCrit
+        ? 'frost'
+        : isCrit
+          ? 'crit'
+          : cursed
+            ? 'curse'
+            : 'normal';
+
+    if (finalDmg > 0) {
+      pushDamageNumber(state, enemy.x, enemy.y - enemy.radius, isCrit ? `${finalDmg}!` : `${finalDmg}`, tier, rng);
+    } else if (freezeSec > 0) {
+      pushDamageNumber(state, enemy.x, enemy.y - enemy.radius, 'FROST', 'frost', rng);
+    }
+
+    pushPixelBurst(
+      state,
+      enemy.x,
+      enemy.y - enemy.radius * 0.5,
+      isCrit ? 6 : 3,
+      tier === 'frost'
+        ? [PALETTE.accentFrost, PALETTE.textPrimary]
+        : tier === 'curse'
+          ? [PALETTE.accentArcane, PALETTE.textPrimary]
+          : isCrit
+            ? [PALETTE.accentAmberBright, PALETTE.accentAmber]
+            : [PALETTE.textPrimary, PALETTE.borderSubtle],
+      26,
+      isCrit ? 78 : 54,
+      0.24,
+      rng,
+    );
+
+    if (enemy.hp <= 0) {
+      state.kills += 1;
+      spawnXpGem(state, enemy.x, enemy.y, enemy.xpReward, rng);
+      if (rng.nextFloat() < 0.08 * state.player.luckMul) {
+        spawnPickup(state, enemy.x + 6, enemy.y, 'gold_pouch', 5 + rng.nextInt(1, 8), rng);
+      }
+      if (enemy.chestProfile) {
+        spawnChestAt(state, enemy.x, enemy.y, enemy.chestProfile, null, rng);
+      }
+      if (enemy.category === 'boss') {
+        requestHitStop(state, JUICE_CURVES.hitStop.bossKillMs);
+        state.screenShakeSec = 0.28;
+        state.screenShakeMag = 3;
+        state.particles.push({
+          x: enemy.x,
+          y: enemy.y - 16,
+          vx: 0,
+          vy: 0,
+          size: 20,
+          color: PALETTE.accentAmberBright,
+          ageSec: 0,
+          lifetimeSec: 0.35,
+          kind: 'sprite_burst',
+          spriteKey: 'pickup.vfx_spark_gold',
+          maxRadius: 24,
+        });
+      } else if (enemy.isElite) {
+        requestHitStop(state, JUICE_CURVES.hitStop.eliteKillMs);
+        state.screenShakeSec = 0.14;
+        state.screenShakeMag = 2;
+      }
+      pushPixelBurst(
+        state,
+        enemy.x,
+        enemy.y - 6,
+        enemy.category === 'boss' ? 20 : 6,
+        enemy.isElite
+          ? [PALETTE.accentAmber, PALETTE.accentArcane, PALETTE.textPrimary]
+          : [PALETTE.accentArcane, PALETTE.textMuted, PALETTE.bgElevated],
+        22,
+        enemy.category === 'boss' ? 115 : 64,
+        0.34,
+        rng,
+      );
+      emitCue(state, 'kill');
+    } else if (isCrit) {
+      requestHitStop(state, JUICE_CURVES.hitStop.critHitMs);
+      emitCue(state, 'crit');
+    } else {
+      emitCue(state, 'hit');
+    }
+  },
+  damagePropAt(state, x, y, radius, dmg, rng) {
+    const survivors: WorldPropEntity[] = [];
+    for (let i = 0; i < state.props.length; i += 1) {
+      const prop = state.props[i]!;
+      if (!prop.breakable || prop.hitFlashSec > 0.08) {
+        survivors.push(prop);
+        continue;
+      }
+      const dx = prop.x - x;
+      const dy = prop.y - 6 - y;
+      const rr = prop.radius + radius;
+      if (dx * dx + dy * dy > rr * rr) {
+        survivors.push(prop);
+        continue;
+      }
+      prop.hp -= dmg;
+      prop.hitFlashSec = 0.14;
+      if (prop.hp <= 0) {
+        emitCue(state, 'prop_break');
+        pushPixelBurst(
+          state,
+          prop.x,
+          prop.y - 8,
+          9,
+          prop.emitsFire
+            ? [PALETTE.accentAmberBright, PALETTE.accentAmber, PALETTE.accentEmber]
+            : [PALETTE.accentAmberDeep, PALETTE.accentAmber, PALETTE.textMuted],
+          28,
+          76,
+          0.36,
+          rng,
+        );
+        const roll = rng.nextFloat();
+        if (state.player.hp < state.player.maxHp * 0.72 && roll < 0.34) {
+          spawnPickup(state, prop.x, prop.y, 'roast', 28, rng);
+        } else if (roll < 0.54) {
+          spawnPickup(state, prop.x, prop.y, 'gold_pouch', 12, rng);
+        } else if (roll < 0.68) {
+          spawnPickup(state, prop.x, prop.y, 'magnet', 1, rng);
+        } else if (roll < 0.78) {
+          spawnPickup(state, prop.x, prop.y, 'stopwatch', 4, rng);
+        } else {
+          spawnXpGem(state, prop.x, prop.y, 6, rng);
+        }
+        continue;
+      }
+      survivors.push(prop);
+    }
+    state.props = survivors;
+  },
+  emitCue,
+  healPlayer(state, amount) {
+    const p = state.player;
+    const before = p.hp;
+    p.hp = Math.min(p.maxHp, p.hp + amount);
+    const gained = Math.round(p.hp - before);
+    if (gained > 0) {
+      if (state.damageNumbers.length >= MAX_DAMAGE_NUMBERS) {
+        state.damageNumbers.shift();
+      }
+      state.damageNumbers.push({
+        id: allocId(state),
+        x: p.x,
+        y: p.y - 18,
+        vx: 0,
+        vy: -24,
+        text: `+${gained}`,
+        tier: 'heal',
+        ageSec: 0,
+        lifetimeSec: 0.65,
+      });
+    }
+  },
+};
+
+function triggerMinuteMilestones(state: SimState, minute: number, rng: SeededRng): void {
+  const wave = getWaveForTimeSec(minute * 60);
+  if (minute > 0 && minute < 30) {
+    state.bannerText = `MINUTE ${String(minute).padStart(2, '0')} HORDE`;
+    state.bannerTimerSec = 2.0;
+  }
+  for (let i = 0; i < wave.elitesAndBosses.length; i += 1) {
+    const spec = wave.elitesAndBosses[i]!;
+    spawnBossEntity(
+      state,
+      spec.role,
+      spec.baseHpUnits,
+      spec.scalesWithPlayerLevel,
+      spec.logicalSpeedPxPerSec,
+      spec.contactDamage,
+      spec.knockbackResistance,
+      spec.xpReward,
+      wave.chestProfileId,
+      rng,
+    );
+  }
+  for (let i = 0; i < wave.swarmEvents.length; i += 1) {
+    const ev = wave.swarmEvents[i]!;
+    if (ev.kind === 'ring_encirclement') {
+      const ringCount = 16;
+      const arch = wave.archetypeMix[0] ?? 'standard';
+      for (let k = 0; k < ringCount && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
+        const ang = (Math.PI * 2 * k) / ringCount;
+        spawnEnemyByArchetype(state, arch, ang, 178, rng);
+      }
+    } else if (ev.kind === 'swarm_rush') {
+      state.wave.rushRemaining = Math.min(36, state.wave.rushRemaining + 10);
+      state.wave.rushTimerSec = 0.2;
+    }
+  }
+}
+
+function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
+  const minute = Math.min(30, Math.floor(state.elapsedSec / 60));
+  if (minute > state.wave.lastMinuteTriggered) {
+    state.wave.lastMinuteTriggered = minute;
+    triggerMinuteMilestones(state, minute, rng);
+  }
+
+  const wave = getWaveForTimeSec(state.elapsedSec);
+  const mix = wave.archetypeMix;
+  if (mix.length === 0) {
+    return;
+  }
+
+  if (state.wave.rushRemaining > 0 && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap) {
+    state.wave.rushTimerSec -= dtSec;
+    if (state.wave.rushTimerSec <= 0) {
+      state.wave.rushTimerSec = 0.14;
+      state.wave.rushRemaining -= 1;
+      const ang = rng.nextFloat() * Math.PI * 2;
+      spawnEnemyByArchetype(state, mix[0]!, ang, 235 + rng.nextFloat() * 35, rng);
+    }
+  }
+
+  state.wave.spawnTimerSec -= dtSec;
+  if (state.wave.spawnTimerSec <= 0) {
+    const baseInterval = Math.max(0.1, wave.spawnIntervalMs / 1000);
+    state.wave.spawnTimerSec = state.enemies.length < wave.minActiveCap ? baseInterval * 0.55 : baseInterval;
+    if (state.enemies.length < Math.min(wave.maxActiveCap, UNIT_SCALE.globalActiveEnemyCap)) {
+      const batch = state.enemies.length < wave.minActiveCap ? 2 : 1;
+      for (let b = 0; b < batch && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; b += 1) {
+        const arch = mix[rng.nextInt(0, mix.length)]!;
+        const ang = rng.nextFloat() * Math.PI * 2;
+        spawnEnemyByArchetype(state, arch, ang, 230 + rng.nextFloat() * 48, rng);
+      }
+    }
+  }
+}
+
+function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
+  const player = state.player;
+  const globalFrozen = state.wave.globalFreezeSec > 0;
+  const decay = Math.exp(-JUICE_CURVES.knockback.decayRatePerSec * dtSec);
+  const live: EnemyEntity[] = [];
+
+  for (let i = 0; i < state.enemies.length; i += 1) {
+    const e = state.enemies[i]!;
+    if (e.hp <= 0) {
+      continue;
+    }
+    snapshotPrevTransform(e);
+    if (e.hitFlashSec > 0) {
+      e.hitFlashSec = Math.max(0, e.hitFlashSec - dtSec);
+    }
+    if (e.freezeSec > 0) {
+      e.freezeSec = Math.max(0, e.freezeSec - dtSec);
+    }
+
+    const dx = player.x - e.x;
+    const dy = player.y - e.y;
+    const dist = Math.hypot(dx, dy) || 1;
+
+    // Recycle stragglers very far behind player back onto perimeter
+    if (dist > 390 && e.category !== 'boss') {
+      const wrapAng = rng.nextFloat() * Math.PI * 2;
+      e.x = player.x + Math.cos(wrapAng) * 240;
+      e.y = player.y + Math.sin(wrapAng) * 165;
+      snapshotPrevTransform(e);
+      live.push(e);
+      continue;
+    }
+
+    const frozen = globalFrozen || e.freezeSec > 0;
+    if (!frozen) {
+      e.x += (dx / dist) * e.speed * dtSec;
+      e.y += (dy / dist) * e.speed * dtSec;
+      if (Math.abs(dx) > 1.5) {
+        e.faceRight = dx >= 0;
+      }
+      e.walkPhase += dtSec * (e.category === 'swarmer' ? 12.5 : e.category === 'boss' ? 6.5 : 9.2);
+    }
+
+    e.x += e.kbVx * dtSec;
+    e.y += e.kbVy * dtSec;
+    e.kbVx *= decay;
+    e.kbVy *= decay;
+    if (Math.abs(e.kbVx) < 0.5) e.kbVx = 0;
+    if (Math.abs(e.kbVy) < 0.5) e.kbVy = 0;
+
+    live.push(e);
+  }
+
+  state.enemies = live;
+
+  // Fixed uniform spatial hash for fast O(n) crowd separation (300-enemy budget safe)
+  const grid = new Map<number, EnemyEntity[]>();
+  for (let i = 0; i < live.length; i += 1) {
+    const e = live[i]!;
+    const cx = Math.floor(e.x / SPATIAL_CELL_PX);
+    const cy = Math.floor(e.y / SPATIAL_CELL_PX);
+    const key = ((cx + 32768) << 16) ^ ((cy + 32768) & 0xffff);
+    let bucket = grid.get(key);
+    if (!bucket) {
+      bucket = [];
+      grid.set(key, bucket);
+    }
+    bucket.push(e);
+  }
+
+  for (let i = 0; i < live.length; i += 1) {
+    const a = live[i]!;
+    const cx = Math.floor(a.x / SPATIAL_CELL_PX);
+    const cy = Math.floor(a.y / SPATIAL_CELL_PX);
+    for (let oy = -1; oy <= 1; oy += 1) {
+      for (let ox = -1; ox <= 1; ox += 1) {
+        const key = ((cx + ox + 32768) << 16) ^ ((cy + oy + 32768) & 0xffff);
+        const bucket = grid.get(key);
+        if (!bucket) {
+          continue;
+        }
+        for (let j = 0; j < bucket.length; j += 1) {
+          const b = bucket[j]!;
+          if (b.id <= a.id) {
+            continue;
+          }
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const minDist = a.radius + b.radius - 1;
+          const d2 = dx * dx + dy * dy;
+          if (d2 >= minDist * minDist) {
+            continue;
+          }
+          const d = Math.sqrt(d2) || 0.5;
+          const push = (minDist - d) * 0.36;
+          const nx = dx / d;
+          const ny = dy / d;
+          if (a.category !== 'boss') {
+            a.x -= nx * push;
+            a.y -= ny * push;
+          }
+          if (b.category !== 'boss') {
+            b.x += nx * push;
+            b.y += ny * push;
+          }
+        }
+      }
+    }
+
+    // Contact damage check against player
+    if (!state.godMode && player.invulnSec <= 0 && a.hp > 0 && a.freezeSec <= 0 && !globalFrozen) {
+      const pdx = player.x - a.x;
+      const pdy = player.y - a.y;
+      const pr = BASE_HERO_STATS.hitboxRadiusLogicalPx + a.radius - 2;
+      if (pdx * pdx + pdy * pdy <= pr * pr) {
+        player.hp = Math.max(0, player.hp - a.contactDamage);
+        player.invulnSec = BASE_HERO_STATS.contactInvulnMs / 1000;
+        player.hitFlashSec = JUICE_CURVES.hitFlash.standardMs / 1000;
+        state.screenShakeSec = 0.16;
+        state.screenShakeMag = 2;
+        emitCue(state, 'hurt');
+        pushDamageNumber(state, player.x, player.y - 12, `-${a.contactDamage}`, 'crit', rng);
+        if (player.hp <= 0) {
+          state.mode = 'gameover';
+          return;
+        }
+      }
+    }
+  }
+}
+
+function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
+  const player = state.player;
+  const mag = JUICE_CURVES.magnet;
+  const magnetRadiusSq = player.pickupRadius * player.pickupRadius;
+  const snapSq = mag.collectSnapRadiusLogicalPx * mag.collectSnapRadiusLogicalPx;
+  const hopSec = mag.anticipationHopDurationMs / 1000;
+
+  let collectedXp = 0;
+  const remainingGems: XpGemEntity[] = [];
+  for (let i = 0; i < state.gems.length; i += 1) {
+    const g = state.gems[i]!;
+    snapshotPrevTransform(g);
+    const dx = player.x - g.x;
+    const dy = player.y - 4 - g.y;
+    const d2 = dx * dx + dy * dy;
+
+    if (d2 <= snapSq) {
+      collectedXp += g.value;
+      continue;
+    }
+    if (g.magnetState === 'idle' && d2 <= magnetRadiusSq) {
+      const d = Math.sqrt(d2) || 1;
+      g.magnetState = 'hop';
+      g.magnetTimerSec = hopSec;
+      g.hopDirX = dx / d;
+      g.hopDirY = dy / d;
+      g.pullSpeed = mag.initialPullSpeedPxPerSec;
+    }
+
+    if (g.magnetState === 'hop') {
+      g.x += g.hopDirX * mag.anticipationHopSpeedPxPerSec * dtSec;
+      g.y += g.hopDirY * mag.anticipationHopSpeedPxPerSec * dtSec;
+      g.magnetTimerSec -= dtSec;
+      if (g.magnetTimerSec <= 0) {
+        g.magnetState = 'pull';
+      }
+    } else if (g.magnetState === 'pull') {
+      const d = Math.sqrt(d2) || 1;
+      g.pullSpeed = Math.min(mag.maxPullSpeedPxPerSec, g.pullSpeed + mag.pullAccelerationPxPerSec2 * dtSec);
+      const stepDist = g.pullSpeed * dtSec;
+      if (stepDist >= d) {
+        collectedXp += g.value;
+        continue;
+      }
+      g.x += (dx / d) * stepDist;
+      g.y += (dy / d) * stepDist;
+    }
+
+    remainingGems.push(g);
+  }
+  state.gems = remainingGems;
+  enforceFloorGemClusterMerge(state);
+
+  if (collectedXp > 0) {
+    awardXp(state, collectedXp, rng);
+  }
+
+  // World pickups
+  const keepPickups = [];
+  for (let i = 0; i < state.pickups.length; i += 1) {
+    const item = state.pickups[i]!;
+    snapshotPrevTransform(item);
+    const dx = player.x - item.x;
+    const dy = player.y - 4 - item.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= 12) {
+      if (item.kind === 'gold_pouch') {
+        state.gold += item.value;
+        pushDamageNumber(state, item.x, item.y - 8, `+${item.value}G`, 'crit', rng);
+        emitCue(state, 'xp');
+      } else if (item.kind === 'roast') {
+        combatHooks.healPlayer(state, item.value);
+        emitCue(state, 'xp');
+      } else if (item.kind === 'magnet') {
+        for (let gIdx = 0; gIdx < state.gems.length; gIdx += 1) {
+          const gem = state.gems[gIdx]!;
+          if (gem.magnetState === 'idle') {
+            gem.magnetState = 'pull';
+            gem.pullSpeed = mag.screenVacuumPullSpeedPxPerSec;
+          }
+        }
+        state.bannerText = 'MAGNET VACUUM!';
+        state.bannerTimerSec = 1.4;
+        emitCue(state, 'levelup');
+      } else if (item.kind === 'stopwatch') {
+        state.wave.globalFreezeSec = Math.max(state.wave.globalFreezeSec, item.value);
+        state.bannerText = 'TIME FROZEN!';
+        state.bannerTimerSec = 1.4;
+        emitCue(state, 'frost');
+      }
+      continue;
+    }
+    if (d < player.pickupRadius) {
+      const inv = 1 / (d || 1);
+      item.x += dx * inv * 135 * dtSec;
+      item.y += dy * inv * 135 * dtSec;
+    }
+    keepPickups.push(item);
+  }
+  state.pickups = keepPickups;
+
+  // Treasure chests
+  if (state.mode === 'playing') {
+    for (let i = 0; i < state.chests.length; i += 1) {
+      const chest = state.chests[i]!;
+      snapshotPrevTransform(chest);
+      const dx = player.x - chest.x;
+      const dy = player.y - chest.y;
+      if (dx * dx + dy * dy <= 16 * 16) {
+        state.chests.splice(i, 1);
+        openChestReveal(state, chest.profileId, chest.forcedCount, rng);
+        break;
+      }
+    }
+  }
+}
+
+function stepCosmetics(state: SimState, dtSec: number): void {
+  const keepDmg = [];
+  for (let i = 0; i < state.damageNumbers.length; i += 1) {
+    const n = state.damageNumbers[i]!;
+    n.ageSec += dtSec;
+    if (n.ageSec >= n.lifetimeSec) {
+      continue;
+    }
+    n.x += n.vx * dtSec;
+    n.y += n.vy * dtSec;
+    n.vy += 88 * dtSec;
+    n.vx *= 0.94;
+    keepDmg.push(n);
+  }
+  state.damageNumbers = keepDmg;
+
+  const keepFx = [];
+  for (let i = 0; i < state.particles.length; i += 1) {
+    const fx = state.particles[i]!;
+    fx.ageSec += dtSec;
+    if (fx.ageSec >= fx.lifetimeSec) {
+      continue;
+    }
+    fx.x += fx.vx * dtSec;
+    fx.y += fx.vy * dtSec;
+    fx.vx *= 0.92;
+    fx.vy *= 0.92;
+    keepFx.push(fx);
+  }
+  state.particles = keepFx;
+}
+
+export function computeStateHash(state: Readonly<SimState>): string {
+  let h = 2166136261 >>> 0;
+  const mix = (v: number): void => {
+    h ^= v | 0;
+    h = Math.imul(h, 16777619) >>> 0;
+  };
+  mix(state.tick);
+  mix(Math.round(state.elapsedSec * 1000));
+  mix(state.mode.length);
+  mix(state.mode.charCodeAt(0));
+  mix(state.rngState);
+  mix(Math.round(state.player.x * 16));
+  mix(Math.round(state.player.y * 16));
+  mix(Math.round(state.player.hp * 10));
+  mix(state.player.level);
+  mix(Math.round(state.player.xp * 10));
+  mix(state.kills);
+  mix(state.gold);
+  mix(state.enemies.length);
+  let exSum = 0;
+  let eySum = 0;
+  let ehpSum = 0;
+  for (let i = 0; i < state.enemies.length; i += 1) {
+    const e = state.enemies[i]!;
+    exSum = (exSum + Math.round(e.x * 8)) | 0;
+    eySum = (eySum + Math.round(e.y * 8)) | 0;
+    ehpSum = (ehpSum + Math.round(e.hp)) | 0;
+  }
+  mix(exSum);
+  mix(eySum);
+  mix(ehpSum);
+  mix(state.gems.length);
+  let gemXp = 0;
+  for (let i = 0; i < state.gems.length; i += 1) {
+    gemXp = (gemXp + state.gems[i]!.value) | 0;
+  }
+  mix(gemXp);
+  mix(state.projectiles.length);
+  mix(state.chests.length);
+  return h.toString(16).padStart(8, '0');
+}
+
+export function createInitialState(heroId: HeroId = 'lantern_knight', seed = 20261210): SimState {
+  const state: SimState = {
+    mode: 'title',
+    tick: 0,
+    seed,
+    rngState: seed >>> 0,
+    elapsedSec: 0,
+    heroId,
+    nextEntityId: 1,
+    kills: 0,
+    gold: 0,
+    pendingLevelUps: 0,
+    godMode: false,
+    screenShakeSec: 0,
+    screenShakeMag: 0,
+    bannerText: '',
+    bannerTimerSec: 0,
+    player: createPlayer(heroId),
+    enemies: [],
+    projectiles: [],
+    gems: [],
+    pickups: [],
+    chests: [],
+    props: [],
+    damageNumbers: [],
+    particles: [],
+    perkOffers: [],
+    chestReveal: null,
+    wave: {
+      lastMinuteTriggered: 0,
+      spawnTimerSec: 0.45,
+      propSpawnTimerSec: 1.8,
+      rushRemaining: 0,
+      rushTimerSec: 0,
+      globalFreezeSec: 0,
+    },
+    hitStop: {
+      remainingSec: 0,
+      cooldownSec: 0,
+      windowUsedMs: 0,
+      windowResetSec: 1,
+    },
+    audioCues: [],
+    lastStateHash: '00000000',
+    mergedGemEvents: 0,
+  };
+  seedCourtyardProps(state);
+  state.lastStateHash = computeStateHash(state);
+  return state;
+}
+
+export function startRun(heroId: HeroId, rng: SeededRng): SimState {
+  const state = createInitialState(heroId, rng.seed);
+  state.mode = 'playing';
+  state.bannerText = 'MOONLIT ASHWOOD COURTYARD';
+  state.bannerTimerSec = 2.4;
+
+  // Immediate dramatic starting ring per UNIT_SCALE.startingSpawns (10)
+  for (let i = 0; i < UNIT_SCALE.startingSpawns; i += 1) {
+    const ang = (Math.PI * 2 * i) / UNIT_SCALE.startingSpawns + (rng.nextFloat() - 0.5) * 0.25;
+    const dist = 122 + rng.nextFloat() * 54;
+    const arch: EnemyArchetype = i % 4 === 0 ? 'standard' : 'swarmer';
+    spawnEnemyByArchetype(state, arch, ang, dist, rng);
+  }
+  state.rngState = rng.getState();
+  state.lastStateHash = computeStateHash(state);
+  return state;
+}
+
+export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng: SeededRng): void {
+  switch (cmd.type) {
+    case 'toggle_god_mode':
+      state.godMode = !state.godMode;
+      break;
+    case 'set_god_mode':
+      state.godMode = cmd.enabled;
+      break;
+    case 'force_level_up':
+      if (state.mode === 'playing' || state.mode === 'paused') {
+        state.player.level += 1;
+        state.player.xp = 0;
+        state.player.xpToNext = xpRequiredForNextLevel(state.player.level);
+        state.pendingLevelUps += 1;
+        state.perkOffers = rollPerkOffers(state, rng);
+        state.mode = 'level_up';
+        emitCue(state, 'levelup');
+      }
+      break;
+    case 'spawn_chest':
+      if (state.mode === 'playing' || state.mode === 'paused') {
+        const dir = state.player.faceRight ? 1 : -1;
+        spawnChestAt(state, state.player.x + dir * 28, state.player.y + 4, 'standard_late', cmd.count, rng);
+      }
+      break;
+    case 'warp_minute': {
+      const targetSec = Math.min(UNIT_SCALE.stageTimeLimitSec, Math.max(0, state.elapsedSec + cmd.deltaMinutes * 60));
+      state.elapsedSec = targetSec;
+      const minute = Math.min(30, Math.floor(state.elapsedSec / 60));
+      state.wave.lastMinuteTriggered = minute;
+      triggerMinuteMilestones(state, minute, rng);
+      // Populate wave pack around player so warp feels instant
+      const wave = getWaveForTimeSec(state.elapsedSec);
+      const arch = wave.archetypeMix[0] ?? 'standard';
+      for (let i = 0; i < 8 && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; i += 1) {
+        const ang = (Math.PI * 2 * i) / 8 + rng.nextFloat() * 0.2;
+        spawnEnemyByArchetype(state, arch, ang, 145 + rng.nextFloat() * 42, rng);
+      }
+      break;
+    }
+    case 'spawn_boss':
+      if (state.mode === 'playing' || state.mode === 'paused') {
+        spawnBossEntity(state, 'stage_boss', 15, true, 60, 20, 0.92, 60, 'standard_late', rng);
+      }
+      break;
+    case 'kill_all':
+      for (let i = 0; i < state.enemies.length; i += 1) {
+        const e = state.enemies[i]!;
+        if (e.hp <= 0) continue;
+        e.hp = 0;
+        state.kills += 1;
+        spawnXpGem(state, e.x, e.y, e.xpReward, rng);
+        pushPixelBurst(state, e.x, e.y - 6, 4, [PALETTE.accentFrost, PALETTE.textPrimary], 22, 60, 0.26, rng);
+      }
+      state.enemies = [];
+      enforceFloorGemClusterMerge(state);
+      emitCue(state, 'kill');
+      break;
+  }
+  state.rngState = rng.getState();
+  state.lastStateHash = computeStateHash(state);
+}
+
+/** Canonical pure fixed-timestep update function (60 Hz). */
+export function stepSim(
+  state: SimState,
+  input: Readonly<InputSnapshot>,
+  dtSec: number,
+  rng: SeededRng,
+): SimState {
+  state.audioCues = [];
+
+  if (state.mode === 'chest' && state.chestReveal) {
+    state.chestReveal = {
+      ...state.chestReveal,
+      openAgeSec: state.chestReveal.openAgeSec + dtSec,
+    };
+    stepCosmetics(state, dtSec);
+    return state;
+  }
+
+  if (state.mode !== 'playing') {
+    return state;
+  }
+
+  state.tick += 1;
+  if (state.bannerTimerSec > 0) {
+    state.bannerTimerSec = Math.max(0, state.bannerTimerSec - dtSec);
+  }
+  if (state.screenShakeSec > 0) {
+    state.screenShakeSec = Math.max(0, state.screenShakeSec - dtSec);
+  }
+
+  // Rolling 1-second hit-stop freeze budget
+  const hs = state.hitStop;
+  hs.windowResetSec -= dtSec;
+  if (hs.windowResetSec <= 0) {
+    hs.windowResetSec = 1;
+    hs.windowUsedMs = 0;
+  }
+  if (hs.cooldownSec > 0) {
+    hs.cooldownSec = Math.max(0, hs.cooldownSec - dtSec);
+  }
+  if (hs.remainingSec > 0) {
+    hs.remainingSec = Math.max(0, hs.remainingSec - dtSec);
+    snapshotPrevTransform(state.player);
+    stepCosmetics(state, dtSec * 0.35);
+    state.rngState = rng.getState();
+    state.lastStateHash = computeStateHash(state);
+    return state;
+  }
+
+  state.elapsedSec += dtSec;
+  if (state.wave.globalFreezeSec > 0) {
+    state.wave.globalFreezeSec = Math.max(0, state.wave.globalFreezeSec - dtSec);
+  }
+
+  // Player movement with snappy accel and crisp stop traction (zero ice-skating drift)
+  const p = state.player;
+  snapshotPrevTransform(p);
+  const topSpeed = BASE_HERO_STATS.moveSpeedLogicalPxPerSec * p.moveSpeedMul;
+  const moveMag = Math.hypot(input.moveX, input.moveY);
+  const clampedX = moveMag > 1 ? input.moveX / moveMag : input.moveX;
+  const clampedY = moveMag > 1 ? input.moveY / moveMag : input.moveY;
+  const targetVx = clampedX * topSpeed;
+  const targetVy = clampedY * topSpeed;
+  const hasMove = moveMag > 0.01;
+  const response = hasMove ? 22 : 28;
+  const blend = 1 - Math.exp(-response * dtSec);
+  p.vx += (targetVx - p.vx) * blend;
+  p.vy += (targetVy - p.vy) * blend;
+  if (!hasMove && Math.hypot(p.vx, p.vy) < 1.2) {
+    p.vx = 0;
+    p.vy = 0;
+  }
+  p.x += p.vx * dtSec;
+  p.y += p.vy * dtSec;
+
+  // Keep facing live whenever input updates facing (supports mouse aim & keyboard/touch flip)
+  if (Math.hypot(input.facingX, input.facingY) > 0.01) {
+    p.facingX = input.facingX;
+    p.facingY = input.facingY;
+    if (Math.abs(input.facingX) > 0.05) {
+      p.faceRight = input.facingX >= 0;
+    }
+  }
+
+  const curSpeed = Math.hypot(p.vx, p.vy);
+  if (curSpeed > 8) {
+    p.walkPhase += dtSec * 12.2 * (curSpeed / Math.max(1, topSpeed));
+    p.dustTimerSec -= dtSec;
+    if (p.dustTimerSec <= 0 && state.particles.length < MAX_PARTICLES) {
+      p.dustTimerSec = 0.13;
+      state.particles.push({
+        x: p.x + (rng.nextFloat() * 2 - 1) * 3,
+        y: p.y + 1,
+        vx: -p.vx * 0.16 + (rng.nextFloat() - 0.5) * 8,
+        vy: -5 - rng.nextFloat() * 6,
+        size: rng.nextFloat() < 0.65 ? 1 : 2,
+        color: PALETTE.textMuted,
+        ageSec: 0,
+        lifetimeSec: 0.28,
+        kind: 'pixel',
+        spriteKey: null,
+        maxRadius: 0,
+      });
+    }
+  } else {
+    p.walkPhase = 0;
+    p.dustTimerSec = 0.04;
+  }
+
+  // Soft circular push-out against solid non-breakable stone landmarks
+  for (let i = 0; i < state.props.length; i += 1) {
+    const prop = state.props[i]!;
+    if (prop.breakable) continue;
+    const dx = p.x - prop.x;
+    const dy = p.y - prop.y;
+    const minDist = prop.radius + BASE_HERO_STATS.hitboxRadiusLogicalPx;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < minDist * minDist) {
+      const d = Math.sqrt(d2) || 0.5;
+      p.x = prop.x + (dx / d) * minDist;
+      p.y = prop.y + (dy / d) * minDist;
+    }
+  }
+
+  if (p.invulnSec > 0) p.invulnSec = Math.max(0, p.invulnSec - dtSec);
+  if (p.hitFlashSec > 0) p.hitFlashSec = Math.max(0, p.hitFlashSec - dtSec);
+  if (p.regenPerSec > 0 && p.hp > 0 && p.hp < p.maxHp) {
+    p.regenAccum += p.regenPerSec * dtSec;
+    if (p.regenAccum >= 1) {
+      const whole = Math.floor(p.regenAccum);
+      p.regenAccum -= whole;
+      p.hp = Math.min(p.maxHp, p.hp + whole);
+    }
+  }
+
+  maintainPerimeterProps(state, dtSec, rng);
+  stepSpawning(state, dtSec, rng);
+  stepWeapons(state, dtSec, rng, combatHooks);
+  stepProjectiles(state, dtSec, rng, combatHooks);
+  stepEnemies(state, dtSec, rng);
+  if (state.mode === 'playing') {
+    stepLoot(state, dtSec, rng);
+  }
+  stepCosmetics(state, dtSec);
+
+  if (state.mode === 'playing' && state.elapsedSec >= UNIT_SCALE.stageTimeLimitSec + 30) {
+    state.mode = 'victory';
+  }
+
+  state.rngState = rng.getState();
+  state.lastStateHash = computeStateHash(state);
+  return state;
+}

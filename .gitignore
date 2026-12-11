@@ -85,6 +85,28 @@ steam-recon/
 *.hlsl
 *.glsl
 *.spv
+*.glb
+*.gltf
+*.bin
+*.fbx
+*.obj
+*.mtl
+*.dae
+*.blend
+*.stl
+*.usd
+*.usdz
+*.zip
+*.7z
+*.rar
+*.tar
+*.tgz
+*.tbz2
+*.txz
+*.gz
+*.bz2
+*.xz
+*.zst
 
 # Original packed 1x runtime sprite atlas (explicit negation per IP-firewall policy)
 !public/art/atlas_main.png

@@ -12,7 +12,7 @@ import {
 import { createEmptyLoadedAtlas, loadRuntimeAtlas, type LoadedAtlas } from './assets/atlas.ts';
 import { createAudioStub } from './audio/audioStub.ts';
 import { createInputManager } from './input/inputManager.ts';
-import { renderFrame } from './render/renderer.ts';
+import { renderFrame, type RenderInterpolationSnapshot } from './render/renderer.ts';
 import { computeAdaptiveViewport, type AdaptiveViewportMetrics, type SafeAreaInsetsCss } from './render/viewport.ts';
 import {
   applyPerkChoice,
@@ -75,6 +75,16 @@ let ticksInWindow = 0;
 let measuredRenderFps = 60;
 let measuredSimHz = 60;
 let lastPolledInput: InputSnapshot | null = null;
+let inputPollCount = 0;
+let lastSafeKey = '';
+let lastRenderSnapshot: RenderInterpolationSnapshot = {
+  tick: 0,
+  alpha: 0,
+  backingScale: viewport.backingScale,
+  player: { x: 0, y: 0, backingX: 0, backingY: 0, screenX: 0, screenY: 0 },
+  camera: { x: 0, y: 0, backingX: 0, backingY: 0 },
+  projectiles: [],
+};
 
 const audio = createAudioStub();
 
@@ -105,7 +115,9 @@ function syncHudActionButtons(): void {
 function resizeCanvas(): void {
   const vw = Math.max(1, viewportEl.clientWidth || window.innerWidth);
   const vh = Math.max(1, viewportEl.clientHeight || window.innerHeight);
-  viewport = computeAdaptiveViewport(vw, vh, window.devicePixelRatio || 1, readSafeAreaInsetsCss());
+  const insets = readSafeAreaInsetsCss();
+  lastSafeKey = `${insets.top ?? 0}:${insets.right ?? 0}:${insets.bottom ?? 0}:${insets.left ?? 0}:${vw}:${vh}:${window.devicePixelRatio || 1}`;
+  viewport = computeAdaptiveViewport(vw, vh, window.devicePixelRatio || 1, insets);
   setSimViewport(state, viewport.logicalWidth, viewport.logicalHeight);
 
   canvasElement.width = viewport.logicalWidth * viewport.backingScale;
@@ -142,11 +154,13 @@ function togglePause(): void {
     state.mode = 'playing';
     accumulatorSec = 0;
     inputManager.restoreAfterInterrupt();
+    lastPolledInput = inputManager.poll();
     syncHudActionButtons();
     overlays.sync(state, atlas);
   } else if (state.mode === 'chest') {
     dismissChestReveal(state, rng);
     inputManager.restoreAfterInterrupt();
+    lastPolledInput = inputManager.poll();
     syncHudActionButtons();
     overlays.sync(state, atlas);
   }
@@ -170,7 +184,7 @@ const drawer = createPlaytestDrawer(document.body, {
   onClose() {
     // Mandatory post-F9-close guardrail: restore live mouse/touch/keyboard immediately on frame 1
     inputManager.restoreAfterInterrupt();
-    lastPolledInput = inputManager.poll();
+    pollInputNow();
   },
 });
 
@@ -203,6 +217,7 @@ const overlays = createOverlayController(document.body, {
       state.mode = 'playing';
       accumulatorSec = 0;
       inputManager.restoreAfterInterrupt();
+      lastPolledInput = inputManager.poll();
       syncHudActionButtons();
       overlays.sync(state, atlas);
     }
@@ -294,9 +309,15 @@ function pushDrawerTelemetry(): void {
   });
 }
 
-function stepFixed(dtSec: number, countForTelemetry = true): void {
+function pollInputNow(): InputSnapshot {
+  inputPollCount += 1;
   lastPolledInput = inputManager.poll();
-  stepSim(state, lastPolledInput, dtSec, rng);
+  return lastPolledInput;
+}
+
+function stepFixed(dtSec: number, countForTelemetry = true, prePolled?: InputSnapshot): void {
+  const input = prePolled ?? pollInputNow();
+  stepSim(state, input, dtSec, rng);
   if (state.audioCues.length > 0) {
     audio.playCues(state.audioCues);
   }
@@ -305,27 +326,54 @@ function stepFixed(dtSec: number, countForTelemetry = true): void {
   }
 }
 
+function checkSafeAreaDrift(): void {
+  const vw = Math.max(1, viewportEl.clientWidth || window.innerWidth);
+  const vh = Math.max(1, viewportEl.clientHeight || window.innerHeight);
+  const insets = readSafeAreaInsetsCss();
+  const nextKey = `${insets.top ?? 0}:${insets.right ?? 0}:${insets.bottom ?? 0}:${insets.left ?? 0}:${vw}:${vh}:${window.devicePixelRatio || 1}`;
+  if (nextKey !== lastSafeKey) {
+    resizeCanvas();
+  }
+}
+
+function renderWithAlpha(alpha: number): RenderInterpolationSnapshot {
+  context.setTransform(viewport.backingScale, 0, 0, viewport.backingScale, 0, 0);
+  lastRenderSnapshot = renderFrame(context, atlas, state, alpha, titleDriftSec, viewport);
+  return lastRenderSnapshot;
+}
+
 function frame(nowMs: number): void {
   const rawDeltaSec = Math.max(0, (nowMs - lastRafMs) / 1000);
   lastRafMs = nowMs;
   const deltaSec = Math.min(DISPLAY_CONTRACT.maxFrameDeltaSec, rawDeltaSec);
+
+  checkSafeAreaDrift();
+
+  // Poll floating touch thumbstick, pointer, keyboard, and gamepad at full render rate (90/120/uncapped Hz)
+  const freshInput = pollInputNow();
+  syncTouchStickVisual();
 
   if (state.mode === 'title') {
     titleDriftSec += deltaSec;
   }
 
   accumulatorSec += deltaSec;
+  let stepIndex = 0;
   while (accumulatorSec >= DISPLAY_CONTRACT.fixedTickDtSec) {
-    stepFixed(DISPLAY_CONTRACT.fixedTickDtSec);
+    stepFixed(DISPLAY_CONTRACT.fixedTickDtSec, true, stepIndex === 0 ? freshInput : undefined);
     accumulatorSec -= DISPLAY_CONTRACT.fixedTickDtSec;
+    stepIndex += 1;
   }
 
   const minFrameMs = fpsCapToFrameMs(currentFpsCap());
-  const shouldRender = minFrameMs <= 0 || nowMs - lastRenderMs >= minFrameMs - 0.5;
+  const elapsedRenderMs = nowMs - lastRenderMs;
+  const shouldRender = minFrameMs <= 0 || elapsedRenderMs >= minFrameMs - 0.5;
   if (shouldRender) {
-    lastRenderMs = nowMs;
-    context.setTransform(viewport.backingScale, 0, 0, viewport.backingScale, 0, 0);
-    renderFrame(context, atlas, state, accumulatorSec / DISPLAY_CONTRACT.fixedTickDtSec, titleDriftSec, viewport);
+    lastRenderMs =
+      minFrameMs > 0
+        ? nowMs - Math.max(0, Math.min(elapsedRenderMs - minFrameMs, minFrameMs * 0.5))
+        : nowMs;
+    renderWithAlpha(accumulatorSec / DISPLAY_CONTRACT.fixedTickDtSec);
     syncHudActionButtons();
     overlays.sync(state, atlas);
     syncTouchStickVisual();
@@ -383,6 +431,8 @@ interface KrunkedDebugBridge {
     fpsCap: FpsCap;
     renderFps: number;
     simHz: number;
+    inputPollCount: number;
+    render: RenderInterpolationSnapshot;
     inputMode: string;
     mouseLogical: Point2D | null;
     lastInputSource: string;
@@ -401,6 +451,9 @@ interface KrunkedDebugBridge {
   dismissChest: () => boolean;
   positionBossNearPlayer: (offsetX: number, offsetY: number) => void;
   stepTicks: (count: number) => void;
+  advanceRenderFrame: (deltaMs: number) => RenderInterpolationSnapshot;
+  setFpsCap: (cap: FpsCap) => FpsCap;
+  cycleFpsCap: () => FpsCap;
   setVirtualTouch: (active: boolean, ox: number, oy: number, cx: number, cy: number) => void;
   grantWeapon: (weaponId: WeaponId, level?: number) => void;
   grantPassive: (passiveId: PassiveId, level?: number) => void;
@@ -447,6 +500,8 @@ const debugBridge: KrunkedDebugBridge = {
       fpsCap: currentFpsCap(),
       renderFps: Math.round(measuredRenderFps),
       simHz: Math.round(measuredSimHz),
+      inputPollCount,
+      render: lastRenderSnapshot,
       inputMode: inputManager.getSource(),
       mouseLogical: inputManager.getMouseLogical(),
       lastInputSource: lastPolledInput?.source ?? 'none',
@@ -482,6 +537,7 @@ const debugBridge: KrunkedDebugBridge = {
       state.mode = 'playing';
       accumulatorSec = 0;
       inputManager.restoreAfterInterrupt();
+      pollInputNow();
       syncHudActionButtons();
       overlays.sync(state, atlas);
     }
@@ -533,12 +589,37 @@ const debugBridge: KrunkedDebugBridge = {
     for (let i = 0; i < steps; i += 1) {
       stepFixed(DISPLAY_CONTRACT.fixedTickDtSec, false);
     }
-    context.setTransform(viewport.backingScale, 0, 0, viewport.backingScale, 0, 0);
-    renderFrame(context, atlas, state, 0, titleDriftSec, viewport);
+    accumulatorSec = 0;
+    renderWithAlpha(0);
     syncHudActionButtons();
     overlays.sync(state, atlas);
     syncTouchStickVisual();
     pushDrawerTelemetry();
+  },
+  advanceRenderFrame(deltaMs) {
+    const clampedSec = Math.min(DISPLAY_CONTRACT.maxFrameDeltaSec, Math.max(0, deltaMs / 1000));
+    const freshInput = pollInputNow();
+    accumulatorSec += clampedSec;
+    let stepIndex = 0;
+    while (accumulatorSec >= DISPLAY_CONTRACT.fixedTickDtSec) {
+      stepFixed(DISPLAY_CONTRACT.fixedTickDtSec, false, stepIndex === 0 ? freshInput : undefined);
+      accumulatorSec -= DISPLAY_CONTRACT.fixedTickDtSec;
+      stepIndex += 1;
+    }
+    return renderWithAlpha(accumulatorSec / DISPLAY_CONTRACT.fixedTickDtSec);
+  },
+  setFpsCap(cap) {
+    const idx = FPS_CAP_LIST.indexOf(cap);
+    if (idx >= 0) {
+      fpsCapIndex = idx;
+      pushDrawerTelemetry();
+    }
+    return currentFpsCap();
+  },
+  cycleFpsCap() {
+    fpsCapIndex = (fpsCapIndex + 1) % FPS_CAP_LIST.length;
+    pushDrawerTelemetry();
+    return currentFpsCap();
   },
   setVirtualTouch(active, ox, oy, cx, cy) {
     inputManager.setVirtualTouch(active, ox, oy, cx, cy);
@@ -555,6 +636,9 @@ const debugBridge: KrunkedDebugBridge = {
 (window as Window & { __KRUNKED_DEBUG__?: KrunkedDebugBridge }).__KRUNKED_DEBUG__ = debugBridge;
 
 window.addEventListener('resize', resizeCanvas);
+window.addEventListener('orientationchange', resizeCanvas);
+window.addEventListener('pageshow', resizeCanvas);
+window.visualViewport?.addEventListener('resize', resizeCanvas);
 resizeCanvas();
 overlays.sync(state, atlas);
 

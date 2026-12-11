@@ -352,7 +352,7 @@ export function createOverlayController(
     head.prepend(chestStage);
     panel.appendChild(head);
 
-    const evoReward = reveal.rewards.find((r) => r.isEvolution);
+    const evoReward = [...reveal.rewards].reverse().find((r) => r.isEvolution);
     if (evoReward) {
       const evoBanner = document.createElement('div');
       evoBanner.className = 'evo-highlight-banner';

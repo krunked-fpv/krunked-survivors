@@ -16,23 +16,80 @@ import {
   pickBiomeTileKey,
   resolveSlotCurve,
   type BiomeDefinition,
+  type DamageNumberEntity,
   type DamageNumberTier,
   type EnemyEntity,
   type ProjectileEntity,
+  type ProjectileKind,
   type SimState,
 } from '../sim/index.ts';
 import { drawPixelText, measurePixelText } from './pixelFont.ts';
 import type { AdaptiveViewportMetrics } from './viewport.ts';
 
 const TILE = WALKABLE_TILE_SIZE;
+const GOLDEN_ANGLE = 2.399963229728653;
 
-/** Crisp stepped pixel oval contact shadow (no blurry radial gradients). */
-function drawContactShadow(ctx: CanvasRenderingContext2D, cx: number, cy: number, rx: number, ry: number): void {
-  const x = Math.round(cx);
-  const y = Math.round(cy);
+/** Snaps a logical coordinate strictly onto the integer display-scaled backing grid (zero mixels). */
+export function quantizeToBackingGrid(value: number, backingScale: number): number {
+  const q = Number.isFinite(backingScale) && backingScale > 1 ? Math.round(backingScale) : 1;
+  return Math.round(value * q) / q;
+}
+
+export interface InterpolatedRenderCoord {
+  readonly x: number;
+  readonly y: number;
+  readonly backingX: number;
+  readonly backingY: number;
+  readonly screenX: number;
+  readonly screenY: number;
+}
+
+export interface RenderInterpolationSnapshot {
+  readonly tick: number;
+  readonly alpha: number;
+  readonly backingScale: number;
+  readonly player: InterpolatedRenderCoord;
+  readonly camera: {
+    readonly x: number;
+    readonly y: number;
+    readonly backingX: number;
+    readonly backingY: number;
+  };
+  readonly projectiles: readonly (InterpolatedRenderCoord & {
+    readonly id: number;
+    readonly kind: ProjectileKind;
+  })[];
+}
+
+export interface PlacedDamageNumber {
+  readonly id: number;
+  readonly entityId: number;
+  readonly isStatus: boolean;
+  readonly text: string;
+  readonly tier: DamageNumberTier;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly scale: number;
+  readonly alpha: number;
+  readonly outlineAlpha: number;
+}
+
+/** Crisp stepped pixel oval contact shadow glued to the actor's backing-grid foot anchor. */
+function drawContactShadow(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  backingScale = 1,
+): void {
+  const x = quantizeToBackingGrid(cx, backingScale);
+  const y = quantizeToBackingGrid(cy, backingScale);
   const w = Math.max(4, Math.round(rx));
   const h = Math.max(2, Math.round(ry));
-  ctx.fillStyle = 'rgba(7, 9, 16, 0.54)';
+  ctx.fillStyle = 'rgba(7, 9, 16, 0.56)';
   ctx.fillRect(x - w, y - Math.floor(h / 2), w * 2, Math.max(1, h));
   if (w >= 5) {
     ctx.fillRect(x - (w - 2), y - Math.floor(h / 2) - 1, (w - 2) * 2, 1);
@@ -147,22 +204,25 @@ function drawGroundFloor(
   camY: number,
   viewW: number,
   viewH: number,
+  backingScale: number,
 ): void {
   ctx.fillStyle = biome.bgDeep;
   ctx.fillRect(0, 0, viewW, viewH);
 
-  const startTx = Math.floor(camX / TILE) - 1;
-  const startTy = Math.floor(camY / TILE) - 1;
+  const qCamX = quantizeToBackingGrid(camX, backingScale);
+  const qCamY = quantizeToBackingGrid(camY, backingScale);
+  const startTx = Math.floor(qCamX / TILE) - 1;
+  const startTy = Math.floor(qCamY / TILE) - 1;
   const endTx = startTx + Math.ceil(viewW / TILE) + 2;
   const endTy = startTy + Math.ceil(viewH / TILE) + 2;
 
   for (let ty = startTy; ty <= endTy; ty += 1) {
-    const sy = Math.round(ty * TILE - camY);
+    const sy = ty * TILE - qCamY;
     for (let tx = startTx; tx <= endTx; tx += 1) {
-      const sx = Math.round(tx * TILE - camX);
+      const sx = tx * TILE - qCamX;
       const h = hashCoords2D(tx, ty, 4099);
       const key = pickBiomeTileKey(biome.id, tx, ty, h);
-      if (!drawAtlasSprite(ctx, atlas, key, 'tile', sx, sy, { variant: biome.tileVariant })) {
+      if (!drawAtlasSprite(ctx, atlas, key, 'tile', sx, sy, { variant: biome.tileVariant, backingScale })) {
         const checker = ((tx + ty) & 1) === 0;
         ctx.fillStyle = checker ? biome.tileFallbackPrimary : biome.tileFallbackSecondary;
         ctx.fillRect(sx, sy, TILE, TILE);
@@ -217,90 +277,168 @@ function drawGroundFloor(
 }
 
 /**
- * Renders Cinder Trail / Inferno Wake ground flames clipped strictly to discrete
- * walkable `16x16` tile cells unobstructed by non-breakable stone landmarks.
+ * Renders Cinder Trail / Inferno Wake as organic, staggered pixel-stepped flame clusters
+ * over a phase-perturbed coal puddle, clipped strictly to unobstructed walkable `16x16` tiles.
  */
 function drawWalkableCinderZone(
   ctx: CanvasRenderingContext2D,
   state: Readonly<SimState>,
   pr: ProjectileEntity,
+  alpha: number,
   camX: number,
   camY: number,
   viewW: number,
   viewH: number,
+  backingScale: number,
 ): void {
+  const pos = lerpTransform(pr, alpha, false);
+  const qCamX = quantizeToBackingGrid(camX, backingScale);
+  const qCamY = quantizeToBackingGrid(camY, backingScale);
+  const cx = quantizeToBackingGrid(pos.x - qCamX, backingScale);
+  const cy = quantizeToBackingGrid(pos.y - qCamY, backingScale);
   const r = pr.radius;
-  const ry = Math.max(10, Math.round(r * 0.76));
-  const minTx = Math.floor((pr.x - r) / TILE);
-  const maxTx = Math.floor((pr.x + r) / TILE);
-  const minTy = Math.floor((pr.y - ry) / TILE);
-  const maxTy = Math.floor((pr.y + ry) / TILE);
-  const lifeLeft = Math.max(0, 1 - pr.ageSec / Math.max(0.01, pr.lifetimeSec));
-  const alphaFade = lifeLeft < 0.22 ? lifeLeft / 0.22 : 1;
-  const animStep = Math.floor(state.tick / 6);
+  const ry = Math.max(10, Math.round(r * 0.74));
+  if (cx + r + 10 < 0 || cx - r - 10 > viewW || cy + ry + 10 < 0 || cy - ry - 12 > viewH) {
+    return;
+  }
 
-  const prevAlpha = ctx.globalAlpha;
+  const minTx = Math.floor((pos.x - r - 4) / TILE);
+  const maxTx = Math.floor((pos.x + r + 4) / TILE);
+  const minTy = Math.floor((pos.y - ry - 10) / TILE);
+  const maxTy = Math.floor((pos.y + ry + 4) / TILE);
+
+  ctx.save();
+  ctx.beginPath();
+  let walkableCount = 0;
   for (let ty = minTy; ty <= maxTy; ty += 1) {
-    const sy = Math.round(ty * TILE - camY);
-    if (sy + TILE < 0 || sy > viewH) continue;
-    const cellCenterY = ty * TILE + TILE * 0.5;
+    const sy = ty * TILE - qCamY;
     for (let tx = minTx; tx <= maxTx; tx += 1) {
-      const sx = Math.round(tx * TILE - camX);
-      if (sx + TILE < 0 || sx > viewW) continue;
       if (!isWalkableTileCell(state.props, tx, ty)) continue;
-      const cellCenterX = tx * TILE + TILE * 0.5;
-      const nx = (cellCenterX - pr.x) / Math.max(1, r);
-      const ny = (cellCenterY - pr.y) / Math.max(1, ry);
-      const distNormSq = nx * nx + ny * ny;
-      if (distNormSq > 1.04) continue;
-
-      const cellHash = hashCoords2D(tx, ty, pr.id * 31 + 17);
-      const edgeTile = distNormSq > 0.56;
-      const pad = edgeTile ? 3 : 1;
-
-      // Subtle charred scorch & ember seam confined strictly inside this 16x16 walkable tile rect
-      ctx.globalAlpha = prevAlpha * alphaFade * (edgeTile ? 0.24 : 0.36);
-      ctx.fillStyle = '#2a0e12';
-      ctx.fillRect(sx + pad, sy + pad + 1, TILE - pad * 2, TILE - pad * 2 - 1);
-
-      ctx.globalAlpha = prevAlpha * alphaFade * (edgeTile ? 0.36 : 0.52);
-      ctx.fillStyle = pr.evolved ? '#b83b28' : '#9c2c23';
-      ctx.fillRect(sx + pad + 1, sy + pad + 3, TILE - (pad + 1) * 2, TILE - (pad + 2) * 2);
-      ctx.fillRect(sx + pad + 2, sy + pad + 1, TILE - (pad + 2) * 2, TILE - (pad + 1) * 2);
-
-      // Flickering ember crust flecks strictly inside tile bounds
-      ctx.globalAlpha = prevAlpha * alphaFade * (edgeTile ? 0.48 : 0.68);
-      ctx.fillStyle = pr.evolved ? PALETTE.accentAmber : '#d9532f';
-      const crustY = 4 + (cellHash % 5);
-      ctx.fillRect(sx + 2 + (cellHash % 3), sy + crustY, 4, 2);
-      ctx.fillRect(sx + 8 + ((cellHash >> 2) % 3), sy + Math.min(12, crustY + 4), 4, 2);
-
-      // 3 crisp tapered multi-tone pixel flame tongues clipped strictly to [sx+1..sx+15, sy+1..sy+15]
-      ctx.globalAlpha = prevAlpha * alphaFade * 0.94;
-      const flameCount = edgeTile ? 2 : 3;
-      for (let f = 0; f < flameCount; f += 1) {
-        const fx = 2 + ((cellHash + f * 5) % 10);
-        const phase = (animStep + cellHash + f * 3) & 3;
-        const fh = phase === 0 ? 5 : phase === 1 ? 8 : phase === 2 ? 6 : 4;
-        const baseY = 9 + ((cellHash >> (f + 1)) % 6);
-        const topY = Math.max(1, baseY - fh);
-        const drawH = Math.max(2, baseY - topY);
-        const sway = phase === 1 ? 1 : phase === 3 ? -1 : 0;
-        const tipX = Math.max(1, Math.min(TILE - 2, fx + 1 + sway));
-        // Outer ember body (3px base tapering to 1px tip)
-        ctx.fillStyle = pr.evolved ? PALETTE.accentEmber : '#d9532f';
-        ctx.fillRect(sx + fx, sy + Math.max(topY + 2, baseY - 3), 3, Math.min(3, drawH));
-        // Mid flame tongue
-        ctx.fillStyle = PALETTE.accentAmber;
-        ctx.fillRect(sx + fx, sy + Math.max(topY + 1, baseY - fh + 1), 2, Math.max(2, drawH - 1));
-        ctx.fillRect(sx + tipX, sy + topY, 1, 2);
-        // Incandescent core pixel
-        ctx.fillStyle = pr.evolved ? PALETTE.accentFrost : PALETTE.accentAmberBright;
-        ctx.fillRect(sx + fx + 1, sy + Math.max(topY + 1, baseY - 2), 1, Math.max(1, Math.min(2, drawH - 2)));
-      }
+      ctx.rect(tx * TILE - qCamX, sy, TILE, TILE);
+      walkableCount += 1;
     }
   }
+  if (walkableCount === 0) {
+    ctx.restore();
+    return;
+  }
+  ctx.clip();
+
+  const interpAge = pr.ageSec + (alpha - 1) * DISPLAY_CONTRACT.fixedTickDtSec;
+  const lifeLeft = Math.max(0, 1 - Math.max(0, interpAge) / Math.max(0.01, pr.lifetimeSec));
+  const fadeIn = Math.min(1, pr.ageSec / 0.14);
+  const alphaFade = fadeIn * (lifeLeft < 0.24 ? lifeLeft / 0.24 : 1);
+  const seedHash = hashCoords2D(pr.id, pr.evolved ? 97 : 41, 1337);
+  const seedPhase = (seedHash % 360) * (Math.PI / 180);
+  const animStep = Math.floor(state.tick / 5);
+  const prevAlpha = ctx.globalAlpha;
+
+  // 1. Irregular organic phase-modulated pixel-stepped charred scorch & ember bed
+  const drawOrganicBed = (
+    scaleX: number,
+    scaleY: number,
+    wobblePhase: number,
+    wobbleAmp: number,
+    color: string,
+    bedAlpha: number,
+  ): void => {
+    const rxBed = Math.max(4, Math.round(r * scaleX));
+    const ryBed = Math.max(3, Math.round(ry * scaleY));
+    ctx.globalAlpha = prevAlpha * alphaFade * bedAlpha;
+    ctx.fillStyle = color;
+    for (let dy = -ryBed; dy <= ryBed; dy += 2) {
+      const ny = dy / Math.max(1, ryBed);
+      const baseHalf = rxBed * Math.sqrt(Math.max(0, 1 - ny * ny));
+      if (baseHalf < 2) continue;
+      const leftMod =
+        1 +
+        Math.sin(ny * 3.7 + wobblePhase) * wobbleAmp +
+        Math.cos(ny * 6.5 - wobblePhase * 1.4) * (wobbleAmp * 0.55);
+      const rightMod =
+        1 +
+        Math.sin(ny * 4.1 - wobblePhase * 1.2 + 1.3) * wobbleAmp +
+        Math.cos(ny * 7.1 + wobblePhase * 0.9) * (wobbleAmp * 0.5);
+      const shift = Math.round(Math.sin(ny * 2.9 + seedPhase) * 2);
+      const leftSpan = Math.max(1, Math.round((baseHalf * leftMod) / 2) * 2);
+      const rightSpan = Math.max(1, Math.round((baseHalf * rightMod) / 2) * 2);
+      ctx.fillRect(cx + shift - leftSpan, cy + dy, leftSpan + rightSpan, 2);
+    }
+  };
+
+  drawOrganicBed(1.02, 1.0, seedPhase, 0.2, '#2a0e12', 0.34);
+  drawOrganicBed(0.84, 0.82, seedPhase + 1.1, 0.22, pr.evolved ? '#a93424' : '#8f261f', 0.48);
+  drawOrganicBed(0.6, 0.58, seedPhase + 2.4 + (animStep & 1) * 0.12, 0.24, pr.evolved ? PALETTE.accentAmberDeep : '#c84727', 0.58);
+
+  // 2. Staggered glowing coal veins & cracked ember flecks scattered non-uniformly
+  const fleckCount = Math.max(6, Math.min(16, Math.round(r * 0.38)));
+  ctx.globalAlpha = prevAlpha * alphaFade * 0.68;
+  for (let i = 0; i < fleckCount; i += 1) {
+    const h = hashCoords2D(pr.id, i, 613);
+    const frac = Math.sqrt((i + 0.45) / fleckCount);
+    const ang = seedPhase + i * GOLDEN_ANGLE + ((h % 11) - 5) * 0.04;
+    const fx = Math.round(Math.cos(ang) * r * frac * 0.78);
+    const fy = Math.round(Math.sin(ang) * ry * frac * 0.76);
+    const fw = 2 + (h % 3);
+    const flickerOn = ((animStep + h) & 3) !== 0;
+    ctx.fillStyle = flickerOn ? (pr.evolved ? PALETTE.accentAmber : '#df5d31') : '#6e1d1a';
+    ctx.fillRect(cx + fx - 1, cy + fy, fw, (h & 4) === 0 ? 1 : 2);
+  }
+
+  // 3. Golden-angle staggered organic pixel flame clusters (sorted back-to-front by Y)
+  const clusterCount = Math.max(8, Math.min(20, Math.round(r * 0.44)));
+  const clusters: { lx: number; ly: number; core: boolean; h: number }[] = [];
+  for (let i = 0; i < clusterCount; i += 1) {
+    const h = hashCoords2D(pr.id, i, 991);
+    const frac = Math.sqrt((i + 0.3) / clusterCount);
+    const ang = seedPhase * 0.7 + i * GOLDEN_ANGLE + ((h % 13) - 6) * 0.05;
+    const edgeWobble = 0.82 + (h % 5) * 0.055;
+    clusters.push({
+      lx: Math.round(Math.cos(ang) * r * frac * edgeWobble),
+      ly: Math.round(Math.sin(ang) * ry * frac * edgeWobble),
+      core: frac < 0.56,
+      h,
+    });
+  }
+  clusters.sort((a, b) => a.ly - b.ly);
+
+  ctx.globalAlpha = prevAlpha * alphaFade * 0.94;
+  for (let i = 0; i < clusters.length; i += 1) {
+    const cl = clusters[i]!;
+    const speedDiv = (cl.h & 1) === 0 ? 5 : 6;
+    const phase = (Math.floor(state.tick / speedDiv) + cl.h) & 3;
+    const baseHeight = cl.core ? 6 : 4;
+    const fh = baseHeight + (phase === 1 ? 3 : phase === 2 ? 2 : phase === 0 ? 1 : 0);
+    const sway = phase === 1 ? 1 : phase === 3 ? -1 : 0;
+    const bx = cx + cl.lx;
+    const by = cy + cl.ly;
+
+    // Rounded organic flame seat (4px core / 3px outer tapering cleanly upward)
+    const baseW = cl.core ? 4 : 3;
+    ctx.fillStyle = pr.evolved ? PALETTE.accentEmber : '#d94e2a';
+    ctx.fillRect(bx - Math.floor(baseW / 2), by - 2, baseW, 3);
+    if (cl.core && (cl.h & 2) === 0) {
+      const side = (cl.h & 4) === 0 ? -2 : 2;
+      ctx.fillRect(bx + side, by - 4 + (phase & 1), 2, 3);
+    }
+
+    // Mid tapered tongue
+    ctx.fillStyle = PALETTE.accentAmber;
+    ctx.fillRect(bx - 1, by - Math.max(3, fh - 2), 2, Math.max(2, fh - 2));
+    ctx.fillRect(bx + sway, by - fh, 1, 2);
+
+    // Incandescent core pixel
+    ctx.fillStyle = pr.evolved ? PALETTE.accentFrost : PALETTE.accentAmberBright;
+    ctx.fillRect(bx, by - Math.max(2, Math.floor(fh * 0.45)), cl.core ? 2 : 1, cl.core ? 2 : 1);
+
+    // Detached rising 1px ember spark at peak flicker phase
+    if (phase === 1 || (cl.core && phase === 2)) {
+      ctx.fillStyle = pr.evolved ? PALETTE.accentAmberBright : PALETTE.accentAmber;
+      ctx.fillRect(bx + sway, by - fh - 2 - (phase === 1 ? 1 : 0), 1, 1);
+    }
+  }
+
   ctx.globalAlpha = prevAlpha;
+  ctx.restore();
 }
 
 /** Persistent rotating pixel rune ring while Ward Aura / Sanctum Pulse is equipped. */
@@ -354,16 +492,28 @@ function drawProjectile(
   ctx: CanvasRenderingContext2D,
   atlas: LoadedAtlas,
   p: ProjectileEntity,
-  camX: number,
-  camY: number,
+  qCamX: number,
+  qCamY: number,
   alpha: number,
   viewW: number,
   viewH: number,
-): void {
-  const pos = lerpTransform(p, alpha, true);
-  const sx = Math.round(pos.x - camX);
-  const sy = Math.round(pos.y - camY);
-  const t = Math.min(1, p.ageSec / Math.max(0.01, p.lifetimeSec));
+  backingScale: number,
+): InterpolatedRenderCoord & { readonly id: number; readonly kind: ProjectileKind } {
+  const pos = lerpTransform(p, alpha, false);
+  const sx = quantizeToBackingGrid(pos.x - qCamX, backingScale);
+  const sy = quantizeToBackingGrid(pos.y - qCamY, backingScale);
+  const coord = {
+    id: p.id,
+    kind: p.kind,
+    x: pos.x,
+    y: pos.y,
+    backingX: Math.round(pos.x * backingScale),
+    backingY: Math.round(pos.y * backingScale),
+    screenX: sx,
+    screenY: sy,
+  };
+  const interpAge = Math.max(0, p.ageSec + (alpha - 1) * DISPLAY_CONTRACT.fixedTickDtSec);
+  const t = Math.min(1, interpAge / Math.max(0.01, p.lifetimeSec));
 
   switch (p.kind) {
     case 'whip_slash': {
@@ -430,7 +580,7 @@ function drawProjectile(
       if (p.evolved) {
         drawPixelRing(ctx, sx, sy, 9, PALETTE.accentAmberBright, 0.48, 1, true);
       }
-      drawAtlasSprite(ctx, atlas, key, 'icon', sx, sy, { quarterTurns: quarter });
+      drawAtlasSprite(ctx, atlas, key, 'icon', sx, sy, { quarterTurns: quarter, backingScale });
       break;
     }
     case 'boomerang_cleaver': {
@@ -439,7 +589,7 @@ function drawProjectile(
       if (p.evolved) {
         drawPixelRing(ctx, sx, sy, 10, PALETTE.accentArcane, 0.62, 1, false);
       }
-      drawAtlasSprite(ctx, atlas, key, 'icon', sx, sy, { quarterTurns: quarter });
+      drawAtlasSprite(ctx, atlas, key, 'icon', sx, sy, { quarterTurns: quarter, backingScale });
       break;
     }
     case 'storm_bolt': {
@@ -513,6 +663,7 @@ function drawProjectile(
       // Rendered in grounded floor layer beneath entities
       break;
   }
+  return coord;
 }
 
 function damageColorForTier(tier: DamageNumberTier): string {
@@ -531,9 +682,124 @@ function damageColorForTier(tier: DamageNumberTier): string {
   }
 }
 
+function boxesOverlap(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+  pad = 2,
+): boolean {
+  return ax < bx + bw + pad && ax + aw + pad > bx && ay < by + bh + pad && ay + ah + pad > by;
+}
+
+/**
+ * Pure screen-space layout pass for floating combat text.
+ * Anchors damage numerals closest to impact, then elevates status callouts
+ * (`FROST`, `CRIT`, `CURSE`, etc.) strictly above simultaneous numerals so
+ * overlapping glyphs (e.g. `FR45T`) cannot occur.
+ */
+export function layoutDamageNumbers(
+  entries: readonly DamageNumberEntity[],
+  alpha: number,
+  camX: number,
+  camY: number,
+  hudTopSafe: number,
+  viewW: number,
+  viewH: number,
+  safeBottom: number,
+): PlacedDamageNumber[] {
+  const marginX = 8;
+  const maxY = viewH - 14 - safeBottom;
+  const ordered = [...entries].sort((a, b) => {
+    const aStatus = a.isStatus ? 1 : 0;
+    const bStatus = b.isStatus ? 1 : 0;
+    if (aStatus !== bStatus) return aStatus - bStatus;
+    return a.ageSec - b.ageSec || b.id - a.id;
+  });
+
+  const placed: PlacedDamageNumber[] = [];
+  for (let i = 0; i < ordered.length; i += 1) {
+    const n = ordered[i]!;
+    const pos = lerpTransform(n, alpha, false);
+    const progress = Math.min(1, n.ageSec / Math.max(0.01, n.lifetimeSec));
+    const popScale = !n.isStatus && n.tier === 'crit' && progress < 0.24 ? 2 : 1;
+    const popLift = progress < 0.14 ? Math.sin((progress / 0.14) * Math.PI * 0.5) * 4 : 4;
+    const fade = progress < 0.62 ? 1 : Math.max(0, 1 - (progress - 0.62) / 0.38);
+    const outlineAlpha = Math.pow(fade, 1.45);
+
+    const textW = measurePixelText(n.text, popScale);
+    const textH = 7 * popScale;
+    const maxX = Math.max(marginX, viewW - marginX - textW);
+    let x = Math.max(marginX, Math.min(maxX, Math.round(pos.x - camX - textW / 2)));
+    let y = Math.max(hudTopSafe, Math.min(maxY, Math.round(pos.y - camY - popLift)));
+
+    const pad = 2;
+    const collidesAt = (cx: number, cy: number): PlacedDamageNumber | null => {
+      for (let j = 0; j < placed.length; j += 1) {
+        const other = placed[j]!;
+        if (boxesOverlap(cx, cy, textW, textH, other.x, other.y, other.width, other.height, pad)) {
+          return other;
+        }
+      }
+      return null;
+    };
+
+    // Push upward first so status labels consistently read cleanly above simultaneous numerals
+    for (let iter = 0; iter < 16; iter += 1) {
+      const hit = collidesAt(x, y);
+      if (!hit) break;
+      const candidateY = hit.y - textH - pad;
+      if (candidateY >= hudTopSafe) {
+        y = candidateY;
+        continue;
+      }
+      // If pinned beneath HUD safe band, try alternating horizontal offsets before pushing downward
+      let shifted = false;
+      for (let step = 1; step <= 4; step += 1) {
+        const dir = ((n.id + step) & 1) === 0 ? 1 : -1;
+        const candX = Math.max(marginX, Math.min(maxX, x + dir * (hit.width + pad) * step));
+        if (!collidesAt(candX, y)) {
+          x = candX;
+          shifted = true;
+          break;
+        }
+      }
+      if (shifted) break;
+      const downY = hit.y + hit.height + pad;
+      if (downY <= maxY) {
+        y = downY;
+      } else {
+        break;
+      }
+    }
+
+    placed.push({
+      id: n.id,
+      entityId: n.entityId,
+      isStatus: n.isStatus,
+      text: n.text,
+      tier: n.tier,
+      x,
+      y,
+      width: textW,
+      height: textH,
+      scale: popScale,
+      alpha: fade,
+      outlineAlpha,
+    });
+  }
+
+  return placed;
+}
+
 function drawDamageNumbers(
   ctx: CanvasRenderingContext2D,
   state: Readonly<SimState>,
+  alpha: number,
   camX: number,
   camY: number,
   hudTopSafe: number,
@@ -541,28 +807,15 @@ function drawDamageNumbers(
   viewH: number,
   safeBottom: number,
 ): void {
-  const marginX = 8;
-  const maxY = viewH - 14 - safeBottom;
-  for (let i = 0; i < state.damageNumbers.length; i += 1) {
-    const n = state.damageNumbers[i]!;
-    const progress = Math.min(1, n.ageSec / Math.max(0.01, n.lifetimeSec));
-    const popScale = n.tier === 'crit' && progress < 0.24 ? 2 : 1;
-    const popLift = progress < 0.14 ? Math.round(Math.sin((progress / 0.14) * Math.PI * 0.5) * 4) : 4;
-    const fade = progress < 0.62 ? 1 : Math.max(0, 1 - (progress - 0.62) / 0.38);
-    const outlineAlpha = Math.pow(fade, 1.45);
-
-    const textW = measurePixelText(n.text, popScale);
-    const rawX = Math.round(n.x - camX - textW / 2);
-    const rawY = Math.round(n.y - camY - popLift);
-    const clampedX = Math.max(marginX, Math.min(viewW - marginX - textW, rawX));
-    const clampedY = Math.max(hudTopSafe, Math.min(maxY, rawY));
-
-    drawPixelText(ctx, n.text, clampedX, clampedY, {
-      color: damageColorForTier(n.tier),
-      scale: popScale,
+  const placed = layoutDamageNumbers(state.damageNumbers, alpha, camX, camY, hudTopSafe, viewW, viewH, safeBottom);
+  for (let i = 0; i < placed.length; i += 1) {
+    const item = placed[i]!;
+    drawPixelText(ctx, item.text, item.x, item.y, {
+      color: damageColorForTier(item.tier),
+      scale: item.scale,
       outlineColor: '#090b13',
-      alpha: fade,
-      outlineAlpha,
+      alpha: item.alpha,
+      outlineAlpha: item.outlineAlpha,
     });
   }
 }
@@ -847,9 +1100,11 @@ export function renderFrame(
   alpha: number,
   titleDriftSec: number,
   viewport: AdaptiveViewportMetrics,
-): void {
+): RenderInterpolationSnapshot {
   ctx.imageSmoothingEnabled = DISPLAY_CONTRACT.imageSmoothingEnabled;
 
+  const clampedAlpha = alpha <= 0 ? 0 : alpha >= 1 ? 1 : alpha;
+  const scale = Math.max(1, Math.round(viewport.backingScale));
   const W = viewport.logicalWidth;
   const H = viewport.logicalHeight;
   const HALF_W = W / 2;
@@ -857,7 +1112,8 @@ export function renderFrame(
   const biome = getBiomeById(state.biomeId);
 
   const p = state.player;
-  const playerPos = lerpTransform(p, alpha, true);
+  const playerPos = lerpTransform(p, clampedAlpha, false);
+  const camCenter = lerpTransform(state.camera, clampedAlpha, false);
   let shakeX = 0;
   let shakeY = 0;
   if (state.screenShakeSec > 0 && state.mode === 'playing') {
@@ -868,39 +1124,43 @@ export function renderFrame(
     shakeY *= mag;
   }
 
-  const focusX = state.mode === 'title' ? Math.sin(titleDriftSec * 0.22) * 52 : playerPos.x;
-  const focusY = state.mode === 'title' ? Math.cos(titleDriftSec * 0.16) * 26 : playerPos.y;
-  const camX = Math.round(focusX - HALF_W + shakeX);
-  const camY = Math.round(focusY - HALF_H + shakeY);
+  const focusX = state.mode === 'title' ? Math.sin(titleDriftSec * 0.22) * 52 : camCenter.x;
+  const focusY = state.mode === 'title' ? Math.cos(titleDriftSec * 0.16) * 26 : camCenter.y;
+  const rawCamX = focusX - HALF_W + shakeX;
+  const rawCamY = focusY - HALF_H + shakeY;
+  const qCamX = quantizeToBackingGrid(rawCamX, scale);
+  const qCamY = quantizeToBackingGrid(rawCamY, scale);
+  const playerScreenX = quantizeToBackingGrid(playerPos.x - qCamX, scale);
+  const playerScreenY = quantizeToBackingGrid(playerPos.y - qCamY, scale);
 
-  // 1. Biome-themed seamless 1x pixel tiled arena floor
-  drawGroundFloor(ctx, atlas, biome, camX, camY, W, H);
+  // 1. Biome-themed seamless 1x pixel tiled arena floor quantized to the integer backing grid
+  drawGroundFloor(ctx, atlas, biome, rawCamX, rawCamY, W, H, scale);
 
   // 2. Crisp pixel-stepped ambient light pools under fire props + player
   const flicker = (state.tick & 8) === 0 ? 0 : 2;
   for (let i = 0; i < state.props.length; i += 1) {
     const prop = state.props[i]!;
     if (!prop.emitsFire) continue;
-    const sx = prop.x - camX;
-    const sy = prop.y - camY - 2;
+    const sx = prop.x - qCamX;
+    const sy = prop.y - qCamY - 2;
     if (sx < -52 || sx > W + 52 || sy < -52 || sy > H + 52) continue;
     drawSteppedLightPatch(ctx, sx, sy, 32 + flicker, 20 + Math.floor(flicker / 2), biome.lightColor, 0.068);
     drawSteppedLightPatch(ctx, sx, sy, 16 + flicker, 11, biome.lightSecondaryColor, 0.075);
   }
   if (state.mode !== 'title') {
-    const psx = playerPos.x - camX;
-    const psy = playerPos.y - camY - 2;
+    const psx = playerScreenX;
+    const psy = playerScreenY - 2;
     drawSteppedLightPatch(ctx, psx, psy, 32, 22, biome.accentHex, 0.045);
     drawPersistentWardAura(ctx, state, psx, psy);
   }
 
-  // 3. Faint dashed orbit guide while Orbit Blades are active + walkable-tile-clipped Cinder zones
+  // 3. Faint dashed orbit guide while Orbit Blades are active + organic walkable-tile-clipped Cinder zones
   const hasOrbit = state.projectiles.find((pr) => pr.kind === 'orbit_blade');
   if (hasOrbit) {
     drawPixelRing(
       ctx,
-      playerPos.x - camX,
-      playerPos.y - camY - 5,
+      playerScreenX,
+      playerScreenY - 5,
       hasOrbit.orbitRadius,
       hasOrbit.evolved ? PALETTE.accentAmberBright : PALETTE.accentArcane,
       hasOrbit.evolved ? 0.36 : 0.24,
@@ -911,7 +1171,7 @@ export function renderFrame(
   for (let i = 0; i < state.projectiles.length; i += 1) {
     const pr = state.projectiles[i]!;
     if (pr.kind === 'cinder_zone') {
-      drawWalkableCinderZone(ctx, state, pr, camX, camY, W, H);
+      drawWalkableCinderZone(ctx, state, pr, clampedAlpha, rawCamX, rawCamY, W, H, scale);
     }
   }
 
@@ -920,16 +1180,16 @@ export function renderFrame(
 
   for (let i = 0; i < state.gems.length; i += 1) {
     const g = state.gems[i]!;
-    const gp = lerpTransform(g, alpha, true);
-    const sx = gp.x - camX;
-    const sy = gp.y - camY;
+    const gp = lerpTransform(g, clampedAlpha, false);
+    const sx = quantizeToBackingGrid(gp.x - qCamX, scale);
+    const sy = quantizeToBackingGrid(gp.y - qCamY, scale);
     if (sx < -16 || sx > W + 16 || sy < -16 || sy > H + 16) continue;
     const bob = Math.round(Math.sin(state.elapsedSec * 5.2 + g.bobOffset));
     queue.push({
       sortY: gp.y - 2,
       draw: () => {
-        drawContactShadow(ctx, sx, sy + 4, g.tier === 'vault_cluster' ? 6 : 3, 2);
-        drawAtlasSprite(ctx, atlas, g.spriteKey, 'pickup', sx, sy + bob);
+        drawContactShadow(ctx, sx, sy + 4, g.tier === 'vault_cluster' ? 6 : 3, 2, scale);
+        drawAtlasSprite(ctx, atlas, g.spriteKey, 'pickup', sx, sy + bob, { backingScale: scale });
         if (g.tier === 'vault_cluster' && (state.tick & 4) === 0) {
           ctx.fillStyle = PALETTE.textPrimary;
           ctx.fillRect(sx - 5, sy - 6 + bob, 1, 1);
@@ -941,25 +1201,25 @@ export function renderFrame(
 
   for (let i = 0; i < state.pickups.length; i += 1) {
     const item = state.pickups[i]!;
-    const ip = lerpTransform(item, alpha, true);
-    const sx = ip.x - camX;
-    const sy = ip.y - camY;
+    const ip = lerpTransform(item, clampedAlpha, false);
+    const sx = quantizeToBackingGrid(ip.x - qCamX, scale);
+    const sy = quantizeToBackingGrid(ip.y - qCamY, scale);
     if (sx < -18 || sx > W + 18 || sy < -18 || sy > H + 18) continue;
     const bob = Math.round(Math.sin(state.elapsedSec * 4.5 + item.bobOffset));
     queue.push({
       sortY: ip.y - 1,
       draw: () => {
-        drawContactShadow(ctx, sx, sy + 5, 5, 2);
-        drawAtlasSprite(ctx, atlas, item.spriteKey, 'pickup', sx, sy + bob);
+        drawContactShadow(ctx, sx, sy + 5, 5, 2, scale);
+        drawAtlasSprite(ctx, atlas, item.spriteKey, 'pickup', sx, sy + bob, { backingScale: scale });
       },
     });
   }
 
   for (let i = 0; i < state.chests.length; i += 1) {
     const chest = state.chests[i]!;
-    const cp = lerpTransform(chest, alpha, true);
-    const sx = cp.x - camX;
-    const sy = cp.y - camY;
+    const cp = lerpTransform(chest, clampedAlpha, false);
+    const sx = quantizeToBackingGrid(cp.x - qCamX, scale);
+    const sy = quantizeToBackingGrid(cp.y - qCamY, scale);
     if (sx < -24 || sx > W + 24 || sy < -24 || sy > H + 24) continue;
     const pulse = (state.tick & 8) === 0 ? 1 : 0;
     queue.push({
@@ -974,32 +1234,36 @@ export function renderFrame(
           chest.spriteKey === 'chest.arcane' ? PALETTE.accentArcane : PALETTE.accentAmberBright,
           0.18,
         );
-        drawContactShadow(ctx, sx, sy + 1, 10, 3);
-        drawAtlasSprite(ctx, atlas, chest.spriteKey, 'chest', sx, sy - pulse);
+        drawContactShadow(ctx, sx, sy + 1, 10, 3, scale);
+        drawAtlasSprite(ctx, atlas, chest.spriteKey, 'chest', sx, sy - pulse, { backingScale: scale });
       },
     });
   }
 
   for (let i = 0; i < state.props.length; i += 1) {
     const prop = state.props[i]!;
-    const sx = Math.round(prop.x - camX);
-    const sy = Math.round(prop.y - camY);
+    const sx = quantizeToBackingGrid(prop.x - qCamX, scale);
+    const sy = quantizeToBackingGrid(prop.y - qCamY, scale);
     if (sx < -36 || sx > W + 36 || sy < -36 || sy > H + 36) continue;
     queue.push({
       sortY: prop.y,
       draw: () => {
-        drawContactShadow(ctx, sx, sy + 1, prop.radius + 1, 3);
+        drawContactShadow(ctx, sx, sy + 1, prop.radius + 1, 3, scale);
         const variant: SpriteVariant = prop.hitFlashSec > 0 ? 'flash_white' : 'base';
-        drawAtlasSprite(ctx, atlas, prop.spriteKey, 'prop', sx, sy, { variant });
+        drawAtlasSprite(ctx, atlas, prop.spriteKey, 'prop', sx, sy, { variant, backingScale: scale });
       },
     });
   }
 
   for (let i = 0; i < state.enemies.length; i += 1) {
     const e = state.enemies[i]!;
-    const ep = lerpTransform(e, alpha, true);
-    const sx = ep.x - camX;
-    const sy = ep.y - camY;
+    const ep = lerpTransform(e, clampedAlpha, false);
+    const recoilX = e.prevRecoilX + (e.recoilX - e.prevRecoilX) * clampedAlpha;
+    const recoilY = e.prevRecoilY + (e.recoilY - e.prevRecoilY) * clampedAlpha;
+    const sx = quantizeToBackingGrid(ep.x - qCamX, scale);
+    const sy = quantizeToBackingGrid(ep.y - qCamY, scale);
+    const drawX = quantizeToBackingGrid(ep.x + recoilX - qCamX, scale);
+    const drawY = quantizeToBackingGrid(ep.y + recoilY - qCamY, scale);
     if (sx < -44 || sx > W + 44 || sy < -56 || sy > H + 44) continue;
     const isFrozen = e.freezeSec > 0 || state.wave.globalFreezeSec > 0;
     const bobAmp = isFrozen ? 0 : e.category === 'boss' ? 1 : 2;
@@ -1014,20 +1278,23 @@ export function renderFrame(
         } else if (e.isElite) {
           drawPixelRing(ctx, sx, sy, 13, PALETTE.accentAmber, 0.48, 1, true);
         }
-        drawContactShadow(ctx, sx, sy + 1, shadowRx, e.category === 'boss' ? 5 : 3);
+        drawContactShadow(ctx, sx, sy + 1, shadowRx, e.category === 'boss' ? 5 : 3, scale);
         const variant: SpriteVariant =
-          e.hitFlashSec > 0
-            ? e.hitFlashCrit
-              ? 'flash_crit'
-              : 'flash_white'
-            : isFrozen
-              ? 'frozen'
-              : e.isElite && e.category !== 'boss'
-                ? 'elite'
-                : 'base';
-        drawAtlasSprite(ctx, atlas, e.spriteKey, e.category as AtlasCategory, sx, sy + bob, {
+          e.hitWhiteTicks > 0
+            ? 'flash_white'
+            : e.hitFlashSec > 0
+              ? e.hitFlashCrit
+                ? 'flash_crit'
+                : 'flash_white'
+              : isFrozen
+                ? 'frozen'
+                : e.isElite && e.category !== 'boss'
+                  ? 'elite'
+                  : 'base';
+        drawAtlasSprite(ctx, atlas, e.spriteKey, e.category as AtlasCategory, drawX, drawY + bob, {
           flipX: !e.faceRight,
           variant,
+          backingScale: scale,
         });
         if (isFrozen) {
           // Crisp cyan chill crystal pips beneath & flanking frozen foes
@@ -1052,17 +1319,18 @@ export function renderFrame(
 
   if (state.mode !== 'title') {
     const hero = getHeroById(state.heroId);
-    const sx = playerPos.x - camX;
-    const sy = playerPos.y - camY;
+    const sx = playerScreenX;
+    const sy = playerScreenY;
     const bob = -Math.round(Math.abs(Math.sin(p.walkPhase)) * 1.6);
     queue.push({
       sortY: playerPos.y,
       draw: () => {
-        drawContactShadow(ctx, sx, sy + 1, 9, 3);
+        drawContactShadow(ctx, sx, sy + 1, 9, 3, scale);
         const variant: SpriteVariant = p.hitFlashSec > 0 ? 'flash_white' : 'base';
         drawAtlasSprite(ctx, atlas, hero.spriteKey, 'hero', sx, sy + bob, {
           flipX: !p.faceRight,
           variant,
+          backingScale: scale,
         });
         const bw = 22;
         const bx = sx - bw / 2;
@@ -1084,23 +1352,30 @@ export function renderFrame(
   }
 
   // 5. Crisp pixel-stepped weapon projectiles & sky strikes
+  const renderedProjectiles: (InterpolatedRenderCoord & { readonly id: number; readonly kind: ProjectileKind })[] = [];
   for (let i = 0; i < state.projectiles.length; i += 1) {
-    drawProjectile(ctx, atlas, state.projectiles[i]!, camX, camY, alpha, W, H);
+    const pr = state.projectiles[i]!;
+    const coord = drawProjectile(ctx, atlas, pr, qCamX, qCamY, clampedAlpha, W, H, scale);
+    if (renderedProjectiles.length < 24) {
+      renderedProjectiles.push(coord);
+    }
   }
 
-  // 6. Crisp pixel particles & atlas sprite burst VFX
+  // 6. Crisp interpolated pixel particles & atlas sprite burst VFX
   for (let i = 0; i < state.particles.length; i += 1) {
     const fx = state.particles[i]!;
-    const t = Math.min(1, fx.ageSec / Math.max(0.01, fx.lifetimeSec));
-    const sx = Math.round(fx.x - camX);
-    const sy = Math.round(fx.y - camY);
+    const fxp = lerpTransform(fx, clampedAlpha, false);
+    const fxAge = fx.prevAgeSec + (fx.ageSec - fx.prevAgeSec) * clampedAlpha;
+    const t = Math.min(1, Math.max(0, fxAge) / Math.max(0.01, fx.lifetimeSec));
+    const sx = quantizeToBackingGrid(fxp.x - qCamX, scale);
+    const sy = quantizeToBackingGrid(fxp.y - qCamY, scale);
     if (fx.kind === 'ring') {
       drawPixelRing(ctx, sx, sy, Math.max(4, fx.maxRadius * t), fx.color, Math.max(0, 1 - t), 2);
     } else if (fx.kind === 'sprite_burst' && fx.spriteKey) {
       if (hasSprite(atlas.manifest, fx.spriteKey, 'pickup')) {
         const prevA = ctx.globalAlpha;
         ctx.globalAlpha = t > 0.65 ? (1 - t) / 0.35 : 1;
-        drawAtlasSprite(ctx, atlas, fx.spriteKey, 'pickup', sx, sy);
+        drawAtlasSprite(ctx, atlas, fx.spriteKey, 'pickup', sx, sy, { backingScale: scale });
         ctx.globalAlpha = prevA;
       }
     } else {
@@ -1119,13 +1394,34 @@ export function renderFrame(
   ctx.fillRect(0, 0, 6, H);
   ctx.fillRect(W - 6, 0, 6, H);
 
+  const snapshot: RenderInterpolationSnapshot = {
+    tick: state.tick,
+    alpha: clampedAlpha,
+    backingScale: scale,
+    player: {
+      x: playerPos.x,
+      y: playerPos.y,
+      backingX: Math.round(playerPos.x * scale),
+      backingY: Math.round(playerPos.y * scale),
+      screenX: playerScreenX,
+      screenY: playerScreenY,
+    },
+    camera: {
+      x: focusX,
+      y: focusY,
+      backingX: Math.round(focusX * scale),
+      backingY: Math.round(focusY * scale),
+    },
+    projectiles: renderedProjectiles,
+  };
+
   if (state.mode === 'title') {
-    return;
+    return snapshot;
   }
 
-  // 8. Clamped, HUD-dodging floating damage numbers beneath crisp in-canvas pixel HUD
+  // 8. De-overlapped, HUD-dodging floating damage numbers beneath crisp integer-locked pixel HUD
   const hudTopSafe = computeHudTopSafe(state, viewport.safeTopLogical);
-  drawDamageNumbers(ctx, state, camX, camY, hudTopSafe, W, H, viewport.safeBottomLogical);
+  drawDamageNumbers(ctx, state, clampedAlpha, qCamX, qCamY, hudTopSafe, W, H, viewport.safeBottomLogical);
   drawHud(ctx, atlas, state, biome, viewport);
 
   // Brief unobtrusive controls hint at run start
@@ -1142,4 +1438,6 @@ export function renderFrame(
       alpha: fade,
     });
   }
+
+  return snapshot;
 }

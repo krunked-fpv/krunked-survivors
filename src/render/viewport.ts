@@ -90,9 +90,9 @@ export function computeAdaptiveViewport(
     cssWidth,
     cssHeight,
     isPortrait,
-    safeTopLogical: Math.round(safeTopCss * scaleToLogicalY),
-    safeBottomLogical: Math.round(safeBottomCss * scaleToLogicalY),
-    safeLeftLogical: Math.round(safeLeftCss * scaleToLogicalX),
-    safeRightLogical: Math.round(safeRightCss * scaleToLogicalX),
+    safeTopLogical: Math.ceil(safeTopCss * scaleToLogicalY),
+    safeBottomLogical: Math.ceil(safeBottomCss * scaleToLogicalY),
+    safeLeftLogical: Math.ceil(safeLeftCss * scaleToLogicalX),
+    safeRightLogical: Math.ceil(safeRightCss * scaleToLogicalX),
   };
 }

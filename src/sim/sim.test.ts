@@ -15,6 +15,7 @@ import {
   UNIT_SCALE,
   hasSprite,
   isDisallowedGrassGreenHex,
+  xpRequiredForNextLevel,
   type AtlasManifest,
   type InputSnapshot,
   type PassiveId,
@@ -22,6 +23,9 @@ import {
 } from '../contracts/index.ts';
 import {
   BIOME_ROSTER,
+  BOSS_SPEED_PARITY_MUL,
+  CAMERA_DEADBAND_PX,
+  ENEMY_SPEED_PARITY_MUL,
   HERO_ROSTER,
   STAGE_VICTORY_TIME_SEC,
   applyPerkChoice,
@@ -38,6 +42,7 @@ import {
   rollPerkOffers,
   setSimViewport,
   startRun,
+  stepCameraFollow,
   stepSim,
 } from './index.ts';
 
@@ -333,8 +338,9 @@ describe('Wave 1 deterministic simulation', () => {
 
       const reveal = openChestReveal(state, 'standard_late', 3, rng);
       assert.equal(reveal.hasEvolution, true, `expected chest to trigger evolution for ${wid}`);
-      assert.equal(reveal.rewards[0]?.isEvolution, true);
-      assert.equal(reveal.rewards[0]?.iconKey, `icon.evo.${core.evolutionId}`);
+      const lastReward = reveal.rewards[reveal.rewards.length - 1];
+      assert.equal(lastReward?.isEvolution, true, `expected ${wid} evolution to land in final climactic slot`);
+      assert.equal(lastReward?.iconKey, `icon.evo.${core.evolutionId}`);
       assert.equal(state.player.weapons[0]?.evolvedId, core.evolutionId);
       dismissChestReveal(state, rng);
     }
@@ -559,5 +565,239 @@ describe('Wave 1 deterministic simulation', () => {
         'recycled straggler',
       );
     }
+  });
+
+  it('halts full-speed heroes in 2-3 fixed sim ticks with zero exponential drift and tight camera micro-deadband', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    for (const hero of HERO_ROSTER) {
+      const rng = createSeededRng(20261);
+      const state = startRun(hero.id, rng);
+      state.enemies = [];
+      for (let i = 0; i < 12; i += 1) {
+        stepSim(state, makeInput({ moveX: 1, facingX: 1, source: 'keyboard' }), dt, rng);
+      }
+      assert.ok(state.player.vx > 55, `expected ${hero.id} at top speed`);
+      assert.ok(state.camera.x > state.camera.prevX, 'camera should track moving hero with distinct prevX/x');
+      assert.ok(state.player.x - state.camera.x < 4.5, 'camera follow lag must remain crisp and tight');
+
+      // Release input: still decelerating on tick 1, fully halted at exact 0 by tick 3
+      stepSim(state, makeInput(), dt, rng);
+      assert.ok(state.player.vx > 0, `${hero.id} should smoothly ramp down across 2-3 ticks`);
+      stepSim(state, makeInput(), dt, rng);
+      stepSim(state, makeInput(), dt, rng);
+      assert.equal(state.player.vx, 0, `${hero.id} failed to halt within 3 sim ticks`);
+      assert.equal(state.player.vy, 0, `${hero.id} residual vy drift after 3 sim ticks`);
+    }
+
+    // Camera micro-deadband absorbs tiny jitter without moving
+    const cam = { prevX: 10, prevY: 10, x: 10, y: 10 };
+    stepCameraFollow(cam, 10 + CAMERA_DEADBAND_PX * 0.8, 10, dt);
+    assert.equal(cam.x, 10);
+    assert.equal(cam.prevX, 10);
+    stepCameraFollow(cam, 10 + CAMERA_DEADBAND_PX + 2, 10, dt);
+    assert.ok(cam.x > cam.prevX, 'camera must move once player exits micro-deadband');
+  });
+
+  it('snapshots interpolation transforms for particles, damage numbers, hit-recoil, and hit-white flash', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    const rng = createSeededRng(31415);
+    const state = startRun('lantern_knight', rng);
+    state.godMode = true;
+    state.player.weapons = [];
+    grantWeaponToPlayer(state, 'frost_nova', 8);
+    grantPassiveToPlayer(state, 'prism_lens', 1);
+    openChestReveal(state, 'standard_late', 1, rng);
+    dismissChestReveal(state, rng);
+
+    const enemy = state.enemies[0]!;
+    enemy.x = 24;
+    enemy.y = 0;
+    enemy.prevX = 24;
+    enemy.prevY = 0;
+    enemy.hp = 200;
+    enemy.maxHp = 200;
+    enemy.speed = 0;
+    state.enemies = [enemy];
+
+    let sawWhiteTick = false;
+    let clearedWhiteTick = false;
+    for (let i = 0; i < 30; i += 1) {
+      stepSim(state, makeInput(), dt, rng);
+      if (enemy.hitWhiteTicks === 1) {
+        sawWhiteTick = true;
+        assert.ok(Math.hypot(enemy.recoilX, enemy.recoilY) > 0, 'expected hit-recoil impulse on strike');
+      } else if (sawWhiteTick && enemy.hitWhiteTicks === 0) {
+        clearedWhiteTick = true;
+        break;
+      }
+    }
+    assert.equal(sawWhiteTick, true, 'expected 1 full rendered tick of pure solid-white hit flash');
+    assert.equal(clearedWhiteTick, true, 'expected hitWhiteTicks to clear on the following tick');
+
+    // Absolute Zero emits both damage numeral and FROST status label strictly stacked above it
+    const frostLabel = state.damageNumbers.find((d) => d.isStatus && d.text === 'FROST');
+    const dmgNum = state.damageNumbers.find((d) => !d.isStatus && d.entityId === enemy.id);
+    assert.ok(frostLabel && dmgNum, 'expected simultaneous FROST label and shatter damage numeral');
+    assert.ok(frostLabel.y < dmgNum.y, 'FROST status label must spawn strictly above simultaneous damage numeral');
+    assert.ok(frostLabel.prevY !== frostLabel.y || dmgNum.prevY !== dmgNum.y, 'damage numbers must snapshot prevY');
+
+    // Hit-stop freezes movable entity prev/current deltas cleanly
+    state.hitStop.remainingSec = dt * 2;
+    stepSim(state, makeInput({ moveX: 1, source: 'keyboard' }), dt, rng);
+    assert.equal(state.player.prevX, state.player.x);
+    assert.equal(state.camera.prevX, state.camera.x);
+    assert.equal(enemy.prevX, enemy.x);
+    assert.equal(enemy.prevRecoilX, enemy.recoilX);
+  });
+
+  it('orders multi-item chest rewards chronologically with evolutions in the final slot(s) and never rolls base upgrades once evolved', () => {
+    const rng = createSeededRng(8080);
+    const state = startRun('lantern_knight', rng);
+    state.player.weapons = [];
+    state.player.passives = [];
+    grantWeaponToPlayer(state, 'arc_whip', 6);
+    grantPassiveToPlayer(state, 'vital_vessel', 1);
+
+    const reveal = openChestReveal(state, 'standard_late', 3, rng);
+    assert.equal(reveal.rewards.length, 3);
+    assert.equal(reveal.rewards[0]?.badge, 'LV 7');
+    assert.equal(reveal.rewards[0]?.iconKey, 'icon.weapon.arc_whip');
+    assert.equal(reveal.rewards[1]?.badge, 'LV 8');
+    assert.equal(reveal.rewards[1]?.iconKey, 'icon.weapon.arc_whip');
+    assert.equal(reveal.rewards[2]?.isEvolution, true);
+    assert.equal(reveal.rewards[2]?.badge, 'EVOLUTION!');
+    assert.equal(reveal.rewards[2]?.iconKey, 'icon.evo.crimson_lash');
+    dismissChestReveal(state, rng);
+
+    // Subsequent chests & level-up offers must NEVER roll a base arc_whip upgrade once evolved
+    const followUp = openChestReveal(state, 'standard_late', 5, rng);
+    for (const reward of followUp.rewards) {
+      assert.notEqual(reward.iconKey, 'icon.weapon.arc_whip', 'already-evolved weapon must never roll base upgrade');
+    }
+    dismissChestReveal(state, rng);
+    const offers = rollPerkOffers(state, rng);
+    for (const offer of offers) {
+      assert.equal(offer.kind === 'weapon' && offer.targetId === 'arc_whip', false);
+    }
+
+    // Two eligible evolutions in a 5-item chest both land strictly in the final 2 slots (#4 and #5)
+    const rng2 = createSeededRng(8081);
+    const st2 = startRun('lantern_knight', rng2);
+    st2.player.weapons = [];
+    st2.player.passives = [];
+    grantWeaponToPlayer(st2, 'arc_whip', 8);
+    grantWeaponToPlayer(st2, 'homing_bolt', 8);
+    grantPassiveToPlayer(st2, 'vital_vessel', 1);
+    grantPassiveToPlayer(st2, 'chrono_tome', 1);
+    const reveal5 = openChestReveal(st2, 'standard_late', 5, rng2);
+    assert.deepEqual(
+      reveal5.rewards.map((r) => r.isEvolution),
+      [false, false, false, true, true],
+    );
+
+    // Non-forced pre-evolution profile respects CHEST_JACKPOT_PROFILES.early_boss.canEvolve === false
+    const rng3 = createSeededRng(8082);
+    const st3 = startRun('lantern_knight', rng3);
+    st3.player.weapons = [];
+    st3.player.passives = [];
+    grantWeaponToPlayer(st3, 'arc_whip', 8);
+    grantPassiveToPlayer(st3, 'vital_vessel', 1);
+    const preEvo = openChestReveal(st3, 'early_boss', null, rng3);
+    assert.equal(preEvo.hasEvolution, false);
+  });
+
+  it('matches balanceOracle parity for biome scaling, weapon crit/tick/pool limits, XP curve, and Crimson Lash on-hit lifesteal', () => {
+    const dt = DISPLAY_CONTRACT.fixedTickDtSec;
+    // Early Lv.1-10 XP curve exact match
+    assert.deepEqual(
+      Array.from({ length: 10 }, (_, idx) => xpRequiredForNextLevel(idx + 1)),
+      [5, 15, 25, 35, 45, 55, 65, 75, 85, 95],
+    );
+
+    // Monotonic biome stage scaling anchored at Ashwood 1.0x
+    const [ash, ember, moor] = BIOME_ROSTER;
+    assert.ok(ash && ember && moor);
+    assert.equal(ash.stageHpMul, 1.0);
+    assert.ok(ember.stageHpMul > ash.stageHpMul && moor.stageHpMul > ember.stageHpMul);
+    assert.ok(ember.stageSpdMul > ash.stageSpdMul && moor.stageSpdMul > ember.stageSpdMul);
+    assert.ok(ember.stageKbResBonus > ash.stageKbResBonus && moor.stageKbResBonus > ember.stageKbResBonus);
+    assert.ok(ENEMY_SPEED_PARITY_MUL >= 0.85 && BOSS_SPEED_PARITY_MUL >= 0.85);
+
+    // Weapon critChance/critMultiplier & cinder_trail hitboxDelayMs match balanceOracle
+    const rng = createSeededRng(9090);
+    const state = startRun('lantern_knight', rng);
+    state.godMode = true;
+    state.enemies = [];
+    state.player.weapons = [];
+    grantWeaponToPlayer(state, 'homing_bolt', 1);
+    grantWeaponToPlayer(state, 'cinder_trail', 1);
+    for (let i = 0; i < 6; i += 1) {
+      stepSim(state, makeInput(), dt, rng);
+    }
+    const bolt = state.projectiles.find((p) => p.kind === 'homing_bolt');
+    const cinder = state.projectiles.find((p) => p.kind === 'cinder_zone');
+    assert.equal(bolt?.critChance, CORE_WEAPONS.homing_bolt.critChance);
+    assert.equal(bolt?.critMultiplier, CORE_WEAPONS.homing_bolt.critMultiplier);
+    assert.equal(cinder?.critChance, CORE_WEAPONS.cinder_trail.critChance);
+    assert.equal(cinder?.tickIntervalSec, CORE_WEAPONS.cinder_trail.levels[0]!.hitboxDelayMs / 1000);
+
+    // Crimson Lash does not heal when swinging in empty air; heals only on striking an enemy
+    const rngLife = createSeededRng(9091);
+    const stLife = startRun('lantern_knight', rngLife);
+    stLife.player.weapons = [];
+    stLife.enemies = [];
+    grantWeaponToPlayer(stLife, 'arc_whip', 8);
+    grantPassiveToPlayer(stLife, 'vital_vessel', 1);
+    openChestReveal(stLife, 'standard_late', 1, rngLife);
+    dismissChestReveal(stLife, rngLife);
+    stLife.player.hp = 60;
+    for (let i = 0; i < 15; i += 1) {
+      stepSim(stLife, makeInput(), dt, rngLife);
+    }
+    assert.equal(stLife.player.hp, 60, 'Crimson Lash must not lifesteal without hitting a target');
+
+    // Viewport-adaptive gem merge avoids treating visible portrait gems (y=240) as offscreen
+    const rngGem = createSeededRng(9092);
+    const stGem = startRun('lantern_knight', rngGem);
+    setSimViewport(stGem, 320, 692);
+    stGem.gems = [];
+    stGem.gems.push({
+      id: 1,
+      prevX: 0,
+      prevY: 240,
+      x: 0,
+      y: 240,
+      value: 5,
+      tier: 'diamond',
+      spriteKey: 'pickup.xp_amber',
+      spawnTick: 0,
+      magnetState: 'idle',
+      magnetTimerSec: 0,
+      pullSpeed: JUICE_CURVES.magnet.initialPullSpeedPxPerSec,
+      hopDirX: 0,
+      hopDirY: 0,
+      bobOffset: 0,
+    });
+    for (let i = 0; i < 210; i += 1) {
+      stGem.gems.push({
+        id: 2 + i,
+        prevX: 0,
+        prevY: 460 + i,
+        x: 0,
+        y: 460 + i,
+        value: 1,
+        tier: 'shard',
+        spriteKey: 'pickup.xp_cyan',
+        spawnTick: 1 + i,
+        magnetState: 'idle',
+        magnetTimerSec: 0,
+        pullSpeed: JUICE_CURVES.magnet.initialPullSpeedPxPerSec,
+        hopDirX: 0,
+        hopDirY: 0,
+        bobOffset: 0,
+      });
+    }
+    assert.equal(enforceFloorGemClusterMerge(stGem), true);
+    assert.ok(stGem.gems.some((g) => g.id === 1), 'onscreen portrait gem must not be merged ahead of offscreen gems');
   });
 });

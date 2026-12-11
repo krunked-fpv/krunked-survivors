@@ -6,6 +6,8 @@ import {
   PORTRAIT_BASE_WIDTH,
   computeAdaptiveViewport,
 } from './viewport.ts';
+import { layoutDamageNumbers, quantizeToBackingGrid } from './renderer.ts';
+import type { DamageNumberEntity } from '../sim/index.ts';
 
 describe('Adaptive full-bleed 1x pixel viewport math', () => {
   it('resolves 1280x720 desktop landscape to crisp 640x360 with integer scale 2', () => {
@@ -57,5 +59,60 @@ describe('Adaptive full-bleed 1x pixel viewport math', () => {
     assert.equal(retina.logicalWidth, 640);
     assert.equal(retina.logicalHeight, 360);
     assert.equal(retina.backingScale, 4);
+  });
+
+  it('rounds safe-area insets upward so iPhone Dynamic Island never clips the top XP bar', () => {
+    const vp = computeAdaptiveViewport(390, 844, 3, { top: 59, bottom: 34 });
+    assert.ok(vp.safeTopLogical >= (59 * vp.logicalHeight) / vp.cssHeight);
+    assert.ok(vp.safeBottomLogical >= (34 * vp.logicalHeight) / vp.cssHeight);
+  });
+
+  it('quantizes coordinates strictly to the integer display backing grid', () => {
+    assert.equal(quantizeToBackingGrid(10.3, 1), 10);
+    assert.equal(quantizeToBackingGrid(10.3, 2), 10.5);
+    assert.equal(quantizeToBackingGrid(10.62, 4), 10.5);
+    assert.equal(quantizeToBackingGrid(10.74, 4), 10.75);
+  });
+
+  it('stacks FROST/CRIT/CURSE status labels cleanly above simultaneous damage numerals with zero overlap', () => {
+    const mk = (id: number, text: string, tier: DamageNumberEntity['tier'], isStatus: boolean, x = 0, y = 0): DamageNumberEntity => ({
+      id,
+      entityId: 7,
+      isStatus,
+      prevX: x,
+      prevY: y,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      text,
+      tier,
+      ageSec: 0.05,
+      lifetimeSec: 0.7,
+    });
+    const entries = [
+      mk(1, '45', 'normal', false, 100, 100),
+      mk(2, 'FROST', 'frost', true, 100, 100),
+      mk(3, '90!', 'crit', false, 100, 100),
+      mk(4, 'CURSE', 'curse', true, 100, 100),
+    ];
+    const placed = layoutDamageNumbers(entries, 0.5, 0, 0, 48, 640, 360, 0);
+    assert.equal(placed.length, 4);
+    for (let i = 0; i < placed.length; i += 1) {
+      const a = placed[i]!;
+      assert.ok(a.y >= 48, `${a.text} intruded above hudTopSafe`);
+      for (let j = i + 1; j < placed.length; j += 1) {
+        const b = placed[j]!;
+        const overlap =
+          a.x < b.x + b.width &&
+          a.x + a.width > b.x &&
+          a.y < b.y + b.height &&
+          a.y + a.height > b.y;
+        assert.equal(overlap, false, `floating combat text overlap between ${a.text} and ${b.text}`);
+      }
+    }
+    const frost = placed.find((p) => p.text === 'FROST')!;
+    const num45 = placed.find((p) => p.text === '45')!;
+    assert.ok(frost.y + frost.height <= num45.y, 'FROST status label must sit above numeral 45');
   });
 });

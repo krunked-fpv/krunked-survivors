@@ -1,6 +1,8 @@
 import {
   BASE_HERO_STATS,
+  CHEST_JACKPOT_PROFILES,
   CORE_WEAPONS,
+  DESTRUCTIBLE_SPAWN_ORACLE,
   EVOLVED_WEAPONS,
   JUICE_CURVES,
   PALETTE,
@@ -17,6 +19,7 @@ import {
   type ChestProfileId,
   type EnemyArchetype,
   type InputSnapshot,
+  type InterpolatedTransform,
   type PassiveId,
   type SeededRng,
   type WeaponId,
@@ -60,6 +63,74 @@ const ALL_PASSIVE_IDS: readonly PassiveId[] = Object.keys(PASSIVE_RELICS) as Pas
  * (`720s`) runtime cap while keeping frozen `UNIT_SCALE.stageTimeLimitSec` intact.
  */
 export const STAGE_VICTORY_TIME_SEC = Math.min(UNIT_SCALE.stageTimeLimitSec, 660);
+
+/** Linear player movement response multipliers anchored to 60 Hz fixed ticks. */
+export const PLAYER_ACCEL_RATE_MUL = 26;
+export const PLAYER_REVERSE_ACCEL_MUL = 1.75;
+/** Full-speed halt completes in ~2.5 fixed ticks (<= 3 ticks), eliminating exponential drift. */
+export const PLAYER_STOP_DECEL_MUL = 24;
+
+/** Tight camera follow snap with micro-deadband (logical px) to eliminate idle micro-jitter. */
+export const CAMERA_DEADBAND_PX = 1.25;
+export const CAMERA_FOLLOW_SNAP_RATE = 30;
+
+/** Stage 1 base speed parity factors against `WAVE_TIMELINE` logical px/s. */
+export const ENEMY_SPEED_PARITY_MUL = 0.88;
+export const BOSS_SPEED_PARITY_MUL = 0.85;
+
+/** Fixed-step camera follow helper snapping pre-tick transform before advancing. */
+export function stepCameraFollow(
+  camera: InterpolatedTransform,
+  targetX: number,
+  targetY: number,
+  dtSec: number,
+): void {
+  snapshotPrevTransform(camera);
+  const dx = targetX - camera.x;
+  const dy = targetY - camera.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= CAMERA_DEADBAND_PX) {
+    return;
+  }
+  const excess = dist - CAMERA_DEADBAND_PX;
+  if (excess < 0.08) {
+    const snap = excess / dist;
+    camera.x += dx * snap;
+    camera.y += dy * snap;
+    return;
+  }
+  const blend = 1 - Math.exp(-CAMERA_FOLLOW_SNAP_RATE * dtSec);
+  const step = excess * blend;
+  camera.x += (dx / dist) * step;
+  camera.y += (dy / dist) * step;
+}
+
+const MAX_KNOCKBACK_SPEED_PX =
+  JUICE_CURVES.knockback.maxDisplacementLogicalPx * JUICE_CURVES.knockback.decayRatePerSec;
+const RECOIL_DECAY_PER_SEC = 48;
+
+function snapshotAllMovableTransforms(state: SimState): void {
+  snapshotPrevTransform(state.player);
+  snapshotPrevTransform(state.camera);
+  for (let i = 0; i < state.enemies.length; i += 1) {
+    const e = state.enemies[i]!;
+    snapshotPrevTransform(e);
+    e.prevRecoilX = e.recoilX;
+    e.prevRecoilY = e.recoilY;
+  }
+  for (let i = 0; i < state.projectiles.length; i += 1) {
+    snapshotPrevTransform(state.projectiles[i]!);
+  }
+  for (let i = 0; i < state.gems.length; i += 1) {
+    snapshotPrevTransform(state.gems[i]!);
+  }
+  for (let i = 0; i < state.pickups.length; i += 1) {
+    snapshotPrevTransform(state.pickups[i]!);
+  }
+  for (let i = 0; i < state.chests.length; i += 1) {
+    snapshotPrevTransform(state.chests[i]!);
+  }
+}
 
 /** Updates the logical viewport bounds used for aspect-adaptive offscreen spawning. */
 export function setSimViewport(state: SimState, logicalWidth: number, logicalHeight: number): void {
@@ -254,20 +325,40 @@ function pushDamageNumber(
   text: string,
   tier: DamageNumberTier,
   rng: SeededRng,
+  entityId = 0,
+  isStatus = false,
 ): void {
   if (state.damageNumbers.length >= MAX_DAMAGE_NUMBERS) {
     state.damageNumbers.shift();
   }
+  let sameEntityStack = 0;
+  if (entityId > 0) {
+    for (let i = state.damageNumbers.length - 1; i >= 0; i -= 1) {
+      const existing = state.damageNumbers[i]!;
+      if (existing.entityId === entityId && existing.isStatus === isStatus && existing.ageSec < 0.34) {
+        sameEntityStack += 1;
+      }
+    }
+  }
+  const staggerX = sameEntityStack > 0 ? (sameEntityStack % 2 === 1 ? -1 : 1) * (4 + Math.min(2, sameEntityStack) * 2) : 0;
+  const jitterX = (rng.nextFloat() * 2 - 1) * (isStatus ? 2.5 : 4.5);
+  const spawnX = x + jitterX + staggerX;
+  // Keep status callouts (FROST, CRIT, CURSE, etc.) elevated vertically above simultaneous damage numerals
+  const spawnY = y - (isStatus ? 22 : 10) - sameEntityStack * 9;
   state.damageNumbers.push({
     id: allocId(state),
-    x: x + (rng.nextFloat() * 2 - 1) * 5,
-    y: y - 10,
-    vx: (rng.nextFloat() * 2 - 1) * 14,
-    vy: tier === 'crit' ? -52 : -36,
+    entityId,
+    isStatus,
+    prevX: spawnX,
+    prevY: spawnY,
+    x: spawnX,
+    y: spawnY,
+    vx: isStatus ? (rng.nextFloat() * 2 - 1) * 6 : (rng.nextFloat() * 2 - 1) * 14,
+    vy: isStatus ? -26 : tier === 'crit' ? -52 : -36,
     text,
     tier,
     ageSec: 0,
-    lifetimeSec: tier === 'crit' ? 0.78 : 0.62,
+    lifetimeSec: isStatus ? 0.68 : tier === 'crit' ? 0.78 : 0.62,
   });
 }
 
@@ -290,12 +381,15 @@ function pushPixelBurst(
     const spd = speedMin + rng.nextFloat() * (speedMax - speedMin);
     const color = colors[i % colors.length] ?? PALETTE.textPrimary;
     state.particles.push({
+      prevX: x,
+      prevY: y,
       x,
       y,
       vx: Math.cos(ang) * spd,
       vy: Math.sin(ang) * spd - 10,
       size: rng.nextFloat() < 0.45 ? 2 : 1,
       color,
+      prevAgeSec: 0,
       ageSec: 0,
       lifetimeSec: lifetimeSec * (0.75 + rng.nextFloat() * 0.45),
       kind: 'pixel',
@@ -371,7 +465,7 @@ export function spawnChestAt(
   rng: SeededRng,
 ): void {
   const previewCount = forcedCount ?? 1;
-  const canEvolve = profileId === 'tutorial_m01' || profileId === 'mid_elite' || profileId === 'standard_late';
+  const canEvolve = CHEST_JACKPOT_PROFILES[profileId].canEvolve;
   state.chests.push({
     id: allocId(state),
     prevX: x,
@@ -430,9 +524,10 @@ function spawnEnemyAt(
     isElite = true;
   }
 
-  const baseHp = Math.max(5, wave.avgBaseHpPoints || 8);
-  const maxHp = Math.max(5, Math.round(baseHp * hpMul));
+  const baseHp = Math.max(3, Math.round(wave.avgBaseHpPoints || 5));
+  const maxHp = Math.max(3, Math.round(baseHp * hpMul * biome.stageHpMul));
   const baseSpd = wave.logicalSpeedPxPerSec > 0 ? wave.logicalSpeedPxPerSec : 46;
+  const kbRes = Math.max(0, Math.min(1, wave.knockbackResistance + biome.stageKbResBonus));
   const enemy: EnemyEntity = {
     id: allocId(state),
     prevX: x,
@@ -447,16 +542,21 @@ function spawnEnemyAt(
     radius,
     hp: maxHp,
     maxHp,
-    speed: baseSpd * spdMul * 0.72,
+    speed: baseSpd * spdMul * biome.stageSpdMul * ENEMY_SPEED_PARITY_MUL,
     contactDamage: Math.max(4, Math.round(wave.contactDamage || 5)),
-    knockbackRes: wave.knockbackResistance,
+    knockbackRes: kbRes,
     xpReward: Math.max(1, Math.round(wave.avgXpReward || 1)),
     chestProfile: null,
     kbVx: 0,
     kbVy: 0,
+    prevRecoilX: 0,
+    prevRecoilY: 0,
+    recoilX: 0,
+    recoilY: 0,
     faceRight: state.player.x >= x,
     hitFlashSec: 0,
     hitFlashCrit: false,
+    hitWhiteTicks: 0,
     freezeSec: 0,
     walkPhase: rng.nextFloat() * Math.PI * 2,
   };
@@ -530,7 +630,8 @@ export function spawnBossEntity(
     radius = 18;
   }
 
-  const maxHp = computeEnemyHp(baseHpUnits, state.player.level, scalesWithPlayerLevel);
+  const maxHp = computeEnemyHp(baseHpUnits, state.player.level, scalesWithPlayerLevel, biome.stageHpMul);
+  const clampedKbRes = Math.max(0, Math.min(1, knockbackRes + biome.stageKbResBonus));
   const boss: EnemyEntity = {
     id: allocId(state),
     prevX: x,
@@ -545,16 +646,21 @@ export function spawnBossEntity(
     radius,
     hp: maxHp,
     maxHp,
-    speed: Math.max(24, speedPx * 0.68),
+    speed: Math.max(24, speedPx * biome.stageSpdMul * BOSS_SPEED_PARITY_MUL),
     contactDamage,
-    knockbackRes,
+    knockbackRes: clampedKbRes,
     xpReward,
     chestProfile: chestProfile ?? 'standard_late',
     kbVx: 0,
     kbVy: 0,
+    prevRecoilX: 0,
+    prevRecoilY: 0,
+    recoilX: 0,
+    recoilY: 0,
     faceRight: state.player.x >= x,
     hitFlashSec: 0,
     hitFlashCrit: false,
+    hitWhiteTicks: 0,
     freezeSec: 0,
     walkPhase: 0,
   };
@@ -606,13 +712,18 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
     }
     if (prop.emitsFire && state.particles.length < MAX_PARTICLES - 12) {
       if ((state.tick + prop.id * 7) % 16 === 0) {
+        const fx = prop.x + (rng.nextFloat() * 2 - 1) * 3;
+        const fy = prop.y - (prop.spriteKey === 'prop.lamppost' ? 23 : 17);
         state.particles.push({
-          x: prop.x + (rng.nextFloat() * 2 - 1) * 3,
-          y: prop.y - (prop.spriteKey === 'prop.lamppost' ? 23 : 17),
+          prevX: fx,
+          prevY: fy,
+          x: fx,
+          y: fy,
           vx: (rng.nextFloat() * 2 - 1) * 6,
           vy: -12 - rng.nextFloat() * 10,
           size: 1,
           color: rng.nextFloat() < 0.55 ? biome.lightSecondaryColor : biome.lightColor,
+          prevAgeSec: 0,
           ageSec: 0,
           lifetimeSec: 0.45,
           kind: 'pixel',
@@ -625,8 +736,8 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
 
   state.wave.propSpawnTimerSec -= dtSec;
   if (state.wave.propSpawnTimerSec <= 0) {
-    state.wave.propSpawnTimerSec = 1.6;
-    if (breakableCount < 12) {
+    state.wave.propSpawnTimerSec = DESTRUCTIBLE_SPAWN_ORACLE.intervalMs / 1000;
+    if (breakableCount < DESTRUCTIBLE_SPAWN_ORACLE.maxActive) {
       const ang = rng.nextFloat() * Math.PI * 2;
       const dist = 260 + rng.nextFloat() * 120;
       const nx = Math.round(px + Math.cos(ang) * dist);
@@ -905,8 +1016,10 @@ export function applyPerkChoice(state: SimState, index: number, rng: SeededRng):
     const wid = offer.targetId as WeaponId;
     const owned = p.weapons.find((w) => w.weaponId === wid);
     if (owned) {
-      owned.level = Math.min(8, owned.level + 1);
-      owned.cooldownSec = Math.min(owned.cooldownSec, 0.15);
+      if (!owned.evolvedId) {
+        owned.level = Math.min(8, owned.level + 1);
+        owned.cooldownSec = Math.min(owned.cooldownSec, 0.15);
+      }
     } else if (p.weapons.length < BASE_HERO_STATS.maxWeaponSlots) {
       p.weapons.push(createInitialWeaponSlot(wid));
     }
@@ -954,28 +1067,34 @@ export function openChestReveal(
   rng: SeededRng,
 ): ChestRevealState {
   const count = forcedCount ?? resolveChestItemCount(rng.nextFloat(), profileId, state.player.luckMul);
-  const canEvolve = forcedCount !== null || profileId === 'tutorial_m01' || profileId === 'mid_elite' || profileId === 'standard_late';
+  const canEvolve = forcedCount !== null || CHEST_JACKPOT_PROFILES[profileId].canEvolve;
   const rewards: ChestRewardEntry[] = [];
+  const evolvedThisChest = new Set<WeaponId>();
   let totalGold = 0;
+
+  const findEligibleEvolutions = (): WeaponSlotState[] => {
+    if (!canEvolve) return [];
+    const p = state.player;
+    return p.weapons.filter((slot) => {
+      if (slot.evolvedId !== null || slot.level < 8) {
+        return false;
+      }
+      const core = CORE_WEAPONS[slot.weaponId];
+      return p.passives.some((pas) => pas.passiveId === core.pairedPassiveId);
+    });
+  };
 
   const biome = getBiomeById(state.biomeId);
   for (let i = 0; i < count; i += 1) {
     const goldBonus = 15 + rng.nextInt(5, 22) * (count === 5 ? 2 : 1);
     totalGold += goldBonus;
     const p = state.player;
+    const remainingSlots = count - i;
+    const eligibleEvos = findEligibleEvolutions();
 
-    // Evolution check when a weapon is Lv8 and its paired passive is held
-    const evoCandidate = canEvolve
-      ? p.weapons.find((slot) => {
-          if (slot.evolvedId || slot.level < 8) {
-            return false;
-          }
-          const core = CORE_WEAPONS[slot.weaponId];
-          return p.passives.some((pas) => pas.passiveId === core.pairedPassiveId);
-        })
-      : undefined;
-
-    if (evoCandidate) {
+    // Reserve climactic final slot(s) for Weapon Evolutions so base upgrades (e.g. Lv 6 -> 7 -> 8) land chronologically first
+    if (eligibleEvos.length > 0 && remainingSlots <= eligibleEvos.length) {
+      const evoCandidate = eligibleEvos[0]!;
       const core = CORE_WEAPONS[evoCandidate.weaponId];
       const passive = PASSIVE_RELICS[core.pairedPassiveId];
       const evo = EVOLVED_WEAPONS[core.evolutionId];
@@ -983,7 +1102,8 @@ export function openChestReveal(
       evoCandidate.level = 1;
       evoCandidate.cooldownSec = 0.05;
       evoCandidate.orbitActiveSec = 0;
-      rewards.unshift({
+      evolvedThisChest.add(evoCandidate.weaponId);
+      rewards.push({
         title: evo.name,
         subtitle: `EVOLVED FROM ${core.name.toUpperCase()}`,
         iconKey: `icon.evo.${evo.id}`,
@@ -997,21 +1117,16 @@ export function openChestReveal(
       continue;
     }
 
-    const upgradeWeapon = p.weapons.find((w) => w.level < 8);
-    if (upgradeWeapon) {
-      upgradeWeapon.level += 1;
-      const label = upgradeWeapon.evolvedId
-        ? EVOLVED_WEAPONS[upgradeWeapon.evolvedId].name
-        : CORE_WEAPONS[upgradeWeapon.weaponId].name;
-      const iconKey = upgradeWeapon.evolvedId
-        ? `icon.evo.${upgradeWeapon.evolvedId}`
-        : `icon.weapon.${upgradeWeapon.weaponId}`;
+    // Upgrade non-evolved base weapons strictly before evolved mastery; never roll base upgrades for an evolved weapon
+    const upgradeBaseWeapon = p.weapons.find((w) => w.evolvedId === null && w.level < 8);
+    if (upgradeBaseWeapon) {
+      upgradeBaseWeapon.level += 1;
       rewards.push({
-        title: label,
-        subtitle: `UPGRADED TO LV ${upgradeWeapon.level}`,
-        iconKey,
-        badge: upgradeWeapon.evolvedId ? `EVO ${upgradeWeapon.level}` : `LV ${upgradeWeapon.level}`,
-        accentHex: upgradeWeapon.evolvedId ? PALETTE.accentAmberBright : PALETTE.accentAmber,
+        title: CORE_WEAPONS[upgradeBaseWeapon.weaponId].name,
+        subtitle: `UPGRADED TO LV ${upgradeBaseWeapon.level}`,
+        iconKey: `icon.weapon.${upgradeBaseWeapon.weaponId}`,
+        badge: `LV ${upgradeBaseWeapon.level}`,
+        accentHex: PALETTE.accentAmber,
         goldBonus,
         isEvolution: false,
         evolutionFormula: null,
@@ -1030,6 +1145,24 @@ export function openChestReveal(
         iconKey: `icon.passive.${upgradePassive.passiveId}`,
         badge: `LV ${upgradePassive.level}`,
         accentHex: PALETTE.accentArcane,
+        goldBonus,
+        isEvolution: false,
+        evolutionFormula: null,
+      });
+      continue;
+    }
+
+    const upgradeEvolvedWeapon = p.weapons.find(
+      (w) => w.evolvedId !== null && !evolvedThisChest.has(w.weaponId) && w.level < 8,
+    );
+    if (upgradeEvolvedWeapon && upgradeEvolvedWeapon.evolvedId) {
+      upgradeEvolvedWeapon.level += 1;
+      rewards.push({
+        title: EVOLVED_WEAPONS[upgradeEvolvedWeapon.evolvedId].name,
+        subtitle: `EVOLVED MASTERY LV ${upgradeEvolvedWeapon.level}`,
+        iconKey: `icon.evo.${upgradeEvolvedWeapon.evolvedId}`,
+        badge: `EVO ${upgradeEvolvedWeapon.level}`,
+        accentHex: PALETTE.accentAmberBright,
         goldBonus,
         isEvolution: false,
         evolutionFormula: null,
@@ -1095,12 +1228,15 @@ export function openChestReveal(
     rng,
   );
   state.particles.push({
+    prevX: state.player.x,
+    prevY: state.player.y - 14,
     x: state.player.x,
     y: state.player.y - 14,
     vx: 0,
     vy: -8,
     size: 20,
     color: PALETTE.accentAmberBright,
+    prevAgeSec: 0,
     ageSec: 0,
     lifetimeSec: 0.48,
     kind: 'sprite_burst',
@@ -1109,12 +1245,15 @@ export function openChestReveal(
   });
   if (count >= 3 || hasEvolution) {
     state.particles.push({
+      prevX: state.player.x - 16,
+      prevY: state.player.y - 10,
       x: state.player.x - 16,
       y: state.player.y - 10,
       vx: -18,
       vy: -22,
       size: 20,
       color: PALETTE.accentAmber,
+      prevAgeSec: 0,
       ageSec: 0,
       lifetimeSec: 0.55,
       kind: 'sprite_burst',
@@ -1122,12 +1261,15 @@ export function openChestReveal(
       maxRadius: 24,
     });
     state.particles.push({
+      prevX: state.player.x + 16,
+      prevY: state.player.y - 10,
       x: state.player.x + 16,
       y: state.player.y - 10,
       vx: 18,
       vy: -22,
       size: 20,
       color: PALETTE.accentAmber,
+      prevAgeSec: 0,
       ageSec: 0,
       lifetimeSec: 0.55,
       kind: 'sprite_burst',
@@ -1179,8 +1321,8 @@ export function enforceFloorGemClusterMerge(state: SimState): boolean {
   }
   const px = state.player.x;
   const py = state.player.y;
-  const halfW = 334;
-  const halfH = 194;
+  const halfW = Math.max(160, state.viewWidth * 0.5) + 14;
+  const halfH = Math.max(180, state.viewHeight * 0.5) + 14;
 
   const candidates: XpGemEntity[] = [];
   for (let i = 0; i < state.gems.length; i += 1) {
@@ -1267,13 +1409,24 @@ const combatHooks: WeaponCombatHooks = {
 
     enemy.hp -= finalDmg;
     enemy.hitFlashCrit = isCrit;
+    // Set to 2 so stepEnemies (which runs later this same tick) leaves 1 full rendered tick of pure solid white
+    enemy.hitWhiteTicks = 2;
     enemy.hitFlashSec = (isCrit ? JUICE_CURVES.hitFlash.heavyCritMs : JUICE_CURVES.hitFlash.standardMs) / 1000;
 
     const kbFactor = Math.max(0, 1 - enemy.knockbackRes);
     if (kbFactor > 0 && kbStrength > 0) {
       enemy.kbVx += kbX * kbStrength * kbFactor;
       enemy.kbVy += kbY * kbStrength * kbFactor;
+      const kbSpeed = Math.hypot(enemy.kbVx, enemy.kbVy);
+      if (kbSpeed > MAX_KNOCKBACK_SPEED_PX) {
+        const clampScale = MAX_KNOCKBACK_SPEED_PX / kbSpeed;
+        enemy.kbVx *= clampScale;
+        enemy.kbVy *= clampScale;
+      }
     }
+    const recoilMag = enemy.category === 'boss' ? 0.8 : isCrit ? 2.4 : 1.5;
+    enemy.recoilX = Math.max(-3.5, Math.min(3.5, enemy.recoilX + kbX * recoilMag));
+    enemy.recoilY = Math.max(-3.5, Math.min(3.5, enemy.recoilY + kbY * recoilMag));
 
     const tier: DamageNumberTier =
       freezeSec > 0 && !isCrit
@@ -1285,9 +1438,24 @@ const combatHooks: WeaponCombatHooks = {
             : 'normal';
 
     if (finalDmg > 0) {
-      pushDamageNumber(state, enemy.x, enemy.y - enemy.radius, isCrit ? `${finalDmg}!` : `${finalDmg}`, tier, rng);
-    } else if (freezeSec > 0) {
-      pushDamageNumber(state, enemy.x, enemy.y - enemy.radius, 'FROST', 'frost', rng);
+      pushDamageNumber(
+        state,
+        enemy.x,
+        enemy.y - enemy.radius,
+        isCrit ? `${finalDmg}!` : `${finalDmg}`,
+        tier,
+        rng,
+        enemy.id,
+        false,
+      );
+    }
+    if (freezeSec > 0) {
+      const hasRecentFrost = state.damageNumbers.some(
+        (dn) => dn.entityId === enemy.id && dn.isStatus && dn.text === 'FROST' && dn.ageSec < 0.36,
+      );
+      if (!hasRecentFrost) {
+        pushDamageNumber(state, enemy.x, enemy.y - enemy.radius, 'FROST', 'frost', rng, enemy.id, true);
+      }
     }
 
     pushPixelBurst(
@@ -1322,12 +1490,15 @@ const combatHooks: WeaponCombatHooks = {
         state.screenShakeSec = 0.28;
         state.screenShakeMag = 3;
         state.particles.push({
+          prevX: enemy.x,
+          prevY: enemy.y - 16,
           x: enemy.x,
           y: enemy.y - 16,
           vx: 0,
           vy: 0,
           size: 20,
           color: PALETTE.accentAmberBright,
+          prevAgeSec: 0,
           ageSec: 0,
           lifetimeSec: 0.35,
           kind: 'sprite_burst',
@@ -1422,6 +1593,10 @@ const combatHooks: WeaponCombatHooks = {
       }
       state.damageNumbers.push({
         id: allocId(state),
+        entityId: -1,
+        isStatus: false,
+        prevX: p.x,
+        prevY: p.y - 18,
         x: p.x,
         y: p.y - 18,
         vx: 0,
@@ -1468,8 +1643,13 @@ function triggerMinuteMilestones(state: SimState, minute: number, rng: SeededRng
         spawnEnemyOffscreen(state, arch, ang, 12, rng);
       }
     } else if (ev.kind === 'swarm_rush') {
-      state.wave.rushRemaining = Math.min(36, state.wave.rushRemaining + 10);
-      state.wave.rushTimerSec = 0.2;
+      const shouldFire = ev.chancePct <= 0 || ev.chancePct >= 100 || rng.nextFloat() * 100 < ev.chancePct;
+      if (shouldFire) {
+        const rushCount = Math.max(8, Math.min(28, (ev.repeat + 1) * 6));
+        const cadenceSec = Math.max(0.08, Math.min(0.35, (ev.delayMs || 3500) / 25000));
+        state.wave.rushRemaining = Math.min(96, state.wave.rushRemaining + rushCount);
+        state.wave.rushTimerSec = cadenceSec;
+      }
     }
   }
 }
@@ -1503,7 +1683,12 @@ function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
     const baseInterval = Math.max(0.1, wave.spawnIntervalMs / 1000);
     state.wave.spawnTimerSec = state.enemies.length < wave.minActiveCap ? baseInterval * 0.55 : baseInterval;
     if (state.enemies.length < Math.min(wave.maxActiveCap, UNIT_SCALE.globalActiveEnemyCap)) {
-      const batch = state.enemies.length < wave.minActiveCap ? 2 : 1;
+      const batch =
+        wave.minActiveCap >= 100 && state.enemies.length < wave.minActiveCap * 0.6
+          ? 3
+          : state.enemies.length < wave.minActiveCap
+            ? 2
+            : 1;
       for (let b = 0; b < batch && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; b += 1) {
         const arch = mix[rng.nextInt(0, mix.length)]!;
         const ang = rng.nextFloat() * Math.PI * 2;
@@ -1525,6 +1710,18 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
       continue;
     }
     snapshotPrevTransform(e);
+    e.prevRecoilX = e.recoilX;
+    e.prevRecoilY = e.recoilY;
+    const recoilMag = Math.hypot(e.recoilX, e.recoilY);
+    if (recoilMag > 0) {
+      const nextMag = Math.max(0, recoilMag - RECOIL_DECAY_PER_SEC * dtSec);
+      const scale = nextMag / recoilMag;
+      e.recoilX *= scale;
+      e.recoilY *= scale;
+    }
+    if (e.hitWhiteTicks > 0) {
+      e.hitWhiteTicks -= 1;
+    }
     if (e.hitFlashSec > 0) {
       e.hitFlashSec = Math.max(0, e.hitFlashSec - dtSec);
     }
@@ -1770,13 +1967,14 @@ function stepCosmetics(state: SimState, dtSec: number): void {
   const keepDmg = [];
   for (let i = 0; i < state.damageNumbers.length; i += 1) {
     const n = state.damageNumbers[i]!;
+    snapshotPrevTransform(n);
     n.ageSec += dtSec;
     if (n.ageSec >= n.lifetimeSec) {
       continue;
     }
     n.x += n.vx * dtSec;
     n.y += n.vy * dtSec;
-    n.vy += 88 * dtSec;
+    n.vy += (n.isStatus ? 34 : 88) * dtSec;
     n.vx *= 0.94;
     keepDmg.push(n);
   }
@@ -1785,6 +1983,8 @@ function stepCosmetics(state: SimState, dtSec: number): void {
   const keepFx = [];
   for (let i = 0; i < state.particles.length; i += 1) {
     const fx = state.particles[i]!;
+    snapshotPrevTransform(fx);
+    fx.prevAgeSec = fx.ageSec;
     fx.ageSec += dtSec;
     if (fx.ageSec >= fx.lifetimeSec) {
       continue;
@@ -1913,6 +2113,7 @@ export function createInitialState(
     screenShakeMag: 0,
     bannerText: '',
     bannerTimerSec: 0,
+    camera: { prevX: 0, prevY: 0, x: 0, y: 0 },
     player: createPlayer(heroId),
     enemies: [],
     projectiles: [],
@@ -2121,7 +2322,7 @@ export function stepSim(
   }
   if (hs.remainingSec > 0) {
     hs.remainingSec = Math.max(0, hs.remainingSec - dtSec);
-    snapshotPrevTransform(state.player);
+    snapshotAllMovableTransforms(state);
     stepCosmetics(state, dtSec * 0.35);
     state.rngState = rng.getState();
     state.lastStateHash = computeStateHash(state);
@@ -2133,7 +2334,7 @@ export function stepSim(
     state.wave.globalFreezeSec = Math.max(0, state.wave.globalFreezeSec - dtSec);
   }
 
-  // Player movement with snappy accel and crisp stop traction (zero ice-skating drift)
+  // Linear arcade acceleration and 2-3 sim-tick stop traction (zero exponential ice-skating drift)
   const p = state.player;
   snapshotPrevTransform(p);
   const topSpeed = BASE_HERO_STATS.moveSpeedLogicalPxPerSec * p.moveSpeedMul;
@@ -2143,13 +2344,31 @@ export function stepSim(
   const targetVx = clampedX * topSpeed;
   const targetVy = clampedY * topSpeed;
   const hasMove = moveMag > 0.01;
-  const response = hasMove ? 22 : 28;
-  const blend = 1 - Math.exp(-response * dtSec);
-  p.vx += (targetVx - p.vx) * blend;
-  p.vy += (targetVy - p.vy) * blend;
-  if (!hasMove && Math.hypot(p.vx, p.vy) < 1.2) {
-    p.vx = 0;
-    p.vy = 0;
+  if (hasMove) {
+    const dvx = targetVx - p.vx;
+    const dvy = targetVy - p.vy;
+    const dvMag = Math.hypot(dvx, dvy);
+    const reversing = p.vx * targetVx + p.vy * targetVy < 0;
+    const maxDelta = topSpeed * PLAYER_ACCEL_RATE_MUL * (reversing ? PLAYER_REVERSE_ACCEL_MUL : 1) * dtSec;
+    if (dvMag <= maxDelta || dvMag === 0) {
+      p.vx = targetVx;
+      p.vy = targetVy;
+    } else {
+      const ratio = maxDelta / dvMag;
+      p.vx += dvx * ratio;
+      p.vy += dvy * ratio;
+    }
+  } else {
+    const curMag = Math.hypot(p.vx, p.vy);
+    const maxStop = topSpeed * PLAYER_STOP_DECEL_MUL * dtSec;
+    if (curMag <= maxStop || curMag === 0) {
+      p.vx = 0;
+      p.vy = 0;
+    } else {
+      const keep = (curMag - maxStop) / curMag;
+      p.vx *= keep;
+      p.vy *= keep;
+    }
   }
   p.x += p.vx * dtSec;
   p.y += p.vy * dtSec;
@@ -2168,16 +2387,22 @@ export function stepSim(
     p.walkPhase += dtSec * 12.2 * (curSpeed / Math.max(1, topSpeed));
     p.dustTimerSec -= dtSec;
     if (p.dustTimerSec <= 0 && state.particles.length < MAX_PARTICLES) {
-      p.dustTimerSec = 0.13;
+      p.dustTimerSec = 0.12;
+      const trailX = curSpeed > 0 ? -(p.vx / curSpeed) * 3 : 0;
+      const dx = p.x + trailX + (rng.nextFloat() * 2 - 1) * 2.5;
+      const dy = p.y + (rng.nextFloat() - 0.3) * 1.5;
       state.particles.push({
-        x: p.x + (rng.nextFloat() * 2 - 1) * 3,
-        y: p.y + 1,
-        vx: -p.vx * 0.16 + (rng.nextFloat() - 0.5) * 8,
-        vy: -5 - rng.nextFloat() * 6,
-        size: rng.nextFloat() < 0.65 ? 1 : 2,
-        color: PALETTE.textMuted,
+        prevX: dx,
+        prevY: dy,
+        x: dx,
+        y: dy,
+        vx: -p.vx * 0.14 + (rng.nextFloat() - 0.5) * 7,
+        vy: -4 - rng.nextFloat() * 5,
+        size: rng.nextFloat() < 0.68 ? 1 : 2,
+        color: rng.nextFloat() < 0.65 ? PALETTE.textMuted : PALETTE.borderSubtle,
+        prevAgeSec: 0,
         ageSec: 0,
-        lifetimeSec: 0.28,
+        lifetimeSec: 0.25,
         kind: 'pixel',
         spriteKey: null,
         maxRadius: 0,
@@ -2202,6 +2427,8 @@ export function stepSim(
       p.y = prop.y + (dy / d) * minDist;
     }
   }
+
+  stepCameraFollow(state.camera, p.x, p.y, dtSec);
 
   if (p.invulnSec > 0) p.invulnSec = Math.max(0, p.invulnSec - dtSec);
   if (p.hitFlashSec > 0) p.hitFlashSec = Math.max(0, p.hitFlashSec - dtSec);

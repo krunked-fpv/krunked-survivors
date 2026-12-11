@@ -105,9 +105,14 @@ export interface EnemyEntity extends InterpolatedTransform {
   chestProfile: ChestProfileId | null;
   kbVx: number;
   kbVy: number;
+  prevRecoilX: number;
+  prevRecoilY: number;
+  recoilX: number;
+  recoilY: number;
   faceRight: boolean;
   hitFlashSec: number;
   hitFlashCrit: boolean;
+  hitWhiteTicks: number;
   freezeSec: number;
   walkPhase: number;
 }
@@ -200,10 +205,10 @@ export interface WorldPropEntity {
   sizePx: 16 | 32;
 }
 
-export interface DamageNumberEntity {
+export interface DamageNumberEntity extends InterpolatedTransform {
   id: number;
-  x: number;
-  y: number;
+  entityId: number;
+  isStatus: boolean;
   vx: number;
   vy: number;
   text: string;
@@ -212,13 +217,12 @@ export interface DamageNumberEntity {
   lifetimeSec: number;
 }
 
-export interface VfxParticleEntity {
-  x: number;
-  y: number;
+export interface VfxParticleEntity extends InterpolatedTransform {
   vx: number;
   vy: number;
   size: number;
   color: string;
+  prevAgeSec: number;
   ageSec: number;
   lifetimeSec: number;
   kind: 'pixel' | 'ring' | 'sprite_burst';
@@ -296,6 +300,7 @@ export interface SimState {
   screenShakeMag: number;
   bannerText: string;
   bannerTimerSec: number;
+  camera: InterpolatedTransform;
   player: PlayerState;
   enemies: EnemyEntity[];
   projectiles: ProjectileEntity[];

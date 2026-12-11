@@ -300,6 +300,8 @@ export interface DrawSpriteOptions {
   readonly flipX?: boolean;
   readonly variant?: SpriteVariant;
   readonly quarterTurns?: 0 | 1 | 2 | 3;
+  /** Integer backing-store scale multiplier for zero-mixel sub-tick alignment. */
+  readonly backingScale?: number;
 }
 
 /**
@@ -324,8 +326,9 @@ export function drawAtlasSprite(
   }
   const entry = atlas.manifest.sprites[key]!;
   const { x: sx, y: sy, w, h } = entry.frame;
-  const rx = Math.round(x);
-  const ry = Math.round(y);
+  const q = options.backingScale && options.backingScale > 1 ? Math.round(options.backingScale) : 1;
+  const rx = Math.round(x * q) / q;
+  const ry = Math.round(y * q) / q;
   const ox = Math.round(w * entry.anchorX);
   const oy = Math.round(h * entry.anchorY);
   const turns = options.quarterTurns ?? 0;

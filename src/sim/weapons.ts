@@ -5,7 +5,9 @@ import {
   PALETTE,
   getEvolutionLevelStats,
   getWeaponLevelStats,
+  snapshotPrevTransform,
   type SeededRng,
+  type WeaponId,
   type WeaponLevelCurvePoint,
 } from '../contracts/index.ts';
 import type {
@@ -13,9 +15,50 @@ import type {
   ProjectileEntity,
   SimAudioCue,
   SimState,
+  VfxParticleEntity,
   WeaponSlotState,
   WorldPropEntity,
 } from './types.ts';
+
+function makeParticle(
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  size: number,
+  color: string,
+  lifetimeSec: number,
+  kind: VfxParticleEntity['kind'],
+  spriteKey: string | null,
+  maxRadius: number,
+): VfxParticleEntity {
+  return {
+    prevX: x,
+    prevY: y,
+    x,
+    y,
+    vx,
+    vy,
+    size,
+    color,
+    prevAgeSec: 0,
+    ageSec: 0,
+    lifetimeSec,
+    kind,
+    spriteKey,
+    maxRadius,
+  };
+}
+
+function countWeaponProjectiles(state: Readonly<SimState>, weaponId: WeaponId): number {
+  let total = 0;
+  for (let i = 0; i < state.projectiles.length; i += 1) {
+    if (state.projectiles[i]!.weaponId === weaponId) {
+      total += 1;
+    }
+  }
+  return total;
+}
 
 export const WALKABLE_TILE_SIZE = 16;
 
@@ -219,11 +262,15 @@ function fireSingleRepeat(
     stats,
     critChance,
     critMultiplier,
+    poolLimit,
     followsPlayer,
     doubleStrikeDelaySec,
     shatterHpRatio,
     lifesteal,
   } = resolveSlotCurve(slot);
+  if (countWeaponProjectiles(state, slot.weaponId) >= poolLimit) {
+    return;
+  }
   const dmg = Math.max(0, Math.round(stats.damage * player.mightMul));
   const area = stats.areaMul * player.areaMul;
   const speedMul = stats.speedMul;
@@ -260,11 +307,9 @@ function fireSingleRepeat(
       proj.halfH = halfH;
       proj.radius = halfW;
       proj.tickIntervalSec = 1;
+      proj.lifestealLeft = repeatIndex === 0 ? lifesteal : 0;
       state.projectiles.push(proj);
       hooks.emitCue(state, 'whip');
-      if (lifesteal > 0 && repeatIndex === 0) {
-        hooks.healPlayer(state, lifesteal);
-      }
       break;
     }
     case 'homing_bolt': {
@@ -289,8 +334,8 @@ function fireSingleRepeat(
         player.x + (dx / len) * 6,
         player.y - 6 + (dy / len) * 6,
         dmg,
-        critChance + 0.08,
-        1.75,
+        critChance,
+        critMultiplier,
         stats.knockback,
         freezeSec,
         stats.pierce,
@@ -323,8 +368,8 @@ function fireSingleRepeat(
         player.x,
         player.y - 6,
         dmg,
-        critChance + 0.12,
-        critMultiplier > 1 ? critMultiplier : 1.8,
+        critChance,
+        critMultiplier,
         stats.knockback,
         freezeSec,
         -1,
@@ -335,7 +380,7 @@ function fireSingleRepeat(
       proj.accelX = -dx * launchSpeed * 1.45;
       proj.accelY = -dy * launchSpeed * 1.45;
       proj.radius = Math.max(7, Math.round(8 * area));
-      proj.tickIntervalSec = 0.34;
+      proj.tickIntervalSec = 0.28;
       state.projectiles.push(proj);
       hooks.emitCue(state, 'cleaver');
       break;
@@ -363,8 +408,8 @@ function fireSingleRepeat(
         tx,
         ty,
         dmg,
-        evo ? 0.24 : 0.15,
-        evo ? 2.0 : 1.9,
+        critChance,
+        critMultiplier,
         stats.knockback,
         freezeSec,
         -1,
@@ -374,32 +419,32 @@ function fireSingleRepeat(
       proj.tickIntervalSec = 1;
       proj.aftershockTimerSec = doubleStrikeDelaySec;
       state.projectiles.push(proj);
-      state.particles.push({
-        x: tx,
-        y: ty - 4,
-        vx: 0,
-        vy: 0,
-        size: 20,
-        color: evo ? PALETTE.accentArcane : PALETTE.accentFrost,
-        ageSec: 0,
-        lifetimeSec: 0.24,
-        kind: 'sprite_burst',
-        spriteKey: 'pickup.vfx_shock_cyan',
-        maxRadius: radius,
-      });
-      state.particles.push({
-        x: tx,
-        y: ty,
-        vx: 0,
-        vy: 0,
-        size: 1,
-        color: evo ? PALETTE.accentArcane : PALETTE.accentFrost,
-        ageSec: 0,
-        lifetimeSec: 0.26,
-        kind: 'ring',
-        spriteKey: null,
-        maxRadius: radius,
-      });
+      state.particles.push(
+        makeParticle(
+          tx,
+          ty - 4,
+          0,
+          0,
+          20,
+          evo ? PALETTE.accentArcane : PALETTE.accentFrost,
+          0.24,
+          'sprite_burst',
+          'pickup.vfx_shock_cyan',
+          radius,
+        ),
+        makeParticle(
+          tx,
+          ty,
+          0,
+          0,
+          1,
+          evo ? PALETTE.accentArcane : PALETTE.accentFrost,
+          0.26,
+          'ring',
+          null,
+          radius,
+        ),
+      );
       hooks.emitCue(state, 'strike');
       break;
     }
@@ -414,7 +459,7 @@ function fireSingleRepeat(
         dmg,
         0,
         1,
-        0.25,
+        stats.knockback,
         Math.max(2.0, freezeSec),
         -1,
         0.38,
@@ -423,33 +468,24 @@ function fireSingleRepeat(
       proj.tickIntervalSec = 1;
       proj.shatterRatio = shatterHpRatio;
       state.projectiles.push(proj);
-      state.particles.push({
-        x: player.x,
-        y: player.y - 4,
-        vx: 0,
-        vy: 0,
-        size: 1,
-        color: PALETTE.accentFrost,
-        ageSec: 0,
-        lifetimeSec: 0.38,
-        kind: 'ring',
-        spriteKey: null,
-        maxRadius: radius,
-      });
+      state.particles.push(
+        makeParticle(player.x, player.y - 4, 0, 0, 1, PALETTE.accentFrost, 0.38, 'ring', null, radius),
+      );
       if (evo) {
-        state.particles.push({
-          x: player.x,
-          y: player.y - 4,
-          vx: 0,
-          vy: 0,
-          size: 1,
-          color: PALETTE.textPrimary,
-          ageSec: 0,
-          lifetimeSec: 0.3,
-          kind: 'ring',
-          spriteKey: null,
-          maxRadius: Math.round(radius * 0.72),
-        });
+        state.particles.push(
+          makeParticle(
+            player.x,
+            player.y - 4,
+            0,
+            0,
+            1,
+            PALETTE.textPrimary,
+            0.3,
+            'ring',
+            null,
+            Math.round(radius * 0.72),
+          ),
+        );
       }
       hooks.emitCue(state, 'frost');
       break;
@@ -465,7 +501,7 @@ function fireSingleRepeat(
         dmg,
         0,
         1,
-        evo ? Math.max(0.55, stats.knockback) : 0.35,
+        Math.max(0.15, stats.knockback),
         0,
         -1,
         0.32,
@@ -475,19 +511,20 @@ function fireSingleRepeat(
       proj.lifestealLeft = lifesteal;
       proj.followsPlayer = true;
       state.projectiles.push(proj);
-      state.particles.push({
-        x: player.x,
-        y: player.y - 4,
-        vx: 0,
-        vy: 0,
-        size: 1,
-        color: evo ? PALETTE.accentAmberBright : PALETTE.accentAmber,
-        ageSec: 0,
-        lifetimeSec: 0.32,
-        kind: 'ring',
-        spriteKey: null,
-        maxRadius: radius,
-      });
+      state.particles.push(
+        makeParticle(
+          player.x,
+          player.y - 4,
+          0,
+          0,
+          1,
+          evo ? PALETTE.accentAmberBright : PALETTE.accentAmber,
+          0.32,
+          'ring',
+          null,
+          radius,
+        ),
+      );
       hooks.emitCue(state, 'aura');
       break;
     }
@@ -507,30 +544,31 @@ function fireSingleRepeat(
         snapped.x,
         snapped.y,
         dmg,
-        evo ? 0.14 : 0.08,
-        1.65,
-        0,
+        critChance,
+        critMultiplier,
+        stats.knockback,
         0,
         -1,
         durSec,
       );
       proj.radius = Math.round(20 * Math.min(2.4, Math.sqrt(area) * 1.1));
-      proj.tickIntervalSec = evo ? 0.32 : 0.42;
+      proj.tickIntervalSec = Math.max(0.28, stats.hitboxDelayMs / 1000);
       proj.followsPlayer = followsPlayer;
       state.projectiles.push(proj);
-      state.particles.push({
-        x: snapped.x,
-        y: snapped.y,
-        vx: 0,
-        vy: -4,
-        size: 20,
-        color: evo ? PALETTE.accentAmberBright : PALETTE.accentAmber,
-        ageSec: 0,
-        lifetimeSec: 0.24,
-        kind: 'sprite_burst',
-        spriteKey: 'pickup.vfx_burst_fire',
-        maxRadius: proj.radius,
-      });
+      state.particles.push(
+        makeParticle(
+          snapped.x,
+          snapped.y,
+          0,
+          -4,
+          20,
+          evo ? PALETTE.accentAmberBright : PALETTE.accentAmber,
+          0.24,
+          'sprite_burst',
+          'pickup.vfx_burst_fire',
+          proj.radius,
+        ),
+      );
       hooks.emitCue(state, 'cinder');
       break;
     }
@@ -563,8 +601,8 @@ function spawnOrbitRing(state: SimState, slot: WeaponSlotState, hooks: WeaponCom
       bx,
       by,
       dmg,
-      critChance + 0.08,
-      critMultiplier > 1 ? critMultiplier : 1.75,
+      critChance,
+      critMultiplier,
       stats.knockback,
       0,
       -1,
@@ -574,7 +612,7 @@ function spawnOrbitRing(state: SimState, slot: WeaponSlotState, hooks: WeaponCom
     proj.orbitAngle = startAngle;
     proj.orbitSpeed = angularSpeed;
     proj.radius = Math.max(7, Math.round(8 * stats.areaMul));
-    proj.tickIntervalSec = 0.42;
+    proj.tickIntervalSec = 0.48;
     state.projectiles.push(proj);
   }
   slot.orbitActiveSec = durSec;
@@ -605,12 +643,14 @@ export function stepWeapons(
         slot.cooldownSec -= dtSec;
         if (slot.cooldownSec <= 0) {
           spawnOrbitRing(state, slot, hooks);
-          slot.cooldownSec = continuousOrbit ? 0.05 : (stats.cooldownMs / 1000) * cdMul * 0.52;
+          slot.cooldownSec = continuousOrbit ? 0.05 : (stats.cooldownMs / 1000) * cdMul * 0.75;
         }
       }
       continue;
     }
 
+    const repeatDelaySec =
+      stats.repeatIntervalMs <= 0 ? 0.03 : Math.max(0.04, stats.repeatIntervalMs / 1000);
     if (slot.pendingRepeats > 0) {
       slot.repeatTimerSec -= dtSec;
       if (slot.repeatTimerSec <= 0) {
@@ -618,7 +658,7 @@ export function stepWeapons(
         const idx = total - slot.pendingRepeats;
         fireSingleRepeat(state, slot, idx, rng, hooks);
         slot.pendingRepeats -= 1;
-        slot.repeatTimerSec = Math.max(0.06, stats.repeatIntervalMs / 1000);
+        slot.repeatTimerSec = repeatDelaySec;
       }
       continue;
     }
@@ -628,7 +668,7 @@ export function stepWeapons(
       const total = Math.max(1, stats.amount + player.bonusAmount);
       fireSingleRepeat(state, slot, 0, rng, hooks);
       slot.pendingRepeats = total - 1;
-      slot.repeatTimerSec = Math.max(0.06, stats.repeatIntervalMs / 1000);
+      slot.repeatTimerSec = repeatDelaySec;
       slot.cooldownSec = Math.max(0.22, (stats.cooldownMs / 1000) * cdMul);
     }
   }
@@ -645,8 +685,7 @@ export function stepProjectiles(
 
   for (let i = 0; i < state.projectiles.length; i += 1) {
     const p = state.projectiles[i]!;
-    p.prevX = p.x;
-    p.prevY = p.y;
+    snapshotPrevTransform(p);
     p.ageSec += dtSec;
     if (p.ageSec >= p.lifetimeSec) {
       continue;
@@ -713,32 +752,32 @@ export function stepProjectiles(
             aftershockTimerSec: 0,
             hitCooldowns: {},
           });
-          state.particles.push({
-            x: p.x,
-            y: p.y - 4,
-            vx: 0,
-            vy: 0,
-            size: 20,
-            color: PALETTE.accentArcane,
-            ageSec: 0,
-            lifetimeSec: 0.26,
-            kind: 'sprite_burst',
-            spriteKey: 'pickup.vfx_spark_gold',
-            maxRadius: Math.round(p.radius * 1.18),
-          });
-          state.particles.push({
-            x: p.x,
-            y: p.y,
-            vx: 0,
-            vy: 0,
-            size: 1,
-            color: PALETTE.accentAmberBright,
-            ageSec: 0,
-            lifetimeSec: 0.28,
-            kind: 'ring',
-            spriteKey: null,
-            maxRadius: Math.round(p.radius * 1.18),
-          });
+          state.particles.push(
+            makeParticle(
+              p.x,
+              p.y - 4,
+              0,
+              0,
+              20,
+              PALETTE.accentArcane,
+              0.26,
+              'sprite_burst',
+              'pickup.vfx_spark_gold',
+              Math.round(p.radius * 1.18),
+            ),
+            makeParticle(
+              p.x,
+              p.y,
+              0,
+              0,
+              1,
+              PALETTE.accentAmberBright,
+              0.28,
+              'ring',
+              null,
+              Math.round(p.radius * 1.18),
+            ),
+          );
           hooks.emitCue(state, 'strike');
         }
       }
@@ -772,23 +811,24 @@ export function stepProjectiles(
         const fx = p.x + Math.cos(ang) * dist;
         const fy = p.y + Math.sin(ang) * dist * 0.72;
         if (isWalkableTileCell(state.props, Math.floor(fx / WALKABLE_TILE_SIZE), Math.floor(fy / WALKABLE_TILE_SIZE))) {
-          state.particles.push({
-            x: fx,
-            y: fy,
-            vx: (rng.nextFloat() - 0.5) * 10,
-            vy: -16 - rng.nextFloat() * 14,
-            size: rng.nextFloat() < 0.5 ? 1 : 2,
-            color: p.evolved && rng.nextFloat() < 0.35
-              ? PALETTE.accentFrost
-              : rng.nextFloat() < 0.5
-                ? PALETTE.accentAmber
-                : PALETTE.accentEmber,
-            ageSec: 0,
-            lifetimeSec: 0.34,
-            kind: 'pixel',
-            spriteKey: null,
-            maxRadius: 0,
-          });
+          state.particles.push(
+            makeParticle(
+              fx,
+              fy,
+              (rng.nextFloat() - 0.5) * 10,
+              -16 - rng.nextFloat() * 14,
+              rng.nextFloat() < 0.5 ? 1 : 2,
+              p.evolved && rng.nextFloat() < 0.35
+                ? PALETTE.accentFrost
+                : rng.nextFloat() < 0.5
+                  ? PALETTE.accentAmber
+                  : PALETTE.accentEmber,
+              0.34,
+              'pixel',
+              null,
+              0,
+            ),
+          );
         }
       }
     }

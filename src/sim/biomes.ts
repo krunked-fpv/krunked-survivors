@@ -32,6 +32,9 @@ export interface BiomeDefinition {
   readonly id: BiomeId;
   readonly stageNumber: 1 | 2 | 3;
   readonly stageRoman: 'I' | 'II' | 'III';
+  readonly stageHpMul: number;
+  readonly stageSpdMul: number;
+  readonly stageKbResBonus: number;
   readonly name: string;
   readonly shortName: string;
   readonly subtitle: string;
@@ -64,6 +67,9 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
     id: 'ashwood_courtyard',
     stageNumber: 1,
     stageRoman: 'I',
+    stageHpMul: 1.0,
+    stageSpdMul: 1.0,
+    stageKbResBonus: 0,
     name: 'Moonlit Ashwood Courtyard',
     shortName: 'Ashwood',
     subtitle: 'Obsidian flagstones · Amber braziers',
@@ -132,6 +138,9 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
     id: 'ember_sanctum',
     stageNumber: 2,
     stageRoman: 'II',
+    stageHpMul: 1.15,
+    stageSpdMul: 1.04,
+    stageKbResBonus: 0.05,
     name: 'Ember Sanctum',
     shortName: 'Sanctum',
     subtitle: 'Charcoal stone · Oxidized copper-teal',
@@ -199,6 +208,9 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
     id: 'dusk_iron_moor',
     stageNumber: 3,
     stageRoman: 'III',
+    stageHpMul: 1.25,
+    stageSpdMul: 1.08,
+    stageKbResBonus: 0.1,
     name: 'Dusk Iron Moor',
     shortName: 'Iron Moor',
     subtitle: 'Umber earth · Plum-slate stone',

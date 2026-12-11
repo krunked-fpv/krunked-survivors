@@ -168,6 +168,109 @@
         font-size: 10px;
       }
 
+      /* Audio chip: taller invisible hit area keeps the slim chip thumb-friendly */
+      .hud-chip-btn.is-audio {
+        position: relative;
+      }
+
+      .hud-chip-btn.is-audio::after {
+        content: '';
+        position: absolute;
+        inset: -12px -3px;
+      }
+
+      .hud-chip-btn.is-audio.is-off {
+        color: var(--text-muted);
+        text-decoration: line-through;
+      }
+
+      #hud-audio-popover {
+        position: absolute;
+        top: calc(100% + 10px);
+        right: 0;
+        width: 264px;
+        pointer-events: auto;
+        background: rgba(14, 16, 26, 0.94);
+        border: 2px solid var(--hud-border);
+        box-shadow: 0 2px 0 #070910;
+        padding: 6px;
+      }
+
+      #hud-audio-popover[hidden] {
+        display: none;
+      }
+
+      .audio-row {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+      }
+
+      .audio-btn {
+        min-height: 48px;
+        padding: 4px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        background: #1c2030;
+        border: 2px solid var(--hud-border);
+        color: var(--text-primary);
+        font-family: var(--pixel-stack);
+        font-weight: 700;
+        cursor: pointer;
+        box-shadow: 0 3px 0 #070910;
+      }
+
+      .audio-btn:hover {
+        border-color: var(--accent-amber);
+      }
+
+      .audio-btn:active {
+        transform: translateY(1px);
+      }
+
+      .audio-label {
+        font-size: 11px;
+        letter-spacing: 0.1em;
+      }
+
+      .audio-state {
+        font-size: 11px;
+        line-height: 8px;
+        color: var(--accent-amber-bright);
+      }
+
+      .audio-pips {
+        display: inline-flex;
+        gap: 3px;
+      }
+
+      .audio-pips i {
+        width: 12px;
+        height: 8px;
+        background: #2e344b;
+      }
+
+      .audio-pips i.is-lit {
+        background: var(--accent-amber);
+      }
+
+      .audio-btn.is-off,
+      .audio-row.is-muted .audio-btn:not([data-audio='mute']) {
+        color: var(--text-muted);
+      }
+
+      .audio-row.is-muted .audio-pips i.is-lit {
+        background: #6b5a48;
+      }
+
+      .audio-btn.is-off .audio-state {
+        color: var(--accent-ember);
+      }
+
       /* Dynamic translucent floating touch thumbstick rendered over the live arena on touchstart */
       #touch-stick {
         position: fixed;
@@ -1207,8 +1310,10 @@
     <main id="viewport">
       <canvas id="game-canvas" width="640" height="360" aria-label="Krunked Survivors playfield"></canvas>
       <div id="hud-top-actions" aria-label="Quick gameplay actions" aria-hidden="true">
+        <button type="button" class="hud-chip-btn is-audio" id="btn-hud-audio" aria-label="Audio controls" aria-expanded="false" aria-controls="hud-audio-popover">SND</button>
         <button type="button" class="hud-chip-btn is-tools" id="btn-hud-tools" aria-label="Open Playtest Tools">F9</button>
         <button type="button" class="hud-chip-btn" id="btn-hud-pause" aria-label="Pause Game">II</button>
+        <div id="hud-audio-popover" hidden></div>
       </div>
       <div id="touch-stick" aria-hidden="true">
         <div id="touch-stick-knob"></div>

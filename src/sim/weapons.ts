@@ -309,7 +309,7 @@ function fireSingleRepeat(
       proj.tickIntervalSec = 1;
       proj.lifestealLeft = repeatIndex === 0 ? lifesteal : 0;
       state.projectiles.push(proj);
-      hooks.emitCue(state, 'whip');
+      hooks.emitCue(state, evo ? 'whip_evo' : 'whip');
       break;
     }
     case 'homing_bolt': {
@@ -347,7 +347,7 @@ function fireSingleRepeat(
       proj.radius = Math.max(4, Math.round(5 * area));
       proj.tickIntervalSec = 0.28;
       state.projectiles.push(proj);
-      hooks.emitCue(state, 'bolt');
+      hooks.emitCue(state, evo ? 'bolt_evo' : 'bolt');
       break;
     }
     case 'boomerang_cleaver': {
@@ -382,7 +382,7 @@ function fireSingleRepeat(
       proj.radius = Math.max(7, Math.round(8 * area));
       proj.tickIntervalSec = 0.28;
       state.projectiles.push(proj);
-      hooks.emitCue(state, 'cleaver');
+      hooks.emitCue(state, evo ? 'cleaver_evo' : 'cleaver');
       break;
     }
     case 'storm_strike': {
@@ -445,7 +445,7 @@ function fireSingleRepeat(
           radius,
         ),
       );
-      hooks.emitCue(state, 'strike');
+      hooks.emitCue(state, evo ? 'strike_evo' : 'strike');
       break;
     }
     case 'frost_nova': {
@@ -487,7 +487,7 @@ function fireSingleRepeat(
           ),
         );
       }
-      hooks.emitCue(state, 'frost');
+      hooks.emitCue(state, evo ? 'frost_evo' : 'frost');
       break;
     }
     case 'ward_aura': {
@@ -525,7 +525,7 @@ function fireSingleRepeat(
           radius,
         ),
       );
-      hooks.emitCue(state, 'aura');
+      hooks.emitCue(state, evo ? 'aura_evo' : 'aura');
       break;
     }
     case 'cinder_trail': {
@@ -569,7 +569,7 @@ function fireSingleRepeat(
           proj.radius,
         ),
       );
-      hooks.emitCue(state, 'cinder');
+      hooks.emitCue(state, evo ? 'cinder_evo' : 'cinder');
       break;
     }
     case 'orbit_blades':
@@ -616,7 +616,7 @@ function spawnOrbitRing(state: SimState, slot: WeaponSlotState, hooks: WeaponCom
     state.projectiles.push(proj);
   }
   slot.orbitActiveSec = durSec;
-  hooks.emitCue(state, 'blade');
+  hooks.emitCue(state, slot.evolvedId ? 'blade_evo' : 'blade');
 }
 
 const WEAPON_TIMER_EPS = 1e-9;
@@ -798,7 +798,7 @@ export function stepProjectiles(
               Math.round(p.radius * 1.18),
             ),
           );
-          hooks.emitCue(state, 'strike');
+          hooks.emitCue(state, p.evolved ? 'strike_evo' : 'strike');
         }
       }
       if (p.ageSec > 0.26) {
@@ -905,6 +905,8 @@ export function stepProjectiles(
         p.cursed && (p.kind === 'orbit_blade' || rng.nextFloat() < 0.35),
         rng,
       );
+      if (p.kind === 'orbit_blade') hooks.emitCue(state, 'blade_hit');
+      else if (p.weaponId === 'boomerang_cleaver') hooks.emitCue(state, 'cleaver_hit');
       if (p.lifestealLeft > 0) {
         hooks.healPlayer(state, p.lifestealLeft);
         p.lifestealLeft = 0;

@@ -10,7 +10,7 @@ import {
   type WeaponId,
 } from './contracts/index.ts';
 import { createEmptyLoadedAtlas, loadRuntimeAtlas, type LoadedAtlas } from './assets/atlas.ts';
-import { createAudioStub } from './audio/audioStub.ts';
+import { createBrowserAudio, type AudioDebugInfo } from './audio/audioEngine.ts';
 import { createInputManager } from './input/inputManager.ts';
 import { renderFrame, type RenderInterpolationSnapshot } from './render/renderer.ts';
 import { computeAdaptiveViewport, type AdaptiveViewportMetrics, type SafeAreaInsetsCss } from './render/viewport.ts';
@@ -32,6 +32,7 @@ import {
   type PlaytestCommand,
   type SimState,
 } from './sim/index.ts';
+import { createAudioControlRow } from './ui/audioControls.ts';
 import { createOverlayController } from './ui/overlays.ts';
 import { createPlaytestDrawer } from './ui/PlaytestDrawer.ts';
 
@@ -42,6 +43,8 @@ const stickKnobEl = document.getElementById('touch-stick-knob');
 const hudActionsEl = document.getElementById('hud-top-actions');
 const btnHudPause = document.getElementById('btn-hud-pause');
 const btnHudTools = document.getElementById('btn-hud-tools');
+const btnHudAudio = document.getElementById('btn-hud-audio');
+const hudAudioPopoverEl = document.getElementById('hud-audio-popover');
 const safeProbeEl = document.getElementById('safe-area-probe');
 
 if (!(rawViewport instanceof HTMLElement) || !(rawCanvas instanceof HTMLCanvasElement)) {
@@ -87,7 +90,51 @@ let lastRenderSnapshot: RenderInterpolationSnapshot = {
   projectiles: [],
 };
 
-const audio = createAudioStub();
+const audio = createBrowserAudio();
+const audioControlCallbacks = {
+  onToggleMute: () => audio.toggleMuted(),
+  onCycleMusic: () => audio.cycleMusic(),
+  onCycleSfx: () => audio.cycleSfx(),
+};
+const pauseAudioRow = createAudioControlRow(audioControlCallbacks);
+const hudAudioRow = createAudioControlRow(audioControlCallbacks);
+hudAudioPopoverEl?.append(hudAudioRow.element);
+
+function syncAudioControls(): void {
+  const settings = audio.getSettings();
+  pauseAudioRow.update(settings);
+  hudAudioRow.update(settings);
+  const silent = settings.muted || (settings.music <= 0 && settings.sfx <= 0);
+  btnHudAudio?.classList.toggle('is-off', silent);
+}
+
+function isBossActive(): boolean {
+  for (let i = 0; i < state.enemies.length; i += 1) {
+    const enemy = state.enemies[i]!;
+    if (enemy.category === 'boss' && enemy.hp > 0) return true;
+  }
+  return false;
+}
+
+/** Plays the cues a menu action emits outside the fixed tick (which clears the queue as it starts). */
+function withCues<T>(action: () => T): T {
+  state.audioCues = [];
+  const result = action();
+  audio.playCues(state.audioCues);
+  state.audioCues = [];
+  return result;
+}
+
+const HUD_AUDIO_IDLE_MS = 4000;
+let hudAudioCloseTimer = 0;
+
+function setHudAudioOpen(open: boolean): void {
+  if (!hudAudioPopoverEl) return;
+  hudAudioPopoverEl.hidden = !open;
+  btnHudAudio?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  window.clearTimeout(hudAudioCloseTimer);
+  if (open) hudAudioCloseTimer = window.setTimeout(() => setHudAudioOpen(false), HUD_AUDIO_IDLE_MS);
+}
 
 function currentFpsCap(): FpsCap {
   return FPS_CAP_LIST[fpsCapIndex] ?? DISPLAY_CONTRACT.defaultFpsCap;
@@ -110,6 +157,7 @@ function syncHudActionButtons(): void {
   if (!hudActionsEl) return;
   const visible = state.mode === 'playing';
   hudActionsEl.classList.toggle('is-visible', visible);
+  if (!visible && hudAudioPopoverEl && !hudAudioPopoverEl.hidden) setHudAudioOpen(false);
   hudActionsEl.setAttribute('aria-hidden', visible ? 'false' : 'true');
 }
 
@@ -159,7 +207,7 @@ function togglePause(): void {
     syncHudActionButtons();
     overlays.sync(state, atlas);
   } else if (state.mode === 'chest') {
-    dismissChestReveal(state, rng);
+    withCues(() => dismissChestReveal(state, rng));
     inputManager.restoreAfterInterrupt();
     lastPolledInput = inputManager.poll();
     syncHudActionButtons();
@@ -169,11 +217,10 @@ function togglePause(): void {
 
 const drawer = createPlaytestDrawer(document.body, {
   onCommand(cmd: PlaytestCommand) {
-    applyPlaytestCommand(state, cmd, rng);
+    withCues(() => applyPlaytestCommand(state, cmd, rng));
     if (cmd.type === 'switch_biome') {
       overlays.setSelectedBiome(cmd.biomeId);
     }
-    audio.playCues(state.audioCues);
     syncHudActionButtons();
     overlays.sync(state, atlas);
     pushDrawerTelemetry();
@@ -181,6 +228,9 @@ const drawer = createPlaytestDrawer(document.body, {
   onCycleFpsCap() {
     fpsCapIndex = (fpsCapIndex + 1) % FPS_CAP_LIST.length;
     pushDrawerTelemetry();
+  },
+  onToggleMute() {
+    audio.toggleMuted();
   },
   onClose() {
     // Mandatory post-F9-close guardrail: restore live mouse/touch/keyboard immediately on frame 1
@@ -200,14 +250,14 @@ const overlays = createOverlayController(document.body, {
     launchHeroRun(heroId, biomeId);
   },
   onChoosePerk(index) {
-    if (applyPerkChoice(state, index, rng)) {
+    if (withCues(() => applyPerkChoice(state, index, rng))) {
       inputManager.restoreAfterInterrupt();
       syncHudActionButtons();
       overlays.sync(state, atlas);
     }
   },
   onDismissChest() {
-    if (dismissChestReveal(state, rng)) {
+    if (withCues(() => dismissChestReveal(state, rng))) {
       inputManager.restoreAfterInterrupt();
       syncHudActionButtons();
       overlays.sync(state, atlas);
@@ -232,7 +282,16 @@ const overlays = createOverlayController(document.body, {
     drawer.setOpen(true);
     pushDrawerTelemetry();
   },
+  audioControls: pauseAudioRow.element,
 });
+
+audio.onSettingsChange(() => {
+  syncAudioControls();
+  // Audible confirmation, at the new level, for every unmute and level tap
+  audio.playSfx('ui_select');
+  pushDrawerTelemetry();
+});
+syncAudioControls();
 
 const inputManager = createInputManager(viewportEl, canvasElement, {
   isGameplayActive: () => state.mode === 'playing',
@@ -249,6 +308,8 @@ const inputManager = createInputManager(viewportEl, canvasElement, {
     }
   },
   onMenuNav: (action) => {
+    const moved = action === 'left' || action === 'right' || action === 'up' || action === 'down';
+    audio.playSfx(moved ? 'ui_hover' : action === 'cancel' ? 'ui_back' : 'ui_select');
     overlays.handleNav(action, state);
     syncHudActionButtons();
     overlays.sync(state, atlas);
@@ -278,6 +339,42 @@ btnHudTools?.addEventListener('click', (event) => {
   btnHudTools.blur();
 });
 
+btnHudAudio?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  setHudAudioOpen(hudAudioPopoverEl?.hidden ?? false);
+  btnHudAudio.blur();
+});
+for (const el of [btnHudAudio, hudAudioPopoverEl]) {
+  el?.addEventListener('pointerdown', (event) => {
+    event.stopPropagation();
+  });
+}
+hudAudioPopoverEl?.addEventListener('click', () => {
+  // Each tap restarts the idle countdown
+  setHudAudioOpen(true);
+});
+
+// UI ticks for every menu, HUD, and drawer button. Hover is mouse-only: touch has no hover.
+function buttonUnder(target: EventTarget | null): HTMLButtonElement | null {
+  return target instanceof Element ? target.closest('button') : null;
+}
+document.addEventListener(
+  'pointerover',
+  (event) => {
+    if (event.pointerType !== 'mouse') return;
+    const button = buttonUnder(event.target);
+    if (button && button !== buttonUnder(event.relatedTarget)) audio.playSfx('ui_hover');
+  },
+  { passive: true },
+);
+document.addEventListener(
+  'click',
+  (event) => {
+    if (buttonUnder(event.target)) audio.playSfx('ui_select');
+  },
+  { capture: true, passive: true },
+);
+
 function syncTouchStickVisual(): void {
   if (!stickEl || !stickKnobEl) return;
   const stick = inputManager.getThumbstick();
@@ -303,6 +400,7 @@ function pushDrawerTelemetry(): void {
     inputMode: inputManager.getSource(),
     godMode: state.godMode,
     fpsCap: currentFpsCap(),
+    muted: audio.getSettings().muted,
     biomeId: state.biomeId,
     minute: Math.floor(state.elapsedSec / 60),
     tick: state.tick,
@@ -349,6 +447,7 @@ function frame(nowMs: number): void {
   const deltaSec = Math.min(DISPLAY_CONTRACT.maxFrameDeltaSec, rawDeltaSec);
 
   checkSafeAreaDrift();
+  audio.syncScene(state.mode, state.biomeId, isBossActive());
 
   // Poll floating touch thumbstick, pointer, keyboard, and gamepad at full render rate (90/120/uncapped Hz)
   const freshInput = pollInputNow();
@@ -442,6 +541,7 @@ interface KrunkedDebugBridge {
     atlasReady: boolean;
     spriteCount: number;
     audioUnlocked: boolean;
+    audio: AudioDebugInfo;
   };
   selectHero: (heroId: HeroId) => void;
   selectBiome: (biomeId: BiomeId) => void;
@@ -512,6 +612,7 @@ const debugBridge: KrunkedDebugBridge = {
       atlasReady: atlas.ready,
       spriteCount: atlas.spriteCount,
       audioUnlocked: audio.isUnlocked(),
+      audio: audio.getDebugInfo(),
     };
   },
   selectHero(heroId) {
@@ -547,7 +648,7 @@ const debugBridge: KrunkedDebugBridge = {
     }
   },
   command(cmd) {
-    applyPlaytestCommand(state, cmd, rng);
+    withCues(() => applyPlaytestCommand(state, cmd, rng));
     if (cmd.type === 'switch_biome') {
       overlays.setSelectedBiome(cmd.biomeId);
     }
@@ -556,7 +657,7 @@ const debugBridge: KrunkedDebugBridge = {
     pushDrawerTelemetry();
   },
   choosePerk(index) {
-    const ok = applyPerkChoice(state, index, rng);
+    const ok = withCues(() => applyPerkChoice(state, index, rng));
     if (ok) {
       inputManager.restoreAfterInterrupt();
       syncHudActionButtons();
@@ -565,12 +666,12 @@ const debugBridge: KrunkedDebugBridge = {
     return ok;
   },
   openChestNow(count = 3) {
-    openChestReveal(state, 'standard_late', count, rng);
+    withCues(() => openChestReveal(state, 'standard_late', count, rng));
     syncHudActionButtons();
     overlays.sync(state, atlas);
   },
   dismissChest() {
-    const ok = dismissChestReveal(state, rng);
+    const ok = withCues(() => dismissChestReveal(state, rng));
     if (ok) {
       inputManager.restoreAfterInterrupt();
       syncHudActionButtons();

@@ -44,14 +44,14 @@ class FakeHTMLElement extends FakeTarget {
   }
 }
 
-function makePad(axes: [number, number], index = 0): Gamepad {
+function makePad(axes: [number, number], index = 0, pressed: readonly number[] = []): Gamepad {
   return {
     id: `Synthetic Pad ${index}`,
     index,
     connected: true,
     mapping: 'standard',
     axes: [axes[0], axes[1], 0, 0],
-    buttons: Array.from({ length: 16 }, () => ({ pressed: false, touched: false, value: 0 })),
+    buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: pressed.includes(i), touched: false, value: 0 })),
     timestamp: 0,
     hapticActuators: [],
     vibrationActuator: null,
@@ -64,6 +64,7 @@ interface Harness {
   overlayEl: FakeHTMLElement;
   manager: InputManager;
   setGameplayActive: (active: boolean) => void;
+  gestures: () => number;
   setPads: (pads: (Gamepad | null)[]) => void;
   cleanup: () => void;
 }
@@ -84,6 +85,7 @@ function createHarness(): Harness {
   } as unknown as HTMLCanvasElement;
 
   let gameplayActive = true;
+  let gestures = 0;
   let pads: (Gamepad | null)[] = [];
 
   Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
@@ -115,7 +117,7 @@ function createHarness(): Harness {
         // noop
       },
       onFirstGesture: () => {
-        // noop
+        gestures += 1;
       },
     },
   );
@@ -144,6 +146,7 @@ function createHarness(): Harness {
     viewport,
     overlayEl,
     manager,
+    gestures: () => gestures,
     setGameplayActive: (active) => {
       gameplayActive = active;
     },
@@ -326,6 +329,18 @@ describe('createInputManager interrupt recovery & gamepad drift calibration', ()
     const backToZero = h.manager.poll();
     assert.equal(backToZero.moveX, 0);
     assert.equal(backToZero.moveY, 0);
+  });
+
+  it('reports any fresh gamepad button press as an audio-unlock gesture, once per press', () => {
+    const h = createHarness();
+    const shoulder = 5;
+    h.setPads([makePad([0, 0])]);
+    h.manager.poll();
+    assert.equal(h.gestures(), 0);
+    h.setPads([makePad([0, 0], 0, [shoulder])]);
+    h.manager.poll();
+    h.manager.poll();
+    assert.equal(h.gestures(), 1);
   });
 
   it('rejects a slowly drifting sweep across the resting band until the stick stabilizes', () => {

@@ -20,6 +20,8 @@ export interface OverlayCallbacks {
   readonly onResume: () => void;
   readonly onReturnTitle: () => void;
   readonly onOpenDrawer: () => void;
+  /** Persistent audio control row re-mounted into each Pause screen. */
+  readonly audioControls: HTMLElement;
 }
 
 export interface OverlayController {
@@ -447,6 +449,7 @@ export function createOverlayController(
         <button type="button" class="sec-btn" data-act="title">HERO &amp; STAGE SELECT</button>
       </div>
     `;
+    panel.querySelector('.modal-actions')?.before(callbacks.audioControls);
     panel.querySelector('[data-act="resume"]')?.addEventListener('click', () => callbacks.onResume());
     panel.querySelector('[data-act="drawer"]')?.addEventListener('click', () => callbacks.onOpenDrawer());
     panel.querySelector('[data-act="title"]')?.addEventListener('click', () => callbacks.onReturnTitle());

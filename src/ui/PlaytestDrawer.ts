@@ -9,6 +9,7 @@ export interface PlaytestTelemetry {
   readonly inputMode: InputSource;
   readonly godMode: boolean;
   readonly fpsCap: FpsCap;
+  readonly muted: boolean;
   readonly biomeId: BiomeId;
   readonly minute: number;
   readonly tick: number;
@@ -18,6 +19,7 @@ export interface PlaytestTelemetry {
 export interface PlaytestDrawerCallbacks {
   readonly onCommand: (cmd: PlaytestCommand) => void;
   readonly onCycleFpsCap: () => void;
+  readonly onToggleMute: () => void;
   readonly onClose: () => void;
 }
 
@@ -59,6 +61,7 @@ export function createPlaytestDrawer(
       <div class="pt-stat pt-wide"><span>INPUT MODE</span><strong data-field="inputMode">NONE</strong></div>
       <div class="pt-stat pt-wide"><span>MIN / HASH</span><strong data-field="meta">M00 · 00000000</strong></div>
     </div>
+    <button type="button" class="pt-btn" data-action="audio-mute">SOUND: ON</button>
     <div class="pt-label">SWITCH BIOME (1/2/3)</div>
     <div class="pt-row-3">
       <button type="button" class="pt-btn" data-action="biome" data-biome="ashwood_courtyard">1 ASH</button>
@@ -102,6 +105,7 @@ export function createPlaytestDrawer(
   const elMeta = root.querySelector('[data-field="meta"]') as HTMLElement;
   const btnGod = root.querySelector('[data-action="god-mode"]') as HTMLButtonElement;
   const btnFps = root.querySelector('[data-action="fps-cap"]') as HTMLButtonElement;
+  const btnMute = root.querySelector('[data-action="audio-mute"]') as HTMLButtonElement;
   const biomeButtons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-action="biome"]'));
 
   let open = false;
@@ -152,6 +156,8 @@ export function createPlaytestDrawer(
       callbacks.onCommand({ type: 'kill_all' });
     } else if (action === 'fps-cap') {
       callbacks.onCycleFpsCap();
+    } else if (action === 'audio-mute') {
+      callbacks.onToggleMute();
     }
     target.blur();
   });
@@ -180,6 +186,8 @@ export function createPlaytestDrawer(
       btnGod.textContent = telemetry.godMode ? 'GOD MODE: ON' : 'GOD MODE: OFF';
       btnGod.classList.toggle('is-on', telemetry.godMode);
       btnFps.textContent = `FPS CAP: ${formatFpsCap(telemetry.fpsCap)}`;
+      btnMute.textContent = telemetry.muted ? 'SOUND: MUTED' : 'SOUND: ON';
+      btnMute.classList.toggle('pt-danger', telemetry.muted);
       for (const btn of biomeButtons) {
         btn.classList.toggle('is-on', btn.dataset['biome'] === telemetry.biomeId);
       }

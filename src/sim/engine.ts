@@ -184,8 +184,11 @@ function allocId(state: SimState): number {
   return id;
 }
 
+/** One tick of a full evolved loadout plus loot and kills; anything past this is inaudible anyway. */
+const MAX_CUES_PER_TICK = 24;
+
 function emitCue(state: SimState, cue: SimAudioCue): void {
-  if (state.audioCues.length < 16 && !state.audioCues.includes(cue)) {
+  if (state.audioCues.length < MAX_CUES_PER_TICK && !state.audioCues.includes(cue)) {
     state.audioCues.push(cue);
   }
 }
@@ -203,6 +206,16 @@ function classifyXpGem(value: number): { readonly tier: XpGemVisualTier; readonl
   }
   return { tier: 'shard', spriteKey: 'pickup.xp_cyan' };
 }
+
+const XP_TIER_CUES: Readonly<Record<XpGemVisualTier, SimAudioCue>> = {
+  shard: 'xp',
+  diamond: 'xp_amber',
+  prism: 'xp_violet',
+  vault_cluster: 'xp_prismatic',
+};
+const XP_TIER_RANK: Readonly<Record<XpGemVisualTier, number>> = { shard: 0, diamond: 1, prism: 2, vault_cluster: 3 };
+
+const CHEST_FANFARE_CUES: Readonly<Record<ChestItemCount, SimAudioCue>> = { 1: 'chest_1', 3: 'chest_3', 5: 'chest_5' };
 
 function chestSpriteForCount(count: ChestItemCount, canEvolve: boolean): ChestSpriteTier {
   if (count >= 5) {
@@ -1063,6 +1076,7 @@ export function applyPerkChoice(state: SimState, index: number, rng: SeededRng):
   if (state.pendingLevelUps > 0) {
     state.perkOffers = rollPerkOffers(state, rng);
     state.mode = 'level_up';
+    emitCue(state, 'levelup');
   } else {
     state.perkOffers = [];
     state.mode = 'playing';
@@ -1228,7 +1242,7 @@ export function openChestReveal(
   };
   state.chestReveal = reveal;
   state.mode = 'chest';
-  emitCue(state, 'chest');
+  emitCue(state, hasEvolution ? 'chest_evo' : CHEST_FANFARE_CUES[count]);
   const burstCount = count === 5 ? 46 : count === 3 ? 28 : 16;
   pushPixelBurst(
     state,
@@ -1306,6 +1320,7 @@ export function dismissChestReveal(state: SimState, rng: SeededRng): boolean {
   if (state.pendingLevelUps > 0) {
     state.perkOffers = rollPerkOffers(state, rng);
     state.mode = 'level_up';
+    emitCue(state, 'levelup');
   } else {
     state.mode = 'playing';
   }
@@ -1313,10 +1328,10 @@ export function dismissChestReveal(state: SimState, rng: SeededRng): boolean {
   return true;
 }
 
-function awardXp(state: SimState, amount: number, rng: SeededRng): void {
+function awardXp(state: SimState, amount: number, cue: SimAudioCue, rng: SeededRng): void {
   const p = state.player;
   p.xp += amount;
-  emitCue(state, 'xp');
+  emitCue(state, cue);
   while (p.xp >= p.xpToNext) {
     p.xp -= p.xpToNext;
     p.level += 1;
@@ -1521,6 +1536,7 @@ const combatHooks: WeaponCombatHooks = {
           spriteKey: 'pickup.vfx_spark_gold',
           maxRadius: 24,
         });
+        emitCue(state, 'boss_kill');
       } else if (enemy.isElite) {
         requestHitStop(state, JUICE_CURVES.hitStop.eliteKillMs);
         state.screenShakeSec = 0.14;
@@ -1565,7 +1581,7 @@ const combatHooks: WeaponCombatHooks = {
       prop.hp -= dmg;
       prop.hitFlashSec = 0.14;
       if (prop.hp <= 0) {
-        emitCue(state, 'prop_break');
+        emitCue(state, prop.emitsFire ? 'prop_break_fire' : 'prop_break');
         pushPixelBurst(
           state,
           prop.x,
@@ -1935,6 +1951,11 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
   const hopSec = mag.anticipationHopDurationMs / 1000;
 
   let collectedXp = 0;
+  let richestTier: XpGemVisualTier = 'shard';
+  const collect = (gem: Readonly<XpGemEntity>): void => {
+    collectedXp += gem.value;
+    if (XP_TIER_RANK[gem.tier] > XP_TIER_RANK[richestTier]) richestTier = gem.tier;
+  };
   const remainingGems: XpGemEntity[] = [];
   for (let i = 0; i < state.gems.length; i += 1) {
     const g = state.gems[i]!;
@@ -1944,7 +1965,7 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
     const d2 = dx * dx + dy * dy;
 
     if (d2 <= snapSq) {
-      collectedXp += g.value;
+      collect(g);
       continue;
     }
     if (g.magnetState === 'idle' && d2 <= magnetRadiusSq) {
@@ -1968,7 +1989,7 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
       g.pullSpeed = Math.min(mag.maxPullSpeedPxPerSec, g.pullSpeed + mag.pullAccelerationPxPerSec2 * dtSec);
       const stepDist = g.pullSpeed * dtSec;
       if (stepDist >= d) {
-        collectedXp += g.value;
+        collect(g);
         continue;
       }
       g.x += (dx / d) * stepDist;
@@ -1981,7 +2002,7 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
   enforceFloorGemClusterMerge(state);
 
   if (collectedXp > 0) {
-    awardXp(state, collectedXp, rng);
+    awardXp(state, collectedXp, XP_TIER_CUES[richestTier], rng);
   }
 
   // World pickups
@@ -1996,10 +2017,10 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
       if (item.kind === 'gold_pouch') {
         state.gold += item.value;
         pushDamageNumber(state, item.x, item.y - 8, `+${item.value}G`, 'crit', rng);
-        emitCue(state, 'xp');
+        emitCue(state, 'pickup_gold');
       } else if (item.kind === 'roast') {
         combatHooks.healPlayer(state, item.value);
-        emitCue(state, 'xp');
+        emitCue(state, 'pickup_meat');
       } else if (item.kind === 'magnet') {
         for (let gIdx = 0; gIdx < state.gems.length; gIdx += 1) {
           const gem = state.gems[gIdx]!;
@@ -2010,12 +2031,12 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
         }
         state.bannerText = 'MAGNET VACUUM!';
         state.bannerTimerSec = 1.4;
-        emitCue(state, 'levelup');
+        emitCue(state, 'pickup_magnet');
       } else if (item.kind === 'stopwatch') {
         state.wave.globalFreezeSec = Math.max(state.wave.globalFreezeSec, item.value);
         state.bannerText = 'TIME FROZEN!';
         state.bannerTimerSec = 1.4;
-        emitCue(state, 'frost');
+        emitCue(state, 'pickup_stopwatch');
       }
       continue;
     }
@@ -2311,12 +2332,14 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
         const e = state.enemies[i]!;
         if (e.hp <= 0) continue;
         e.hp = 0;
+        if (e.category === 'boss') emitCue(state, 'boss_kill');
         state.kills += 1;
         spawnXpGem(state, e.x, e.y, e.xpReward, rng);
         pushPixelBurst(state, e.x, e.y - 6, 4, [PALETTE.accentFrost, PALETTE.textPrimary], 22, 60, 0.26, rng);
       }
       state.enemies = [];
       enforceFloorGemClusterMerge(state);
+      emitCue(state, 'pickup_rosary');
       emitCue(state, 'kill');
       break;
     case 'switch_biome': {
@@ -2358,7 +2381,7 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
         }
         state.bannerText = 'EVOLUTION CHEST APPEARED!';
         state.bannerTimerSec = 2.0;
-        emitCue(state, 'chest');
+        emitCue(state, 'chest_drop');
       }
       break;
     }

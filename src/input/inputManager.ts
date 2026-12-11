@@ -69,6 +69,7 @@ export function createInputManager(
   let prevPadConfirm = false;
   let prevPadCancel = false;
   let prevPadStart = false;
+  let prevPadAnyButton = false;
   let prevPadDirX = 0;
   let prevPadDirY = 0;
 
@@ -489,6 +490,7 @@ export function createInputManager(
       prevPadConfirm = false;
       prevPadCancel = false;
       prevPadStart = false;
+      prevPadAnyButton = false;
       prevPadDirX = 0;
       prevPadDirY = 0;
       return { move: { x: 0, y: 0 }, active: false };
@@ -506,8 +508,12 @@ export function createInputManager(
     const startDown = Boolean(primary.buttons[9]?.pressed);
     const confirmDown = Boolean(primary.buttons[0]?.pressed);
     const cancelDown = Boolean(primary.buttons[1]?.pressed);
-    if (startDown && !prevPadStart) {
+    const anyDown = primary.buttons.some((button) => button.pressed);
+    if (anyDown && !prevPadAnyButton) {
       callbacks.onFirstGesture();
+    }
+    prevPadAnyButton = anyDown;
+    if (startDown && !prevPadStart) {
       callbacks.onTogglePause();
     }
 
@@ -529,7 +535,6 @@ export function createInputManager(
         callbacks.onMenuNav(dirY > 0 ? 'down' : 'up');
       }
       if (confirmDown && !prevPadConfirm) {
-        callbacks.onFirstGesture();
         callbacks.onMenuNav('confirm');
       }
       if (cancelDown && !prevPadCancel) {

@@ -25,24 +25,37 @@ export type PickupKind = 'gold_pouch' | 'roast' | 'magnet' | 'stopwatch';
 
 export type ChestSpriteTier = 'chest.wood' | 'chest.iron' | 'chest.royal' | 'chest.arcane';
 
+export type WeaponAudioCue = 'whip' | 'bolt' | 'blade' | 'cleaver' | 'strike' | 'frost' | 'aura' | 'cinder';
+
+/** Semantic sound events emitted by the sim (names only; `src/audio/` owns how they sound). */
 export type SimAudioCue =
-  | 'whip'
-  | 'bolt'
-  | 'blade'
-  | 'cleaver'
-  | 'strike'
-  | 'frost'
-  | 'aura'
-  | 'cinder'
+  | WeaponAudioCue
+  | `${WeaponAudioCue}_evo`
+  | 'blade_hit'
+  | 'cleaver_hit'
   | 'hit'
   | 'crit'
   | 'kill'
   | 'xp'
+  | 'xp_amber'
+  | 'xp_violet'
+  | 'xp_prismatic'
   | 'levelup'
-  | 'chest'
+  | 'chest_drop'
+  | 'chest_1'
+  | 'chest_3'
+  | 'chest_5'
+  | 'chest_evo'
   | 'hurt'
   | 'prop_break'
-  | 'boss';
+  | 'prop_break_fire'
+  | 'pickup_gold'
+  | 'pickup_meat'
+  | 'pickup_magnet'
+  | 'pickup_stopwatch'
+  | 'pickup_rosary'
+  | 'boss'
+  | 'boss_kill';
 
 export interface WeaponSlotState {
   weaponId: WeaponId;

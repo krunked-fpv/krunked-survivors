@@ -1,175 +1,177 @@
-# Krunked Survivors — Wave 0 Architecture & Frozen Contracts
+# Krunked Survivors
 
-Clean-room browser horde-survivor built with strict TypeScript and Vite, targeting Desktop Chrome, Safari iOS 14+, and Tesla Chromium. Wave 0 freezes the mechanical math oracle, rendering pixel grid, atlas capability gate, anti-green default palette, multi-device input rules, and gate verification hook before gameplay systems begin in Wave 1.
+Clean-room gothic pixel-art horde survivor built with zero runtime dependencies, strict TypeScript (`strict`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`), and Vite, targeting Desktop browsers, Gamepad controllers, Safari iOS 14+ (iPhone portrait & landscape), and Tesla Chromium.
 
-## Quick Start & Gate Scripts
+## Quick Start & Verification
 
-Gate configuration in `.krunked-gate.json` declares strictly top-level `npmScripts` (`typecheck`, `test`, `build`, `check:boundaries`, `verify`).
+Requires **Node.js 22+** (native `--experimental-strip-types` executes the same TypeScript modules across `tsc`, Vite, and `node --test`). Python 3.12+ with Playwright Chromium is required only for the optional browser verification scripts.
 
 ```bash
-npm install
-npm run typecheck         # tsc --noEmit (strict + noUncheckedIndexedAccess)
-npm run test              # node --experimental-strip-types --test src/contracts/*.test.ts
-npm run build             # vite build (targets es2020, chrome87, safari14)
-npm run check:boundaries  # read-only gate schema, .gitignore, IP-firewall, and src/sim boundary scan
-npm run verify            # runs typecheck -> test -> build -> check:boundaries sequentially
+npm ci
 npm run dev               # local Vite dev server (ephemeral/default port; never 4242/4319/5050)
+npm run typecheck         # tsc --noEmit (strict + noUncheckedIndexedAccess)
+npm run test              # unit tests across audio, contracts, sim, input, render, and ui
+npm run build             # production Vite bundle into dist/ (base: './', es2020/chrome87/safari14)
+npm run check:boundaries  # read-only gate schema, .gitignore, IP-firewall, and src/sim purity check
+npm run verify            # runs typecheck -> test -> build -> check:boundaries sequentially
+npm run preview           # preview built dist/ locally
 ```
+
+Gate configuration in `.krunked-gate.json` declares strictly top-level `npmScripts` (`typecheck`, `check:boundaries`, `test`, `build`, `verify`).
+
+### Browser Verification Suites (Playwright)
+
+Run after `npm run build`. Each suite serves `dist/` read-only on an ephemeral loopback port (`127.0.0.1:0`), closes the server cleanly on exit, and writes proof PNGs exclusively under `%TEMP%`:
+
+```bash
+python scripts/verify-audio.py       # OfflineAudioContext signal/clip/hierarchy checks, biome OSTs, SND controls, 56-voice cap
+python scripts/verify-menus.py       # Desktop, Tesla, iPhone portrait/landscape overlays, navigation, fit & 48 px touch targets
+python scripts/verify-playwright.py  # Multi-viewport gameplay, atlas load, idle-gamepad drift rejection, post-F9/pause mouse recovery
+python scripts/verify-wave2b.py      # FPS cap cycle, 4-frame sub-tick interpolation inside 1 sim tick, chest reel order, safe-area inset
+```
+
+## GitHub Pages Deployment
+
+The workflow at `.github/workflows/deploy.yml` runs `npm ci`, `npm run verify`, and static-bundle path checks on pull requests and pushes to `main` (plus manual `workflow_dispatch`), then deploys `dist/` (with `.nojekyll`) using the official GitHub Pages Actions (`configure-pages@v5`, `upload-pages-artifact@v3`, `deploy-pages@v4`).
+
+- All assets resolve cleanly from repository subpaths via `base: './'` in `vite.config.ts` and relative `./art` atlas fetching in `src/assets/atlas.ts`.
+- Ensure **Settings → Pages → Build and deployment → Source** is set to **GitHub Actions** on the GitHub repository so pushes to `main` publish directly to Pages.
+
+## Controls
+
+All devices feed `src/input/inputManager.ts` (polled at full render cadence, including `90` / `120` / uncapped Hz). Closing pause, `F9`, level-up, shrine blessing, or chest overlays runs frame-1 input restoration (`createRestoredInputState()` / `restoreAfterInterrupt()`) to clear stale edge latches, blur focused overlay buttons, and keep held movement or active pointer control responsive without hijacking.
+
+| Platform | Movement & Aim | Menus & Card Selection | Pause / Playtest / Audio |
+| --- | --- | --- | --- |
+| **Desktop (Keyboard + Mouse)** | `WASD` or Arrow keys to move; hover mouse to aim facing direction; hold left-click and drag (`>= 6` logical px from center) to steer toward cursor. Keyboard/touch/gamepad always override mouse. | Arrow keys / `WASD` or mouse hover/click; `Enter` / `Space` to confirm; `1` / `2` / `3` quick-pick card slots; `Tab` supported in overlay focus flow. | `Esc` or `P` (or HUD `II`) toggles pause / dismisses chest; `F9` (or HUD `F9`) toggles Playtest Drawer; HUD `SND` opens audio popover. |
+| **Gamepad (Standard API)** | Left analog stick or D-Pad. Scaled `0.22` radial deadzone plus 6-frame resting-axis drift calibration clamped to `0.18` so stick drift never steals focus from mouse or touch. | Left stick / D-Pad moves unified menu selection; `A` (button 0) confirms; `B` (button 1) cancels/goes back. Any button press unlocks Web Audio. | `Start` (button 9) toggles pause / dismisses chest. |
+| **iPhone Touch (iOS 14+)** | Dynamic floating translucent thumbstick spawned wherever a touch lands on the live playfield (`52 CSS px` outer radius, `22 CSS px` knob, `0.14` deadzone, recentered on release). `touch-action: none`, `viewport-fit=cover`, and CSS safe-area insets protect Dynamic Island and home-indicator margins across portrait and landscape. | Direct tap on gothic-arcade cards and buttons; two-tap confirmation guard (3 s arming window) on Pause Restart and Quit. | Thumb-sized (`>= 48 CSS px` when `any-pointer: coarse`) top-right `SND`, `F9`, and `II` HUD buttons. Triple-tap inside the top-right `76×76 CSS px` corner within `680 ms` toggles the Playtest Drawer. |
+| **Tesla Browser (Chromium 87+)** | Full-bleed landscape playfield (`360 px` base height, width adapting `480..800` to fill screen edge-to-edge) with both the floating touch thumbstick and standard USB/Bluetooth Gamepad support. | Touch tap or Gamepad navigation; `>= 48 CSS px` HUD targets on touch digitizers and zero horizontal overflow at `1200×800`. | Top-right `SND`, `F9`, and `II` HUD buttons or Gamepad `Start`. |
+
+## Playable Heroes (`src/sim/heroes.ts`)
+
+| Hero | Title | Starter Weapon | Stats & Trait |
+| --- | --- | --- | --- |
+| **Lantern Knight** | Ashwood Vanguard | Arc Whip | `120 HP` · `100% SPD` · `100% DMG` · `100% LUCK` |
+| **Dusk Gunslinger** | Cinder Marksman | Homing Bolt | `100 HP` · `108% SPD` · `100% DMG` · `105% LUCK` |
+| **Plague Alchemist** | Gilded Apothecary | Boomerang Cleaver | `105 HP` · `102% SPD` · `100% DMG` · `120% LUCK` |
+| **Hollow Reaper** | Veil Harvester | Orbit Blades | `95 HP` · `104% SPD` · `112% DMG` · Cursed strikes |
+
+## Biomes (`src/sim/biomes.ts`)
+
+All 3 stages run on the 30-minute survival timeline (`1800 s`, overtime warden at minute 30), using deterministic biome tile grammar and boot-baked palette variants derived from the single packed atlas while strictly excluding neon/saturated grass greens.
+
+| Stage | Biome | Palette & Tile Variant | Scaling (HP / SPD / KB Res) | Stage Boss / Heavy Warden | Procedural OST (`src/audio/songs.ts`) |
+| --- | --- | --- | --- | --- | --- |
+| **I** | **Moonlit Ashwood Courtyard** | Obsidian flagstones & amber braziers (`base`, `#181b28` / `#f4a259`) | `1.00×` / `1.00×` / `+0.00` | Ashwood Necrolord / Cathedral Warden | *Moonlit Vigil* (D minor, 132 BPM) |
+| **II** | **Ember Sanctum** | Charcoal basalt & oxidized copper-teal (`tile_ember`, `#1a171d` / `#4ea8b8`) | `1.15×` / `1.04×` / `+0.05` | Cathedral Warden / Ashwood Necrolord | *Ember Choir* (C minor, 124 BPM) |
+| **III** | **Dusk Iron Moor** | Umber earth, plum-slate stone & rust-leaf gravel (`tile_moor`, `#1d161b` / `#e05a4f`) | `1.25×` / `1.08×` / `+0.10` | Crimson Moon Matriarch / Cathedral Warden | *Iron Gallop* (E minor, 140 BPM) |
+
+## Arsenal: 8 Core Weapons, 8 Relics & 8 Evolutions (All Lv1–8)
+
+Each player carries up to **6 weapon slots** and **6 passive relic slots**. Level a core weapon to **Lv8** while holding its paired passive relic, then open an **evolution-eligible treasure chest** to evolve it into its Lv1–8 mastery form. Both `CORE_WEAPONS` and `EVOLVED_WEAPONS` expose cumulative 8-level curves in `src/contracts/balanceOracle.ts`.
+
+| Core Weapon | Delivery | Core Lv1 → Lv8 (CD / Amt / Dmg) | Paired Passive Relic | Evolution | Evo Lv1 → Lv8 (CD / Amt / Dmg) | Evolution Trait |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Arc Whip** | Horizontal slash | `1350 → 1350 ms` / `1 → 2` / `10 → 40` | **Vital Vessel** (`+20% max HP ×5`) | **Crimson Lash** | `1350 → 1000 ms` / `2 → 4` / `40 → 80` | `+8 HP` lifesteal per proc |
+| **Homing Bolt** | Nearest projectile | `1200 → 1000 ms` / `1 → 4` / `10 → 30` | **Chrono Tome** (`-8% cooldown ×5`) | **Starfall Barrage** | `500 → 325 ms` / `4 → 8` / `30 → 60` (`pierce 2→5`) | `2.0–2.5×` speed high-rate stream |
+| **Orbit Blades** | Orbital ring (cycled downtime) | `3000 → 3000 ms` / `1 → 4` / `10 → 30` | **Stasis Coil** (`+10% duration ×5`) | **Aegis Gyre** | `3000 → 2300 ms` / `4 → 8` / `30 → 65` | Continuous zero-downtime player orbit |
+| **Boomerang Cleaver** | Returning boomerang | `2000 → 2000 ms` / `1 → 3` / `5 → 35` | **Gilded Die** (`+10% luck ×5`) | **Eclipse Disc** | `3300 → 2250 ms` / `1 → 4` / `77 → 140` | `2.5×` crit multiplier, heavy knockback (`6→8`) |
+| **Storm Strike** | Random sky strike | `4500 → 4500 ms` / `2 → 6` / `15 → 65` | **Echo Prism** (`+1 amount ×2`) | **Tempest Spire** | `4500 → 3100 ms` / `6 → 10` / `65 → 120` | Delayed double-strike (`450 ms`) |
+| **Frost Nova** | Sweeping freeze pulse | `2000 → 1000 ms` / `1 → 1` / `0 → 0` (`2–7 s` freeze) | **Prism Lens** (`+10% area ×5`) | **Absolute Zero** | `1000 → 650 ms` / `1 → 3` / `0 → 0` (`6–9.5 s` freeze) | `50%` HP shatter ratio |
+| **Ward Aura** | Proximity aura | `1300 → 1000 ms` / `1 → 1` / `5 → 15` | **Ember Heart** (`+0.2 HP/s regen ×5`) | **Sanctum Pulse** | `1000 → 650 ms` / `1 → 1` / `20 → 45` | Follows player, `+1 HP` lifesteal per proc |
+| **Cinder Trail** | Lobbed ground zone | `4500 → 4500 ms` / `1 → 4` / `10 → 40` | **Lodestone Ring** (`+50/33/25/20/33%` magnet) | **Inferno Wake** | `4000 → 2950 ms` / `4 → 8` / `40 → 80` | Trailing burn zones follow movement |
+
+## Progression Curve & Lucky Gilded Level-Up Rolls
+
+`RUN_PACING_TUNING` layers a strategic-tilt live-run curve cleanly over the frozen Wave 0 balance oracle:
+
+- **Active Early Pressure (Min 0–6):** Early XP increments step through `[15, 22, 32, 48, 66, 86, 106, 126, 146, 166]` (`+16/lvl` through Lv19, joining `xpRequiredForNextLevel` at Lv20+). Minute-scaled pressure floors clamp enemy HP, knockback resistance, speed, interval multipliers, and contact damage (`7` at Min 0 → `12` at Min 2 → `18` at Min 5 → `24` at Min 8, then `+2/min` capped at `42`). Periodic 16-enemy encirclement rings begin at `148 s` (every `28 s`), skeletal archers fire telegraphed arrows (`0.65 s` wind-up, `122 px/s`, `2.9 s` cooldown), and core Orbit Blades cycle active/off downtime (`2.8 s / 2.4 s` at Lv1 tightening to `4.2 s / 0.25 s` at Lv8).
+- **Superlinear Mastery & Resonance (Min 7–10+ Payoff):** Core weapons stay at `1.0×` mastery from Lv1–5 (discouraging unfocused scatter) before surging to `1.25×` (Lv6), `1.50×` (Lv7), and `1.85×` (Lv8). Evolved weapons scale from `2.25×` at Lv1 by `+0.30×` per level, paired-relic resonance adds a `1.22×` multiplier at core Lv5+ or when evolved, and cooldown reduction clamps at `0.28×`.
+- **Lucky Gilded Level-Up Rolls (`maybeGildPerkOffer`):** Every eligible weapon, evolution, or passive offer can gild (`#ffd166` card frame) with probability `min(45%, 12% × luckMul)`, awarding one of three bonus surges alongside the pick:
+  - **`+2 LEVELS` (`double_level`):** Advances two ranks at once whenever `currentLevel + 2 <= maxLevel` (45% share when eligible).
+  - **`+2 PROJECTILES` (`bonus_amount`):** Permanently grants `+2` bonus projectiles across the run.
+  - **`+30% MIGHT & AREA` (`power_surge`):** Permanently grants `+30%` damage and `+30%` area across the run.
+- **Treasure Chests & Pickups:** Elite/boss chests resolve `1`, `3`, or `5` items chronologically (`LV 7 → LV 8 → EVOLUTION!`) using Luck-scaled odds (late-game default `87% / 10% / 3%`, combined bonus capped at `75%`). Breakable props drop gold pouches, roast meat (`+35 HP`), screen-wide XP magnets, freeze stopwatches, and rare rosary purges (`4–7%`). Floor XP gems (`shard`, `diamond`, `prism`, `vault_cluster`) use a `95 ms` anticipation hop and merge oldest offscreen gems once active count exceeds `200` (back down to `180`, vault cap `100,000 XP`).
+
+## Runic Obelisk Shrines (`src/sim/shrines.ts`)
+
+Runic Obelisk Shrines anchor active movement across the endless playfield with hold-the-ring risk/reward encounters:
+
+- **Spawning & Persistence:** A guaranteed opening shrine spawns `460–580 px` from origin. As the hero explores, the sim maintains `3` uncharged shrines within an `800–1280 px` spawn ring at a minimum spacing of `780 px`. All tracked shrines (active and spent) are retained for the whole run to preserve spent appearance and spacing. An off-screen cyan pixel arrow beacons toward the nearest uncharged shrine within `1400 px`.
+- **Hold-the-Ring Activation:** Stand inside the `52 px` runic circle (around the solid `10 px` obelisk pedestal) for `2.5 s` to reach `100%` charge; stepping out decays progress at `0.35×` fill rate. Completion triggers a `132 px` radial shockwave (`290 px/s` outward knockback impulse against non-boss enemies), swaps the sprite to the weathered desaturated `shrine_spent` variant, plays `shrine_activate`, and deals **3 distinct permanent, stackable blessings** from a 7-boon pool:
+
+| Blessing | Effect | Drawback |
+| --- | --- | --- |
+| **Oath of Might** | `+15% DAMAGE` | — |
+| **Chrono Pulse** | `-10% COOLDOWN` | — |
+| **Arcane Reach** | `+18% AREA`, `+25% PICKUP` | — |
+| **Sanctuary Blood** | `+25 MAX HP`, `HEAL 40% HP` | — |
+| **Swift Stride** | `+12% SPEED`, `+10% CRIT` (`1.5×` fallback crit multiplier when baseline `<= 1`) | — |
+| **Gilded Harvest** | `+20% XP GAIN`, `+40% GOLD` | — |
+| **Cursed Bargain** | `+28% DAMAGE` | `+12% ENEMY SPD` |
+
+## `F9` Playtest Drawer (`src/ui/PlaytestDrawer.ts`)
+
+Open via `F9`, the top-right HUD `F9` chip, or triple-tapping the top-right `76×76 CSS px` corner on touch screens (also scriptable via `window.__KRUNKED_DEBUG__`).
+
+- **Live Telemetry:** `RENDER FPS`, `SIM HZ`, `ENEMIES`, `GEMS`, active `INPUT MODE`, and `MIN / HASH` (elapsed minute + FNV-1a 32-bit state hash).
+- **Audio & Biomes:** Mute toggle (`SOUND: ON/MUTED`) and instant biome-switch buttons (`1 ASH`, `2 EMBER`, `3 MOOR`).
+- **Combat & Progression Tools:** `GOD MODE` toggle, `FORCE LEVEL UP`, `SPAWN RUNIC SHRINE`, **Evolution Lab** (`MAX WEAPON + PAIR RELIC`, `SPAWN EVOLUTION CHEST`), **Spawn Chest** (`1` / `3` / `5` item), **Warp Timeline** (`+1M`, `+5M`, `BOSS`), `KILL ALL ENEMIES`, and `FPS CAP` cycle (`30` / `60` / `90` / `120` / `UNCAPPED`).
+
+## Audio Engine & `SND` Controls (`src/audio/`)
+
+100% procedural Web Audio with zero audio files. The pure sim emits cue names (`state.audioCues`, excluded from the determinism hash) and `audioEngine.ts` handles synthesis, mix hierarchy, and polyphony:
+
+- **Controls & Persistence (`src/audio/settings.ts`, `src/ui/audioControls.ts`):** Open the compact popover via the top-right HUD `SND` chip (auto-closes after `4 s` idle), use the inline row in Pause, or toggle mute from `F9`.
+  - **`MUSIC`** climbs from its quiet `20%` default (`10% → 20% → 33% → 66% → 100% → off`).
+  - **`SFX`** steps `100% → 66% → 33% → off`.
+  - **`SOUND`** toggles master mute.
+  - Settings persist under `localStorage['krunked.audio.v3']` (one-time migration lifts an untouched `v2` `10%` default to `20%`, and caps legacy `v1` music at `20%`). Hiding the browser tab fades out and suspends the `AudioContext`.
+- **Impact-First SFX Hierarchy (`dsp.ts`, `sfxBank.ts`, `cueFeel.ts`, `theory.ts`):** `49` synthesized cue IDs (`53` PCM buffer variants rendered incrementally in `4 ms` idle slices, zero on-demand stalls). The `16` base/evolved weapon cast cues sit `8–12 dB` beneath impacts and kills as soft texture with per-trigger randomization (`±14%` pitch stepping at least 25% of spread from the prior play, `±2 dB` gain, `±0.6` octave low-pass drift around `2.4 kHz`). From the 3rd consecutive cast (`<= 5 s` gap) a weapon ducks along `[1, 1, 0.70, 0.62, 0.55]`, halving again (`0.5×`) after `1.2 s` without a landed hit. Hits and kills rotate three takes on uneven cooldowns; crits chime in the active song's key; `multi_kill` (`4` weapon kills inside `30` ticks / `0.5 s`) climbs a 6-rung minor-pentatonic ladder (`[0, 3, 5, 7, 10, 12]`, `1.6 s` reset). Rapid XP pickups pluck warmly one octave below the song tonic (`[0, 3, 5, 7]` semitones, `350 ms` idle reset).
+- **3-Biome Dark-Synth OST (`songs.ts`, `musicPlayer.ts`, `scheduler.ts`):** Three original 32-bar scores (two contrasting 16-bar passes) driven by a drift-free look-ahead scheduler: half-time drums, low bass pulse, breathing minor triad pads, tolling bells, and sparse low-passed leads (nothing in a base layer plays above `A4`), each with a boss intensity layer entering on the beat and fading on boss kill.
+- **Polyphony & Master Bus (`voiceBudget.ts`, `mixer.ts`):** Hard `56`-voice ceiling (`34` music + `18` SFX + `4` fading steals) with priority stealing and per-cue cooldowns so 300-enemy swarms never starve the soundtrack or reward payoffs. Mode-aware low-pass ducking muffles music cleanly on title, pause, level-up, shrine, chest, gameover, and victory overlays, feeding a master compressor (`-16 dB`, `3.5:1`) and `tanh` soft limiter capped at `0.97`.
+
+## Architecture & Rendering Highlights
+
+- **Deterministic Simulation (`src/contracts/`, `src/sim/`):** Deep-frozen contracts (`deepFreeze()`) and pure `60 Hz` simulation (`Mulberry32` PRNG, FNV-1a state hash, `28 px` spatial hash). Statically enforced by `checkSimModuleSource()` inside `npm run check:boundaries`: zero DOM, canvas, Web Audio, wall-clock timer, `Math.random`, storage, network, or Node built-in dependencies.
+- **Unified `1×` Pixel Atlas (`public/art/atlas_main.png`, `public/art/manifest.json`, `src/assets/atlas.ts`):** Single lossless 8-bit RGBA atlas (`512×176`, `70,364` bytes, `79` sprites: `4` heroes, `4` portraits, `3` swarmers, `5` standards, `2` elites, `3` bosses, `24` icons, `13` pickups, `4` chests, `8` tiles, `9` props). Capability-gated via `hasSprite()`. On load, patches `icon.passive.gilded_die` with a clean-room `20×20` beveled die and bakes 7 offscreen variants (`flash_white`, `flash_crit`, `frozen`, `elite`, `shrine_spent`, `tile_ember`, `tile_moor`).
+- **Full-Bleed Adaptive Viewport & `90/120 Hz` Sub-Tick Interpolation (`src/render/viewport.ts`, `src/render/renderer.ts`):** Reference baseline `480×270` (`DISPLAY_CONTRACT`, `0.375×` of `1280×720`) extends edge-to-edge with square logical pixels: `640×360` at 16:9 landscape (`480..800 × 360` across other landscape ratios) and `320 px` fixed width in portrait (`360..820` tall, e.g., `320×692` on `390×844` iPhone). Integer backing scale clamps to `1..4` with `imageSmoothingEnabled = false`. Movable transforms snapshot pre-tick state and interpolate via `lerpTransform(tr, alpha, false)` quantized through `quantizeToBackingGrid(value, backingScale)` for crisp zero-mixel motion at `90` / `120` / uncapped Hz.
+- **Offline Gothic-Arcade Pixel UI (`src/ui/`):** Zero font files, external images, or CDNs. `pixelTypeface.ts` compiles the arena's bitmap glyphs (`src/render/pixelFont.ts`) into an in-memory TrueType font (`Krunked Pixel`, rendered at multiples of `8 px`); `displayType.ts` strikes blackletter metallic headings onto `1×` canvases; `uiChrome.ts` bakes chamfered iron/brass 9-slice frames and dithered vignettes on a 2 CSS px art grid; `menuModel.ts` holds pure, unit-tested view models; `confirmGuard.ts` adds a 3-second two-tap guard for destructive Pause actions.
+- **Clean-Room IP Firewall:** All identifiers, audio, pixel UI, and atlas runtime art are original. `.gitignore` blocks raw/reference media extensions, sprite projects, audio/video/font files, engine archives, secrets, `dna/`, and `*.md` except `README.md` (with an explicit `!public/art/atlas_main.png` negation). `HANDOFF.md` is disallowed and checked automatically by `scripts/check-boundaries.mjs`.
 
 ## Repository Layout
 
 ```text
 .
-├── .gitignore                      # Excludes node_modules, dist, *.md (!README.md), raw/reference media & local oracle
-├── .krunked-gate.json              # Allowlisted Gate-Watch config (top-level npmScripts only)
-├── index.html                      # Mobile-safe full-bleed viewport (viewport-fit=cover, touch-action: none, safe-area insets)
-├── package.json                    # Lean Vite + TypeScript setup (zero runtime deps)
+├── .github/workflows/deploy.yml   # CI verification and GitHub Pages static deployment
+├── .gitignore                     # IP firewall, build output, secrets, dna/, *.md (!README.md)
+├── .krunked-gate.json             # Top-level npmScripts contract for automated gates
+├── index.html                     # Full-bleed mobile viewport (viewport-fit=cover, safe areas, touch-action: none)
+├── package.json                   # Zero runtime deps; Vite 6 + TypeScript 5.8 dev tooling
+├── public/art/
+│   ├── atlas_main.png             # Allowlisted 512×176 8-bit RGBA packed 1× atlas (79 sprites)
+│   └── manifest.json              # Schema v1 frame rects, categories, and anchors
 ├── scripts/
-│   ├── check-boundaries.mjs        # Read-only verifier for gate schema, .gitignore, IP firewall & src/sim purity
-│   └── verify.mjs                  # Cross-platform runner for typecheck, test, build, and check:boundaries
+│   ├── check-boundaries.mjs       # Read-only gate schema, .gitignore, IP firewall, port & sim purity scan
+│   ├── verify.mjs                 # Sequential runner for typecheck, test, build, check:boundaries
+│   ├── verify-audio.py            # Real-Chromium OfflineAudioContext + live mix/controls verification
+│   ├── verify-menus.py            # Multi-device menu/overlay fit & input verification
+│   ├── verify-playwright.py       # Multi-viewport combat, drift guard & post-interrupt recovery check
+│   └── verify-wave2b.py           # Sub-tick compositor interpolation, FPS cap & safe-area check
 ├── src/
-│   ├── contracts/
-│   │   ├── balanceOracle.ts        # Deep-frozen clean-room wave, core/evo Lv1-8, relic, and juice curves + helpers
-│   │   ├── contracts.test.ts       # Targeted contract, evolution Lv1-8, boundary, palette, input, and atlas tests
-│   │   └── index.ts                # Frozen display, atlas gate, palette, input, and src/sim boundary contracts
-│   └── main.ts                     # Minimal obsidian-slate 480x270 boot shell with fixed-step loop & input recovery
+│   ├── assets/atlas.ts            # Capability-gated atlas loader, Gilded Die paint & 7 baked variants
+│   ├── audio/                     # Procedural Web Audio engine, DSP, 49 SFX cues, 3 biome OSTs, mixer, voice budget
+│   ├── contracts/                 # Frozen display, palette, input, boundary & 31-minute balance oracle contracts
+│   ├── input/inputManager.ts      # Desktop, mouse aim/drag, floating touch stick, drift-guarded gamepad & recovery
+│   ├── main.ts                    # Fixed 60 Hz loop, adaptive resize, render interpolation, audio/UI wiring & debug bridge
+│   ├── render/                    # Adaptive viewport, pixel font, honeyVfx lighting/shrine visuals & renderer
+│   ├── sim/                       # Pure headless sim (biomes, heroes, weapons, shrines, rng, engine, types)
+│   └── ui/                        # Offline TrueType font, display blackletter, 9-slice chrome, overlays, audio controls & F9 drawer
 ├── tsconfig.json
 └── vite.config.ts
 ```
 
-## Architecture Overview
+## Canonical Specification Note
 
-1. **Contracts Layer (`src/contracts/`)** — Single source of truth deeply locked via `deepFreeze()`. Uses erasable TypeScript syntax (`as const` maps + union types + `verbatimModuleSyntax`) so Vite, `tsc`, and Node 22 native `--experimental-strip-types` execute the exact same source without extra tooling.
-2. **Deterministic Simulation Layer Boundary (`src/sim/`, Wave 1+)** — Locked by `SIM_BOUNDARY_CONTRACT` and checked statically via `checkSimModuleSource()` (executed by `npm run check:boundaries` and unit tests). Fixed `60 Hz` tick (`fixedTickDtSec = 1/60`, frame delta clamped to `0.1s`). Every movable entity stores `InterpolatedTransform` (`prevX`, `prevY`, `x`, `y`) updated via `snapshotPrevTransform()` before each step and rendered via `lerpTransform(tr, alpha, true)`.
-   - **Allowed imports inside `src/sim/` and `src/contracts/`:** relative modules inside `src/sim/` and `src/contracts/` only (`allowExternalBareImports: false`).
-   - **Forbidden imports:** `src/render`, `src/renderer`, `src/ui`, `src/hud`, `src/audio`, `src/sfx`, `src/input`, `src/assets`, `src/atlas`, `src/platform`, `src/main`, any `node:*` built-in, `vite`, third-party bare specifiers, and non-literal dynamic `import()` / `require()`.
-   - **Forbidden runtime APIs & ambient state:**
-     - *Rendering:* `HTMLCanvasElement`, `OffscreenCanvas`, `CanvasRenderingContext2D`, `WebGLRenderingContext`, `WebGL2RenderingContext`, `requestAnimationFrame`, `cancelAnimationFrame`, `Image`, `createImageBitmap`.
-     - *UI / DOM:* `window`, `Window`, `document`, `Document`, `navigator`, `HTMLElement`, `SVGElement`, `Element`, `DOMParser`, `alert`, `confirm`, `prompt`.
-     - *Audio:* `Audio`, `AudioContext`, `webkitAudioContext`, `OfflineAudioContext`, `HTMLAudioElement`, `speechSynthesis`.
-     - *Wall-clock time & timers:* `Date`, `performance`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `queueMicrotask`.
-     - *Uncontrolled randomness:* `Math.random`, `crypto` (simulation modules MUST consume an injected `SeededRng` via `SimStepFn<TState>`).
-     - *Storage, network & escape hatches:* `localStorage`, `sessionStorage`, `indexedDB`, `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `globalThis`, `process`.
-   - **Test exclusion:** Unit tests (`*.test.*` / `*.spec.*`) are excluded from the runtime boundary scan so headless Node assertions can drive `src/sim/` directly.
-3. **Rendering & Atlas Gate (`src/contracts/index.ts`)** — Renders natively on a unified `1x` pixel grid (`480x270`, exact `0.375x` scale of `1280x720`), forcing `imageSmoothingEnabled = false` and clamping the integer backing store multiplier to `1..4` via `computeIntegerBackingScale()`. Textured draw paths MUST gate behind `hasSprite(manifest, key, expectedCategory)` and gracefully fall back when a sheet is absent or unloaded.
-4. **Input & Interrupt Recovery (`src/contracts/index.ts`, `src/main.ts`)** — Supports WASD/Arrows, optional mouse follow, dynamic floating touch thumbstick (`touch-action: none`, `viewport-fit=cover`, safe-area insets, portrait & landscape), and Gamepad API (`0.22` radial deadzone + clamped `0.18` resting-axis drift guard). `createRestoredInputState()` clears edge latches and stale touch drags on frame 1 after exiting pause or releasing `F9`, while immediately honoring actively held directional keys.
-
-## Frozen Contracts Summary
-
-### Unified Display & Sprite Grid
-
-- **Logical Canvas:** `480x270` (`16:9`), `pixelGrid: 1`, `imageSmoothingEnabled: false`, integer backing scale `1..4`.
-- **FPS Caps (`FPS_CAPS`):** `30`, `60`, `90`, `120`, `0` (`UNCAPPED`).
-- **Native Sprite Dimensions (`SPRITE_DIMENSIONS`):**
-  - Heroes: `24x24` | Hero Portraits: `64x64`
-  - Swarmers: `16x16` | Standards: `24x24` | Elites: `32x32` | Bosses: `48x48`
-  - HUD/Weapon Icons: `20x20` | Pickups: `16x16` (`16..24`) | Chests: `24x24` (`16..24`)
-  - Tiles: `16x16` | Props: `16x16` or `32x32`
-
-### Anti-Green Default Palette (`PALETTE`)
-
-Neon and saturated grass greens are banned from default surfaces (enforced by `isDisallowedGrassGreenHex()` in unit tests):
-
-| Role | Token | Value |
-| --- | --- | --- |
-| Deep background | `bgDeep` | `#181b28` |
-| Surface / secondary tile | `bgSurface` | `#232738` |
-| Grid seam | `gridLine` | `#2b3044` |
-| Compact HUD ink patch | `hudInkSolid` / `hudInkBackdrop` | `#0e101a` / `rgba(14, 16, 26, 0.84)` |
-| Primary warm accent | `accentAmber` | `#f4a259` |
-| Primary / muted text | `textPrimary` / `textMuted` | `#eef0f7` / `#9aa3be` |
-
-## Clean-Room Balance Oracle Digest (`src/contracts/balanceOracle.ts`)
-
-All names and identifiers are 100% original. Full 31-minute (0–30) pacing data and levels 1–8 cumulative weapon curves live in `src/contracts/balanceOracle.ts` (with the local raw anonymized dump stored strictly gitignored at `.krunked-survivors-assets/oracle.json`).
-
-### Selected Wave Pacing Milestones (`WAVE_TIMELINE`)
-
-HP unit = `10` HP (`computeEnemyHp` scales flagged stage bosses linearly by `playerLevel`). Logical px/s = `speedRefUnits * 1.1 * 0.375`. Active cap hits a global ceiling of `300`.
-
-| Min | Interval | Min Cap | Avg HP | Avg Spd (ref / logical) | KB Res | Boss / Elite (`baseHpUnits`, KB res) | Event | Chest (`1w / 3% / 5%`) |
-| ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
-| 0 | 1000 ms | 15 | 5 | 140 / 57.8 | 0.00 | None | — | — |
-| 1 | 1000 ms | 30 | 6 | 120 / 49.5 | 0.10 | Field elite (`5`, 0.0) | — | `30 / 0% / 0%` (evo*) |
-| 5 | 1000 ms | 10 | 150 | 100 / 41.3 | 0.70 | Heavy warden (`50`, 1.0) | Ring encirclement | `100 / 5% / 1%` |
-| 10 | 500 ms | 10 | 110 | 100 / 41.3 | 0.70 | Stage boss (`15 * lv`, 1.0) | Ring encirclement | `100 / 10% / 3%` (evo) |
-| 11 | 100 ms | 300 | 15 | 100 / 41.3 | 0.00 | None | Swarm rush (`r=1`) | — |
-| 15 | 100 ms | 100 | 200 | 123.3 / 50.9 | 0.60 | Stage boss (`20 * lv`, 0.9) | Ring encirclement | `100 / 10% / 3%` (evo) |
-| 20 | 100 ms | 100 | 307 | 106.7 / 44.0 | 0.87 | Stage boss (`25 * lv`, 1.0) | Dual swarm (`r=20`) | `100 / 10% / 3%` (evo) |
-| 25 | 100 ms | 100 | 500 | 80 / 33.0 | 1.00 | Stage boss (`15 * lv`, 1.0) | Ring (`r=5`) | `100 / 10% / 3%` (evo) |
-| 29 | 100 ms | 300 | 50 | 140 / 57.8 | 0.00 | Field elite (`5`, 0.0) | Swarm (`r=19`) | `100 / 10% / 3%` (evo) |
-| 30 | 10000 ms | 1 | — | — | 1.00 | Overtime warden (`65535 * lv`, 1.0 immune) | Timed surge | — |
-
-### 8 Core Weapons, Passive Relics & 1:1 Evolutions (All Lv1–8)
-
-Both `CORE_WEAPONS` and `EVOLVED_WEAPONS` expose cumulative 8-level arrays (`levels[0..7]`) spanning `cooldownMs`, `amount`, `areaMul`, `speedMul`, `pierce`, `durationMs`, and `knockback` (queried via `getWeaponLevelStats()` and `getEvolutionLevelStats()`). Each evolution's `levels[0]` (also aliased on `stats`) preserves its unlock baseline; levels `2..8` are deterministic clean-room mastery curves.
-
-| Core Weapon | Delivery | Core Lv1 -> Lv8 (CD / Amt / Dmg) | Paired Passive Relic | Evolution | Evo Lv1 -> Lv8 (CD / Amt / Dmg) |
-| --- | --- | --- | --- | --- | --- |
-| Arc Whip | Horizontal slash | `1350 -> 1350 ms` / `1 -> 2` / `10 -> 40` | Vital Vessel (`+20% maxHp x5`) | Crimson Lash | `1350 -> 1000 ms` / `2 -> 4` / `40 -> 80` |
-| Homing Bolt | Nearest projectile | `1200 -> 1000 ms` / `1 -> 4` / `10 -> 30` | Chrono Tome (`-8% cooldown x5`) | Starfall Barrage | `500 -> 325 ms` / `4 -> 8` / `30 -> 60` (`p 2->5`) |
-| Orbit Blades | Orbital ring | `3000 -> 3000 ms` / `1 -> 4` / `10 -> 30` | Stasis Coil (`+10% duration x5`) | Aegis Gyre | `3000 -> 2300 ms` / `4 -> 8` / `30 -> 65` |
-| Boomerang Cleaver | Returning boomerang | `2000 -> 2000 ms` / `1 -> 3` / `5 -> 35` | Gilded Die (`+10% luck x5`) | Eclipse Disc | `3300 -> 2250 ms` / `1 -> 4` / `77 -> 140` |
-| Storm Strike | Random sky strike | `4500 -> 4500 ms` / `2 -> 6` / `15 -> 65` | Echo Prism (`+1 amount x2`) | Tempest Spire | `4500 -> 3100 ms` / `6 -> 10` / `65 -> 120` |
-| Frost Nova | Sweeping freeze pulse | `2000 -> 1000 ms` / `1 -> 1` / `0 -> 0` (2–7s freeze) | Prism Lens (`+10% area x5`) | Absolute Zero | `1000 -> 650 ms` / `1 -> 3` / `0 -> 0` (6–9.5s freeze) |
-| Ward Aura | Proximity aura | `1300 -> 1000 ms` / `1 -> 1` / `5 -> 15` | Ember Heart (`+0.2 regen x5`) | Sanctum Pulse | `1000 -> 650 ms` / `1 -> 1` / `20 -> 45` |
-| Cinder Trail | Lobbed ground zone | `4500 -> 4500 ms` / `1 -> 4` / `10 -> 40` | Lodestone Ring (`+50/33/25/20/33% magnet`) | Inferno Wake | `4000 -> 2950 ms` / `4 -> 8` / `40 -> 80` |
-
-### Core Juice Constants (`JUICE_CURVES`)
-
-- **XP Gem Tiers:** Shard (`1 XP`), Diamond (`2–9 XP`), Prism (`10–49 XP`), Vault Cluster (`50+ XP`).
-- **Magnet Pull:** `30 px` base logical radius, `95 ms` anticipation hop (`-58 px/s`), pull starts at `110 px/s`, accelerates at `680 px/s^2` up to `420 px/s`, collects within `7 px`.
-- **Floor Gem Merge:** Triggers above `200` active ground gems, collapsing oldest offscreen gems down to `180` into a single vault gem (`max 100,000 XP`) without hijacking magnetized gems.
-- **Level XP Curve:** `5` XP for Lv1 -> Lv2, `+10/lvl` through Lv19, `+13/lvl` for Lv20–39 (with `+600` milestone bonus at Lv20), `+16/lvl` at Lv40+ (with `+2400` milestone bonus at Lv40).
-- **Hit-Flash & Hit-Stop:** Hit-flash presets at `30 ms` / `60 ms` / `120 ms`; hit-stop micro-freeze budget capped at `100 ms/s` (`0 ms` normal, `16 ms` crit, `32 ms` elite kill, `65 ms` boss kill, `120 ms` evolution, `180 ms` cooldown).
-- **Default Late-Game Chest Multi-Drop (`standard_late`):** `87%` 1-item / `10%` 3-item / `3%` 5-item (bonus tiers scale with `luckMul`, capped at `75%` combined).
-
-## Clean-Room IP Firewall
-
-Only numeric pacing ratios, stat curves, and timing parameters inform `src/contracts/balanceOracle.ts`. Zero external art, sprites, fonts, audio, shaders, binaries, lore, or retail names are copied, extracted, or referenced in tracked files or `dist/`. Raw/reference media extensions — including images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.tga`, `.tif`, `.tiff`, `.ico`, `.svg`, `.avif`, `.dds`, `.ktx`, `.ktx2`), sprite/design project files (`.ase`, `.aseprite`, `.psd`, `.psb`, `.pyxel`, `.kra`, `.xcf`, `.clip`, `.ai`, `.eps`, `.atlas`, `.plist`, `.fnt`), audio, video, fonts, shaders, and archives — remain ignored by default in `.gitignore` (if original synthesized or authored assets are introduced later, add explicit `!path` negations per asset).
-
-## Canonical Specification & Executable Acceptance Checks
-
-Per repository policy (`*.md` ignored except `!README.md`), `README.md` is the canonical tracked specification (local `SPEC.md` and `ARCHITECTURE.md` remain untracked mirrors). Every Wave 0 requirement maps to an executable, exit-code-enforced check wired through `.krunked-gate.json`:
-
-| ID | Requirement | Executable Command | Pass Criterion |
-| --- | --- | --- | --- |
-| `AC-01` | Strict TypeScript typing | `npm run typecheck` | `tsc --noEmit` exits `0` with `strict`, `noUncheckedIndexedAccess`, and `verbatimModuleSyntax`. |
-| `AC-02` | Deep-frozen contracts & 0–30 wave oracle | `npm run test` | `BALANCE_ORACLE`, `WAVE_TIMELINE` (31 entries, interval `>= 100 ms`, caps `1..300`, KB resistance `0..1`), `DISPLAY_CONTRACT`, `PALETTE`, `INPUT_CONTRACT`, and `SIM_BOUNDARY_CONTRACT` pass `Object.isFrozen` and boundary helper assertions. |
-| `AC-03` | 8×8×8 roster with Lv1–8 core and Lv1–8 evolution curves | `npm run test` | 8 core weapons, 8 unique paired passives, and 8 unique 1:1 evolutions; both `weapon.levels` and `evo.levels` have length `8` with monotonic non-regressing cooldown, amount, area, speed, pierce, duration, and knockback curves, `evo.stats` equals `evo.levels[0]`, and clamped lookup helpers pass. |
-| `AC-04` | Juice, XP curve, gem-merge, hit-flash/stop, chest jackpot | `npm run test` | `floorThreshold === 200`, `targetActiveAfterMerge < 200`, hit-flash `[30, 60, 120]`, `maxFreezeMsPerSecond <= 100`, Lv1/2/20/40 XP milestones, and `resolveChestItemCount()` tier thresholds pass. |
-| `AC-05` | Unified `480x270` `1x` grid, FPS caps, interpolation & `hasSprite()` | `npm run test` | `imageSmoothingEnabled === false`, integer backing scale clamped `1..4`, FPS cap list `[30, 60, 90, 120, 0]`, `snapshotPrevTransform()`/`lerpTransform()`, all `SPRITE_DIMENSIONS`, and positive/negative `hasSprite()` gating pass. |
-| `AC-06` | Anti-green default palette & multi-device input recovery | `npm run test` | Zero `PALETTE` entries trigger `isDisallowedGrassGreenHex()`, gamepad deadzone `0.22` + resting drift baseline guard (`0.18`), touch `touch-action: none` + `viewport-fit=cover` + portrait/landscape, and frame-1 resume state via `createRestoredInputState()` pass. |
-| `AC-07` | Deterministic `src/sim/` & `src/contracts/` boundary | `npm run check:boundaries` & `npm run test` | Zero violations from `checkSimModuleSource()` across all non-test runtime files in `src/contracts/` and `src/sim/`; synthetic tests confirm rejection of rendering, UI/DOM, audio, wall-clock/timer, randomness, storage/network, escape-hatch, bare external, `node:`, and dynamic imports. |
-| `AC-08` | `.gitignore` & IP-firewall coverage (tracked files + `dist/`) | `npm run check:boundaries` | `git check-ignore --no-index` ignores all required image, sprite project, audio, video, font, shader, archive, named-directory, local `*.md`, and secret probes while leaving `README.md` unignored; `HANDOFF.md` is absent; zero tracked or `dist/` files carry disallowed extensions, embedded inline image/audio/font data URIs, or forbidden clean-room markers. |
-| `AC-09` | Gate schema, port isolation & browser viewport directives | `npm run check:boundaries` | `.krunked-gate.json` contains only top-level `npmScripts` (no `version`) mapped to valid `package.json` scripts; no runtime/tooling file configures reserved ports `4242`, `4319`, or `5050`; `vite.config.ts` retains `es2020`, `chrome87`, `safari14`; `index.html` retains `viewport-fit=cover`, `safe-area-inset-top`, `touch-action: none`. |
-| `AC-10` | Clean cross-browser production bundle | `npm run build` | `vite build` exits `0` emitting `dist/` with no runtime dependencies, validated read-only by `check:boundaries` inside `npm run verify`. |
-
-## Wave 1 Vertical Slice (Moonlit Ashwood Courtyard)
-
-- **Packed 1x Sprite Atlas (`public/art/atlas_main.png`, `public/art/manifest.json`):** Lossless 8-bit RGBA (`bitDepth=8`, `colorType=6`, `512x176`, strict binary alpha `[0, 255]`, `~69 KB`, `79` sprites) packed off-repo from the 4 source sprite sheets with `#222034` removed, right-facing normalization, Golden Ruler calibration anchored on `Lantern Knight` (`24x24`), base weapons/entities registered before evolved variants, and strict `hasSprite()` capability gating via `src/assets/atlas.ts`.
-- **Deterministic Simulation (`src/sim/`):** Headless `60 Hz` loop (`rng.ts`, `heroes.ts`, `types.ts`, `weapons.ts`, `engine.ts`, `sim.test.ts`) with Mulberry32 `SeededRng`, FNV-1a `computeStateHash()`, uniform spatial-hash enemy separation, 4 playable heroes (`Lantern Knight`, `Dusk Gunslinger`, `Plague Alchemist`, `Hollow Reaper`), `balanceOracle.ts`-driven weapons/relics/evolutions, XP anticipation hop + accelerating vacuum + `>200` offscreen gem-cluster merge, budgeted hit-stop, hit-flash, breakable courtyard props, and `1/3/5` treasure chest reveals.
-- **Renderer & Pixel Typography (`src/render/`):** Unified `480x270` `1x` canvas (`imageSmoothingEnabled = false`) with custom integer-aligned bitmap font (`pixelFont.ts`), dark indigo-slate tiled flagstones, pixel-stepped lantern pools & pulses, grounded contact shadows, crit-tiered floating damage numerals clamped off the HUD with late-fade outline alpha.
-- **Audio (`src/audio/`):** 100% procedural Web Audio, zero audio files. The sim only emits cue names (`state.audioCues`, outside the state hash); `audioEngine.ts` decides how they sound.
-  - **SFX (`dsp.ts`, `sfxBank.ts`):** each effect is a pure PCM recipe rendered once on idle slices, then played as a single pitched buffer source. XP chimes climb a minor-pentatonic ladder in the active song's key and reset after 350 ms idle (`theory.ts`).
-  - **Hierarchy (`cueFeel.ts`):** impacts and kills carry the mix; auto-fired weapon casts are texture, 8-12 dB under them at the speaker (gated in `verify-audio.py`). Every cast shifts pitch (within 14%), loudness (within 2 dB), and brightness. From its third straight cast a weapon ducks 30-45%, and halves again after 1.2 s without a hit. Hits and kills rotate three takes on uneven cooldowns, crits chime in the song's key, and four weapon kills inside 0.5 s (`multi_kill`) climb a pentatonic ladder.
-  - **Music (`songs.ts`, `musicPlayer.ts`, `scheduler.ts`):** three original 32-bar scores on a drift-free look-ahead scheduler: Moonlit Vigil (Ashwood, D minor, 132 BPM), Ember Choir (Sanctum, C minor, 124 BPM), Iron Gallop (Moor, E minor, 140 BPM). House style is slow dark synth: half-time drums, a low bass pulse, held minor pads that breathe on the beat, and a sparse lead, all low-passed under 1.3 kHz with nothing in a base layer above A4. Each has a boss layer that enters on the beat and fades out on the kill.
-  - **Polyphony (`voiceBudget.ts`):** 56 source nodes maximum: 34 music + 18 SFX + 4 fading steals, so a horde cannot starve the band. Per-cue cooldowns and priority stealing keep rewards and bosses audible.
-  - **Mix (`mixer.ts`):** menus duck and muffle the music; master runs through a compressor and a soft limiter that tops out at 0.97. Hiding the tab suspends the context.
-  - **Controls:** `SND` HUD button, Pause row, and an `F9` mute toggle, persisted under `localStorage['krunked.audio.v3']`. Music defaults to 20%; a `v2` save moves up once if it still holds the old 10% default, and a `v1` save is capped at 20%. `python scripts/verify-audio.py` (after `npm run build`) measures the rendered signal and drives every control in real Chromium.
-- **Multi-Device Controls & `F9` Playtest Drawer (`src/input/`, `src/ui/`):** WASD/Arrows, live mouse aim + drag follow, dynamic floating touch thumbstick (`touch-action: none`, `viewport-fit=cover`, CSS safe-area insets, responsive portrait deck & triple-tap top-right drawer toggle), Gamepad API (`0.22` radial deadzone + clamped `0.18` resting-axis drift calibration + menu nav), collapsible `src/ui/PlaytestDrawer.ts` (`F9`), mandatory frame-1 input restoration on `F9`/pause close, and `window.__KRUNKED_DEBUG__` test bridge.
-- **Gothic-Arcade Menus (`src/ui/`, styles in `src/ui/menus.css`):** every menu sits on a 2 CSS px art grid (one arena pixel at 1280x720). No image, font file, or CDN: all chrome is drawn at boot.
-  - **Type:** `pixelTypeface.ts` compiles the HUD's bitmap glyphs into an in-memory TrueType font, so set DOM text at multiples of 8px. `displayType.ts` strikes the blackletter headlines on canvas.
-  - **Chrome:** `uiChrome.ts` bakes the 9-slice frames, stone, and dithered vignettes; `tintChrome(el, hex)` recolors one element's frame.
-  - **HUD buttons:** `computeAdaptiveViewport()` sizes the `SND` / `F9` / pause row (`hudButtons`) from the canvas HUD's scale, at least 36px with a mouse and 48px on touch screens.
-  - **Two-tap guard:** Pause's Restart and Quit arm on the first press and run on a second within 3 seconds (`confirmGuard.ts`).
-  - **Logic:** `menuModel.ts` is pure and unit-tested (stat chips, evolution badge, damage ledger). `overlays.ts` only builds DOM, and `bindNav()` gives each screen one selection shared by keyboard, gamepad, mouse, and Tab.
-  - **Check:** `python scripts/verify-menus.py` (after `npm run build`) drives every menu with real keyboard, mouse, touch, and gamepad input, asserts fit and 48px targets on Desktop, iPhone, and Tesla, and saves shots under `%TEMP%/krunked-qa-menus/`.
-
-## Top-5 Scope-vs-Quality Trap List
-
-1. **Subpixel shimmer & mixed sprite resolutions:** Drawing rotated/scaled HUD icons or arbitrary vector sprites next to pixel art breaks crispness immediately. Keep every gameplay render strictly on the `480x270` `1x` grid with `imageSmoothingEnabled = false` and `hasSprite()` dimension validation.
-2. **Garbage-collection stalls at 300 active enemies + 200+ XP gems:** Allocating per-hit objects, unmerged XP gems, or `O(n^2)` pairwise separation blows frame budgets on Safari iOS and Tesla Chromium. Pool projectiles/gems/damage numbers, enforce the `>200` gem vault-merge threshold, and partition queries with a fixed uniform spatial hash.
-3. **Hit-stop freeze starvation during late-game swarms:** Triggering even `16 ms` of hit-stop on every crit when hitting 60 enemies per second locks simulation progression to a crawl. Enforce `maxFreezeMsPerSecond: 100` and `minCooldownBetweenFreezesMs: 180` strictly outside normal hits.
-4. **Stuck controls across touch Safari, drifting gamepads, and `F9`/pause transitions:** Missing `touch-action: none` triggers iOS rubber-band scrolling; cheap pads with `0.08–0.16` resting bias drift endlessly; losing `keyup` during pause/`F9` freezes movement on resume. Route every device through `INPUT_CONTRACT` and rebuild state via `createRestoredInputState()` on resume frame 1.
-5. **Scope creep past the 8x8x8 core roster before combat feel lands:** Implementing meta-shops, alternate stages, or extra relics before Arc Whip through Cinder Trail feel punchy (anticipation hop on gems, `60 ms` hit-flash, knockback resistance sawtooth, chest 1/3/5 anticipation) leaves a bloated but flat prototype. Nail the core 30-minute loop first.
+Per repository markdown policy (`*.md` ignored except `!README.md`), `README.md` is the canonical tracked specification for `krunked-survivors`. Local `ARCHITECTURE.md` / `SPEC.md` mirrors and `dna/` exports remain gitignored, and `HANDOFF.md` is strictly excluded.

@@ -1,0 +1,773 @@
+/**
+ * Clean-Room Gameplay & Juice Math Oracle (Wave 0 Frozen Contract).
+ *
+ * All identifiers, weapon/relic titles, evolutions, and enemy tiers are 100%
+ * original. Numeric curves preserve survivor-horde pacing ratios calibrated to
+ * our unified 480x270 (1x pixel grid, 0.375x of 1280x720) logical space.
+ *
+ * Conventions:
+ * - `pierce: -1` indicates infinite penetration / full-sweep hitbox coverage.
+ * - `knockbackResistance` is normalized to `[0, 1]` (`0` = full knockback, `1` = immune).
+ * - `frost_nova` is normalized to a full 8-level curve with 1:1 passive evolution pairing
+ *   (`prism_lens` -> `absolute_zero`) for uniform progression UI handling.
+ * - `lodestone_ring` preserves compounding multipliers `[0.5, 0.33, 0.25, 0.2, 0.33]`
+ *   yielding clean total pickup radii of `1.5x, 2.0x, 2.5x, 3.0x, 4.0x`.
+ */
+
+/** Recursively applies `Object.freeze` to lock runtime contracts against mutation. */
+export function deepFreeze<T>(value: T): Readonly<T> {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      deepFreeze((value as Record<string, unknown>)[key]);
+    }
+  }
+  return value;
+}
+
+export type EnemyArchetype = 'swarmer' | 'standard' | 'heavy_elite' | 'mini_boss' | 'apex_warden';
+
+export type BossRole = 'field_elite' | 'heavy_warden' | 'stage_boss' | 'overtime_warden';
+
+export type SwarmEventKind = 'swarm_rush' | 'ring_encirclement' | 'timed_surge';
+
+export type ChestProfileId =
+  | 'tutorial_m01'
+  | 'early_elite'
+  | 'early_boss'
+  | 'mid_elite'
+  | 'mid_boss_pre_evo'
+  | 'standard_late';
+
+export type ChestItemCount = 1 | 3 | 5;
+
+export interface SwarmEventSpec {
+  readonly kind: SwarmEventKind;
+  readonly delayMs: number;
+  readonly durationMs: number;
+  readonly repeat: number;
+  readonly chancePct: number;
+}
+
+export interface BossSpawnSpec {
+  readonly role: BossRole;
+  readonly baseHpUnits: number;
+  readonly scalesWithPlayerLevel: boolean;
+  readonly speedRefUnits: number;
+  readonly logicalSpeedPxPerSec: number;
+  readonly contactDamage: number;
+  readonly knockbackResistance: number;
+  readonly knockbackImmune: boolean;
+  readonly xpReward: number;
+  readonly scaleMul: number;
+}
+
+export interface WaveMinuteSpec {
+  readonly minute: number;
+  readonly timestampSec: number;
+  readonly spawnIntervalMs: number;
+  readonly minActiveCap: number;
+  readonly maxActiveCap: number;
+  readonly avgBaseHpUnits: number;
+  readonly avgBaseHpPoints: number;
+  readonly speedRefUnits: number;
+  readonly logicalSpeedPxPerSec: number;
+  readonly contactDamage: number;
+  readonly knockbackResistance: number;
+  readonly avgXpReward: number;
+  readonly archetypeMix: readonly EnemyArchetype[];
+  readonly swarmEvents: readonly SwarmEventSpec[];
+  readonly elitesAndBosses: readonly BossSpawnSpec[];
+  readonly chestProfileId: ChestProfileId | null;
+}
+
+export type WeaponId =
+  | 'arc_whip'
+  | 'homing_bolt'
+  | 'orbit_blades'
+  | 'boomerang_cleaver'
+  | 'storm_strike'
+  | 'frost_nova'
+  | 'ward_aura'
+  | 'cinder_trail';
+
+export type PassiveId =
+  | 'vital_vessel'
+  | 'chrono_tome'
+  | 'stasis_coil'
+  | 'gilded_die'
+  | 'echo_prism'
+  | 'prism_lens'
+  | 'ember_heart'
+  | 'lodestone_ring';
+
+export type EvolutionId =
+  | 'crimson_lash'
+  | 'starfall_barrage'
+  | 'aegis_gyre'
+  | 'eclipse_disc'
+  | 'tempest_spire'
+  | 'absolute_zero'
+  | 'sanctum_pulse'
+  | 'inferno_wake';
+
+export type WeaponDeliveryPattern =
+  | 'horizontal_slash'
+  | 'nearest_projectile'
+  | 'orbital_ring'
+  | 'returning_boomerang'
+  | 'random_sky_strike'
+  | 'sweeping_freeze_pulse'
+  | 'proximity_aura'
+  | 'lobbed_ground_zone';
+
+export type PassiveStatKey =
+  | 'maxHp'
+  | 'cooldown'
+  | 'duration'
+  | 'luck'
+  | 'amount'
+  | 'area'
+  | 'regen'
+  | 'magnet';
+
+export type PassiveStackMode = 'additive' | 'multiplicative';
+
+export interface WeaponLevelCurvePoint {
+  readonly level: number;
+  readonly powerUnits: number;
+  readonly damage: number;
+  readonly cooldownMs: number;
+  readonly repeatIntervalMs: number;
+  readonly hitboxDelayMs: number;
+  readonly amount: number;
+  readonly areaMul: number;
+  readonly speedMul: number;
+  readonly pierce: number;
+  readonly durationMs: number;
+  readonly knockback: number;
+  readonly freezeDurationMs: number;
+}
+
+export interface CoreWeaponSpec {
+  readonly id: WeaponId;
+  readonly name: string;
+  readonly delivery: WeaponDeliveryPattern;
+  readonly rarityWeight: number;
+  readonly poolLimit: number;
+  readonly critChance: number;
+  readonly critMultiplier: number;
+  readonly pairedPassiveId: PassiveId;
+  readonly evolutionId: EvolutionId;
+  readonly levels: readonly WeaponLevelCurvePoint[];
+}
+
+export interface PassiveRelicSpec {
+  readonly id: PassiveId;
+  readonly name: string;
+  readonly stat: PassiveStatKey;
+  readonly stackMode: PassiveStackMode;
+  readonly maxLevel: number;
+  readonly rarityWeight: number;
+  readonly perLevelDeltas: readonly number[];
+}
+
+export interface EvolutionTraitFlags {
+  readonly lifestealPerProc: number;
+  readonly continuousOrbit: boolean;
+  readonly followsPlayer: boolean;
+  readonly doubleStrikeDelayMs: number;
+  readonly shatterHpRatio: number;
+}
+
+export interface EvolvedWeaponSpec {
+  readonly id: EvolutionId;
+  readonly name: string;
+  readonly baseWeaponId: WeaponId;
+  readonly requiresPassiveId: PassiveId;
+  readonly poolLimit: number;
+  readonly critChance: number;
+  readonly critMultiplier: number;
+  readonly stats: WeaponLevelCurvePoint;
+  readonly traits: EvolutionTraitFlags;
+}
+
+export interface XpGemTierSpec {
+  readonly tier: 'shard' | 'diamond' | 'prism' | 'vault_cluster';
+  readonly minXp: number;
+  readonly defaultXp: number;
+  readonly maxXp: number | null;
+  readonly spriteSizePx: 16;
+  readonly paletteToken: 'xpShard' | 'xpDiamond' | 'xpPrism' | 'xpVault';
+}
+
+export interface ChestJackpotTierSpec {
+  readonly id: ChestProfileId;
+  readonly oneItemBaseWeight: number;
+  readonly threeItemChancePct: number;
+  readonly fiveItemChancePct: number;
+  readonly canEvolve: boolean;
+  readonly earliestMinute: number;
+}
+
+export const UNIT_SCALE = deepFreeze({
+  hpUnitToPoints: 10,
+  powerUnitToDamage: 10,
+  stageTimeLimitSec: 1800,
+  stagePlayerSpeedMul: 1.1,
+  stageEnemySpeedMul: 1.1,
+  refSpeedToLogicalPxMul: 0.375,
+  startingSpawns: 10,
+  globalActiveEnemyCap: 300,
+  inverseHpGrowthPerMinute: 0.05,
+  inverseSpeedGrowthPerMinute: 0.005,
+});
+
+export const BASE_HERO_STATS = deepFreeze({
+  maxHp: 100,
+  vanguardMaxHp: 120,
+  baseArmor: 0,
+  baseRegenPerSec: 0,
+  moveSpeedRefUnits: 138,
+  moveSpeedLogicalPxPerSec: 56.9,
+  moveSpeedMul: 1,
+  mightMul: 1,
+  cooldownMul: 1,
+  areaMul: 1,
+  projectileSpeedMul: 1,
+  durationMul: 1,
+  bonusAmount: 0,
+  luckMul: 1,
+  growthMul: 1,
+  greedMul: 1,
+  curseMul: 1,
+  pickupRadiusLogicalPx: 30,
+  contactInvulnMs: 180,
+  hitboxRadiusLogicalPx: 6,
+  maxWeaponSlots: 6,
+  maxPassiveSlots: 6,
+});
+
+export const DESTRUCTIBLE_SPAWN_ORACLE = deepFreeze({
+  intervalMs: 1000,
+  baseChancePct: 10,
+  maxChancePct: 50,
+  maxActive: 10,
+});
+
+export const CHEST_JACKPOT_PROFILES: Readonly<Record<ChestProfileId, ChestJackpotTierSpec>> =
+  deepFreeze({
+    tutorial_m01: {
+      id: 'tutorial_m01',
+      oneItemBaseWeight: 30,
+      threeItemChancePct: 0,
+      fiveItemChancePct: 0,
+      canEvolve: true,
+      earliestMinute: 1,
+    },
+    early_elite: {
+      id: 'early_elite',
+      oneItemBaseWeight: 40,
+      threeItemChancePct: 5,
+      fiveItemChancePct: 0,
+      canEvolve: false,
+      earliestMinute: 3,
+    },
+    early_boss: {
+      id: 'early_boss',
+      oneItemBaseWeight: 100,
+      threeItemChancePct: 5,
+      fiveItemChancePct: 1,
+      canEvolve: false,
+      earliestMinute: 5,
+    },
+    mid_boss_pre_evo: {
+      id: 'mid_boss_pre_evo',
+      oneItemBaseWeight: 50,
+      threeItemChancePct: 10,
+      fiveItemChancePct: 3,
+      canEvolve: false,
+      earliestMinute: 7,
+    },
+    mid_elite: {
+      id: 'mid_elite',
+      oneItemBaseWeight: 50,
+      threeItemChancePct: 5,
+      fiveItemChancePct: 1,
+      canEvolve: true,
+      earliestMinute: 12,
+    },
+    standard_late: {
+      id: 'standard_late',
+      oneItemBaseWeight: 100,
+      threeItemChancePct: 10,
+      fiveItemChancePct: 3,
+      canEvolve: true,
+      earliestMinute: 10,
+    },
+  });
+
+/** Minute-by-minute (0..30) stage wave pacing timeline extracted cleanly from reference ratios. */
+export const WAVE_TIMELINE: readonly WaveMinuteSpec[] = deepFreeze([
+  { minute: 0, timestampSec: 0, spawnIntervalMs: 1000, minActiveCap: 15, maxActiveCap: 30, avgBaseHpUnits: 0.5, avgBaseHpPoints: 5, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 5, knockbackResistance: 0, avgXpReward: 1, archetypeMix: ['swarmer'], swarmEvents: [], elitesAndBosses: [], chestProfileId: null },
+  { minute: 1, timestampSec: 60, spawnIntervalMs: 1000, minActiveCap: 30, maxActiveCap: 38, avgBaseHpUnits: 0.55, avgBaseHpPoints: 5.5, speedRefUnits: 120, logicalSpeedPxPerSec: 49.5, contactDamage: 7.5, knockbackResistance: 0.1, avgXpReward: 1, archetypeMix: ['standard', 'swarmer'], swarmEvents: [], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'tutorial_m01' },
+  { minute: 2, timestampSec: 120, spawnIntervalMs: 500, minActiveCap: 50, maxActiveCap: 62, avgBaseHpUnits: 0.37, avgBaseHpPoints: 3.7, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 5, knockbackResistance: 0, avgXpReward: 1, archetypeMix: ['swarmer'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 5000, durationMs: 0, repeat: 2, chancePct: 100 }], elitesAndBosses: [], chestProfileId: null },
+  { minute: 3, timestampSec: 180, spawnIntervalMs: 250, minActiveCap: 40, maxActiveCap: 50, avgBaseHpUnits: 1.5, avgBaseHpPoints: 15, speedRefUnits: 100, logicalSpeedPxPerSec: 41.25, contactDamage: 10, knockbackResistance: 0, avgXpReward: 2, archetypeMix: ['standard'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 5000, durationMs: 0, repeat: 1, chancePct: 10 }], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'early_elite' },
+  { minute: 4, timestampSec: 240, spawnIntervalMs: 500, minActiveCap: 30, maxActiveCap: 38, avgBaseHpUnits: 1.25, avgBaseHpPoints: 12.5, speedRefUnits: 150, logicalSpeedPxPerSec: 61.88, contactDamage: 7.5, knockbackResistance: 0.5, avgXpReward: 1.75, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 5000, durationMs: 0, repeat: 1, chancePct: 10 }], elitesAndBosses: [], chestProfileId: null },
+  { minute: 5, timestampSec: 300, spawnIntervalMs: 1000, minActiveCap: 10, maxActiveCap: 30, avgBaseHpUnits: 15, avgBaseHpPoints: 150, speedRefUnits: 100, logicalSpeedPxPerSec: 41.25, contactDamage: 10, knockbackResistance: 0.7, avgXpReward: 2.5, archetypeMix: ['heavy_elite'], swarmEvents: [{ kind: 'ring_encirclement', delayMs: 0, durationMs: 30000, repeat: 0, chancePct: 0 }], elitesAndBosses: [{ role: 'heavy_warden', baseHpUnits: 50, scalesWithPlayerLevel: false, speedRefUnits: 80, logicalSpeedPxPerSec: 33, contactDamage: 20, knockbackResistance: 1, knockbackImmune: true, xpReward: 3, scaleMul: 1 }], chestProfileId: 'early_boss' },
+  { minute: 6, timestampSec: 360, spawnIntervalMs: 500, minActiveCap: 20, maxActiveCap: 30, avgBaseHpUnits: 8, avgBaseHpPoints: 80, speedRefUnits: 100, logicalSpeedPxPerSec: 41.25, contactDamage: 10, knockbackResistance: 0.45, avgXpReward: 1.75, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 5000, durationMs: 0, repeat: 1, chancePct: 10 }], elitesAndBosses: [], chestProfileId: null },
+  { minute: 7, timestampSec: 420, spawnIntervalMs: 500, minActiveCap: 80, maxActiveCap: 100, avgBaseHpUnits: 2.67, avgBaseHpPoints: 26.7, speedRefUnits: 126.7, logicalSpeedPxPerSec: 52.26, contactDamage: 6.7, knockbackResistance: 0.233, avgXpReward: 1.5, archetypeMix: ['standard', 'swarmer'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 5000, durationMs: 0, repeat: 5, chancePct: 80 }], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'mid_boss_pre_evo' },
+  { minute: 8, timestampSec: 480, spawnIntervalMs: 1500, minActiveCap: 100, maxActiveCap: 125, avgBaseHpUnits: 1, avgBaseHpPoints: 10, speedRefUnits: 100, logicalSpeedPxPerSec: 41.25, contactDamage: 10, knockbackResistance: 0.2, avgXpReward: 1, archetypeMix: ['standard'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 15000, durationMs: 0, repeat: 2, chancePct: 80 }], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 27, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0.9, knockbackImmune: false, xpReward: 2.5, scaleMul: 1 }], chestProfileId: null },
+  { minute: 9, timestampSec: 540, spawnIntervalMs: 500, minActiveCap: 30, maxActiveCap: 38, avgBaseHpUnits: 14, avgBaseHpPoints: 140, speedRefUnits: 120, logicalSpeedPxPerSec: 49.5, contactDamage: 10, knockbackResistance: 0.55, avgXpReward: 1.75, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 15000, durationMs: 0, repeat: 2, chancePct: 70 }], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'mid_boss_pre_evo' },
+  { minute: 10, timestampSec: 600, spawnIntervalMs: 500, minActiveCap: 10, maxActiveCap: 30, avgBaseHpUnits: 11, avgBaseHpPoints: 110, speedRefUnits: 100, logicalSpeedPxPerSec: 41.25, contactDamage: 10, knockbackResistance: 0.7, avgXpReward: 2.5, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [{ kind: 'ring_encirclement', delayMs: 0, durationMs: 0, repeat: 0, chancePct: 100 }], elitesAndBosses: [{ role: 'stage_boss', baseHpUnits: 15, scalesWithPlayerLevel: true, speedRefUnits: 160, logicalSpeedPxPerSec: 66, contactDamage: 20, knockbackResistance: 1, knockbackImmune: true, xpReward: 50, scaleMul: 1.5 }], chestProfileId: 'standard_late' },
+  { minute: 11, timestampSec: 660, spawnIntervalMs: 100, minActiveCap: 300, maxActiveCap: 300, avgBaseHpUnits: 1.5, avgBaseHpPoints: 15, speedRefUnits: 100, logicalSpeedPxPerSec: 41.25, contactDamage: 10, knockbackResistance: 0, avgXpReward: 2, archetypeMix: ['standard'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 5000, durationMs: 0, repeat: 1, chancePct: 10 }], elitesAndBosses: [], chestProfileId: null },
+  { minute: 12, timestampSec: 720, spawnIntervalMs: 250, minActiveCap: 20, maxActiveCap: 30, avgBaseHpUnits: 6.83, avgBaseHpPoints: 68.3, speedRefUnits: 143.3, logicalSpeedPxPerSec: 59.11, contactDamage: 9.7, knockbackResistance: 0.4, avgXpReward: 1.83, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 5000, durationMs: 0, repeat: 1, chancePct: 10 }], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'mid_elite' },
+  { minute: 13, timestampSec: 780, spawnIntervalMs: 500, minActiveCap: 150, maxActiveCap: 188, avgBaseHpUnits: 6.67, avgBaseHpPoints: 66.7, speedRefUnits: 176.7, logicalSpeedPxPerSec: 72.89, contactDamage: 8, knockbackResistance: 0.733, avgXpReward: 1.67, archetypeMix: ['heavy_elite'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 1200, durationMs: 0, repeat: 20, chancePct: 70 }, { kind: 'swarm_rush', delayMs: 2300, durationMs: 0, repeat: 20, chancePct: 70 }], elitesAndBosses: [], chestProfileId: null },
+  { minute: 14, timestampSec: 840, spawnIntervalMs: 100, minActiveCap: 20, maxActiveCap: 30, avgBaseHpUnits: 22.5, avgBaseHpPoints: 225, speedRefUnits: 135, logicalSpeedPxPerSec: 55.69, contactDamage: 12, knockbackResistance: 0.55, avgXpReward: 2.25, archetypeMix: ['heavy_elite'], swarmEvents: [], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'standard_late' },
+  { minute: 15, timestampSec: 900, spawnIntervalMs: 100, minActiveCap: 100, maxActiveCap: 125, avgBaseHpUnits: 20, avgBaseHpPoints: 200, speedRefUnits: 123.3, logicalSpeedPxPerSec: 50.86, contactDamage: 11.3, knockbackResistance: 0.6, avgXpReward: 2.33, archetypeMix: ['heavy_elite'], swarmEvents: [{ kind: 'ring_encirclement', delayMs: 0, durationMs: 0, repeat: 0, chancePct: 80 }], elitesAndBosses: [{ role: 'stage_boss', baseHpUnits: 20, scalesWithPlayerLevel: true, speedRefUnits: 130, logicalSpeedPxPerSec: 53.62, contactDamage: 20, knockbackResistance: 0.9, knockbackImmune: false, xpReward: 30, scaleMul: 1.5 }], chestProfileId: 'standard_late' },
+  { minute: 16, timestampSec: 960, spawnIntervalMs: 100, minActiveCap: 100, maxActiveCap: 125, avgBaseHpUnits: 24, avgBaseHpPoints: 240, speedRefUnits: 93.3, logicalSpeedPxPerSec: 38.49, contactDamage: 13.3, knockbackResistance: 0.8, avgXpReward: 2.67, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'mid_elite' },
+  { minute: 17, timestampSec: 1020, spawnIntervalMs: 1000, minActiveCap: 20, maxActiveCap: 30, avgBaseHpUnits: 50, avgBaseHpPoints: 500, speedRefUnits: 80, logicalSpeedPxPerSec: 33, contactDamage: 20, knockbackResistance: 1, avgXpReward: 3, archetypeMix: ['heavy_elite'], swarmEvents: [], elitesAndBosses: [], chestProfileId: null },
+  { minute: 18, timestampSec: 1080, spawnIntervalMs: 500, minActiveCap: 60, maxActiveCap: 75, avgBaseHpUnits: 28.5, avgBaseHpPoints: 285, speedRefUnits: 90, logicalSpeedPxPerSec: 37.13, contactDamage: 15, knockbackResistance: 0.85, avgXpReward: 2.75, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'standard_late' },
+  { minute: 19, timestampSec: 1140, spawnIntervalMs: 500, minActiveCap: 100, maxActiveCap: 125, avgBaseHpUnits: 28.5, avgBaseHpPoints: 285, speedRefUnits: 90, logicalSpeedPxPerSec: 37.13, contactDamage: 15, knockbackResistance: 0.85, avgXpReward: 2.75, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [], elitesAndBosses: [], chestProfileId: null },
+  { minute: 20, timestampSec: 1200, spawnIntervalMs: 100, minActiveCap: 100, maxActiveCap: 125, avgBaseHpUnits: 30.67, avgBaseHpPoints: 306.7, speedRefUnits: 106.7, logicalSpeedPxPerSec: 44.01, contactDamage: 13.3, knockbackResistance: 0.867, avgXpReward: 2.67, archetypeMix: ['heavy_elite'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 1200, durationMs: 0, repeat: 20, chancePct: 70 }, { kind: 'swarm_rush', delayMs: 2300, durationMs: 0, repeat: 20, chancePct: 70 }], elitesAndBosses: [{ role: 'stage_boss', baseHpUnits: 25, scalesWithPlayerLevel: true, speedRefUnits: 80, logicalSpeedPxPerSec: 33, contactDamage: 20, knockbackResistance: 1, knockbackImmune: true, xpReward: 25, scaleMul: 1.5 }], chestProfileId: 'standard_late' },
+  { minute: 21, timestampSec: 1260, spawnIntervalMs: 100, minActiveCap: 300, maxActiveCap: 300, avgBaseHpUnits: 3, avgBaseHpPoints: 30, speedRefUnits: 20, logicalSpeedPxPerSec: 8.25, contactDamage: 1, knockbackResistance: 0, avgXpReward: 2, archetypeMix: ['standard'], swarmEvents: [], elitesAndBosses: [{ role: 'heavy_warden', baseHpUnits: 50, scalesWithPlayerLevel: false, speedRefUnits: 80, logicalSpeedPxPerSec: 33, contactDamage: 20, knockbackResistance: 1, knockbackImmune: true, xpReward: 3, scaleMul: 1 }], chestProfileId: null },
+  { minute: 22, timestampSec: 1320, spawnIntervalMs: 100, minActiveCap: 200, maxActiveCap: 250, avgBaseHpUnits: 26.5, avgBaseHpPoints: 265, speedRefUnits: 50, logicalSpeedPxPerSec: 20.63, contactDamage: 10.5, knockbackResistance: 0.5, avgXpReward: 2.5, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'standard_late' },
+  { minute: 23, timestampSec: 1380, spawnIntervalMs: 100, minActiveCap: 300, maxActiveCap: 300, avgBaseHpUnits: 26.5, avgBaseHpPoints: 265, speedRefUnits: 50, logicalSpeedPxPerSec: 20.63, contactDamage: 10.5, knockbackResistance: 0.5, avgXpReward: 2.5, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'standard_late' },
+  { minute: 24, timestampSec: 1440, spawnIntervalMs: 100, minActiveCap: 300, maxActiveCap: 300, avgBaseHpUnits: 26.5, avgBaseHpPoints: 265, speedRefUnits: 50, logicalSpeedPxPerSec: 20.63, contactDamage: 10.5, knockbackResistance: 0.5, avgXpReward: 2.5, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [], elitesAndBosses: [{ role: 'heavy_warden', baseHpUnits: 50, scalesWithPlayerLevel: false, speedRefUnits: 80, logicalSpeedPxPerSec: 33, contactDamage: 20, knockbackResistance: 1, knockbackImmune: true, xpReward: 3, scaleMul: 1 }], chestProfileId: null },
+  { minute: 25, timestampSec: 1500, spawnIntervalMs: 100, minActiveCap: 100, maxActiveCap: 125, avgBaseHpUnits: 50, avgBaseHpPoints: 500, speedRefUnits: 80, logicalSpeedPxPerSec: 33, contactDamage: 20, knockbackResistance: 1, avgXpReward: 3, archetypeMix: ['heavy_elite'], swarmEvents: [{ kind: 'ring_encirclement', delayMs: 10000, durationMs: 10000, repeat: 5, chancePct: 100 }], elitesAndBosses: [{ role: 'stage_boss', baseHpUnits: 15, scalesWithPlayerLevel: true, speedRefUnits: 160, logicalSpeedPxPerSec: 66, contactDamage: 30, knockbackResistance: 1, knockbackImmune: true, xpReward: 50, scaleMul: 1.5 }], chestProfileId: 'standard_late' },
+  { minute: 26, timestampSec: 1560, spawnIntervalMs: 100, minActiveCap: 150, maxActiveCap: 188, avgBaseHpUnits: 26.5, avgBaseHpPoints: 265, speedRefUnits: 50, logicalSpeedPxPerSec: 20.63, contactDamage: 10.5, knockbackResistance: 0.5, avgXpReward: 2.5, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [], elitesAndBosses: [], chestProfileId: null },
+  { minute: 27, timestampSec: 1620, spawnIntervalMs: 100, minActiveCap: 300, maxActiveCap: 300, avgBaseHpUnits: 24, avgBaseHpPoints: 240, speedRefUnits: 93.3, logicalSpeedPxPerSec: 38.49, contactDamage: 13.3, knockbackResistance: 0.8, avgXpReward: 2.67, archetypeMix: ['heavy_elite', 'standard'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 0, durationMs: 0, repeat: 0, chancePct: 100 }, { kind: 'swarm_rush', delayMs: 3000, durationMs: 0, repeat: 19, chancePct: 100 }], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'standard_late' },
+  { minute: 28, timestampSec: 1680, spawnIntervalMs: 100, minActiveCap: 300, maxActiveCap: 300, avgBaseHpUnits: 16, avgBaseHpPoints: 160, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0.45, avgXpReward: 16.25, archetypeMix: ['heavy_elite', 'mini_boss'], swarmEvents: [], elitesAndBosses: [], chestProfileId: null },
+  { minute: 29, timestampSec: 1740, spawnIntervalMs: 100, minActiveCap: 300, maxActiveCap: 300, avgBaseHpUnits: 5, avgBaseHpPoints: 50, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, avgXpReward: 30, archetypeMix: ['mini_boss'], swarmEvents: [{ kind: 'swarm_rush', delayMs: 0, durationMs: 0, repeat: 0, chancePct: 100 }, { kind: 'swarm_rush', delayMs: 3000, durationMs: 0, repeat: 19, chancePct: 100 }], elitesAndBosses: [{ role: 'field_elite', baseHpUnits: 5, scalesWithPlayerLevel: false, speedRefUnits: 140, logicalSpeedPxPerSec: 57.75, contactDamage: 10, knockbackResistance: 0, knockbackImmune: false, xpReward: 30, scaleMul: 1 }], chestProfileId: 'standard_late' },
+  { minute: 30, timestampSec: 1800, spawnIntervalMs: 10000, minActiveCap: 1, maxActiveCap: 1, avgBaseHpUnits: 0, avgBaseHpPoints: 0, speedRefUnits: 0, logicalSpeedPxPerSec: 0, contactDamage: 0, knockbackResistance: 1, avgXpReward: 0, archetypeMix: [], swarmEvents: [{ kind: 'timed_surge', delayMs: 0, durationMs: 0, repeat: 0, chancePct: 100 }], elitesAndBosses: [{ role: 'overtime_warden', baseHpUnits: 65535, scalesWithPlayerLevel: true, speedRefUnits: 1200, logicalSpeedPxPerSec: 495, contactDamage: 65535, knockbackResistance: 1, knockbackImmune: true, xpReward: 0, scaleMul: 1.5 }], chestProfileId: null },
+]);
+
+/** Eight original core weapon archetypes with cumulative levels 1-8 stats. */
+export const CORE_WEAPONS: Readonly<Record<WeaponId, CoreWeaponSpec>> = deepFreeze({
+  arc_whip: {
+    id: 'arc_whip',
+    name: 'Arc Whip',
+    delivery: 'horizontal_slash',
+    rarityWeight: 100,
+    poolLimit: 30,
+    critChance: 0.2,
+    critMultiplier: 2,
+    pairedPassiveId: 'vital_vessel',
+    evolutionId: 'crimson_lash',
+    levels: [
+      { level: 1, powerUnits: 1, damage: 10, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 1, damage: 10, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 1.5, damage: 15, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 2, damage: 20, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.1, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 2.5, damage: 25, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.1, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 3, damage: 30, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.2, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 3.5, damage: 35, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.2, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 4, damage: 40, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.2, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+    ],
+  },
+  homing_bolt: {
+    id: 'homing_bolt',
+    name: 'Homing Bolt',
+    delivery: 'nearest_projectile',
+    rarityWeight: 100,
+    poolLimit: 60,
+    critChance: 0,
+    critMultiplier: 1,
+    pairedPassiveId: 'chrono_tome',
+    evolutionId: 'starfall_barrage',
+    levels: [
+      { level: 1, powerUnits: 1, damage: 10, cooldownMs: 1200, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: 1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 1, damage: 10, cooldownMs: 1200, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1, speedMul: 1, pierce: 1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 1, damage: 10, cooldownMs: 1000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1, speedMul: 1, pierce: 1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 1, damage: 10, cooldownMs: 1000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 3, areaMul: 1, speedMul: 1, pierce: 1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 2, damage: 20, cooldownMs: 1000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 3, areaMul: 1, speedMul: 1, pierce: 1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 2, damage: 20, cooldownMs: 1000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 4, areaMul: 1, speedMul: 1, pierce: 1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 2, damage: 20, cooldownMs: 1000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 4, areaMul: 1, speedMul: 1, pierce: 2, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 3, damage: 30, cooldownMs: 1000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 4, areaMul: 1, speedMul: 1, pierce: 2, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+    ],
+  },
+  orbit_blades: {
+    id: 'orbit_blades',
+    name: 'Orbit Blades',
+    delivery: 'orbital_ring',
+    rarityWeight: 80,
+    poolLimit: 50,
+    critChance: 0,
+    critMultiplier: 1,
+    pairedPassiveId: 'stasis_coil',
+    evolutionId: 'aegis_gyre',
+    levels: [
+      { level: 1, powerUnits: 1, damage: 10, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 3000, knockback: 2, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 1, damage: 10, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 2, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 3000, knockback: 2, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 1, damage: 10, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 2, areaMul: 1.25, speedMul: 1.3, pierce: -1, durationMs: 3000, knockback: 2, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 2, damage: 20, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 2, areaMul: 1.25, speedMul: 1.3, pierce: -1, durationMs: 3500, knockback: 2, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 2, damage: 20, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 3, areaMul: 1.25, speedMul: 1.3, pierce: -1, durationMs: 3500, knockback: 2, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 2, damage: 20, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 3, areaMul: 1.5, speedMul: 1.6, pierce: -1, durationMs: 3500, knockback: 2, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 3, damage: 30, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 3, areaMul: 1.5, speedMul: 1.6, pierce: -1, durationMs: 4000, knockback: 2, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 3, damage: 30, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 4, areaMul: 1.5, speedMul: 1.6, pierce: -1, durationMs: 4000, knockback: 2, freezeDurationMs: 0 },
+    ],
+  },
+  boomerang_cleaver: {
+    id: 'boomerang_cleaver',
+    name: 'Boomerang Cleaver',
+    delivery: 'returning_boomerang',
+    rarityWeight: 80,
+    poolLimit: 100,
+    critChance: 0,
+    critMultiplier: 1,
+    pairedPassiveId: 'gilded_die',
+    evolutionId: 'eclipse_disc',
+    levels: [
+      { level: 1, powerUnits: 0.5, damage: 5, cooldownMs: 2000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 1.5, damage: 15, cooldownMs: 2000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 1.5, damage: 15, cooldownMs: 2000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 1, areaMul: 1.1, speedMul: 1.25, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 1.5, damage: 15, cooldownMs: 2000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.1, speedMul: 1.25, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 2.5, damage: 25, cooldownMs: 2000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.1, speedMul: 1.25, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 2.5, damage: 25, cooldownMs: 2000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.2, speedMul: 1.5, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 2.5, damage: 25, cooldownMs: 2000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 3, areaMul: 1.2, speedMul: 1.5, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 3.5, damage: 35, cooldownMs: 2000, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 3, areaMul: 1.2, speedMul: 1.5, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+    ],
+  },
+  storm_strike: {
+    id: 'storm_strike',
+    name: 'Storm Strike',
+    delivery: 'random_sky_strike',
+    rarityWeight: 80,
+    poolLimit: 50,
+    critChance: 0,
+    critMultiplier: 1,
+    pairedPassiveId: 'echo_prism',
+    evolutionId: 'tempest_spire',
+    levels: [
+      { level: 1, powerUnits: 1.5, damage: 15, cooldownMs: 4500, repeatIntervalMs: 50, hitboxDelayMs: 0, amount: 2, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 1.5, damage: 15, cooldownMs: 4500, repeatIntervalMs: 50, hitboxDelayMs: 0, amount: 3, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 2.5, damage: 25, cooldownMs: 4500, repeatIntervalMs: 50, hitboxDelayMs: 0, amount: 3, areaMul: 2, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 2.5, damage: 25, cooldownMs: 4500, repeatIntervalMs: 50, hitboxDelayMs: 0, amount: 4, areaMul: 2, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 4.5, damage: 45, cooldownMs: 4500, repeatIntervalMs: 50, hitboxDelayMs: 0, amount: 4, areaMul: 3, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 4.5, damage: 45, cooldownMs: 4500, repeatIntervalMs: 50, hitboxDelayMs: 0, amount: 5, areaMul: 3, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 6.5, damage: 65, cooldownMs: 4500, repeatIntervalMs: 50, hitboxDelayMs: 0, amount: 5, areaMul: 4, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 6.5, damage: 65, cooldownMs: 4500, repeatIntervalMs: 50, hitboxDelayMs: 0, amount: 6, areaMul: 4, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+    ],
+  },
+  frost_nova: {
+    id: 'frost_nova',
+    name: 'Frost Nova',
+    delivery: 'sweeping_freeze_pulse',
+    rarityWeight: 70,
+    poolLimit: 10,
+    critChance: 0,
+    critMultiplier: 1,
+    pairedPassiveId: 'prism_lens',
+    evolutionId: 'absolute_zero',
+    levels: [
+      { level: 1, powerUnits: 0, damage: 0, cooldownMs: 2000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 2000, knockback: 0, freezeDurationMs: 2000 },
+      { level: 2, powerUnits: 0, damage: 0, cooldownMs: 2000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 3000, knockback: 0, freezeDurationMs: 3000 },
+      { level: 3, powerUnits: 0, damage: 0, cooldownMs: 1500, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 3000, knockback: 0, freezeDurationMs: 3000 },
+      { level: 4, powerUnits: 0, damage: 0, cooldownMs: 1500, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 4000, knockback: 0, freezeDurationMs: 4000 },
+      { level: 5, powerUnits: 0, damage: 0, cooldownMs: 1500, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 5000, knockback: 0, freezeDurationMs: 5000 },
+      { level: 6, powerUnits: 0, damage: 0, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 5000, knockback: 0, freezeDurationMs: 5000 },
+      { level: 7, powerUnits: 0, damage: 0, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 6000, knockback: 0, freezeDurationMs: 6000 },
+      { level: 8, powerUnits: 0, damage: 0, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1.2, speedMul: 1, pierce: -1, durationMs: 7000, knockback: 0, freezeDurationMs: 7000 },
+    ],
+  },
+  ward_aura: {
+    id: 'ward_aura',
+    name: 'Ward Aura',
+    delivery: 'proximity_aura',
+    rarityWeight: 70,
+    poolLimit: 50,
+    critChance: 0,
+    critMultiplier: 1,
+    pairedPassiveId: 'ember_heart',
+    evolutionId: 'sanctum_pulse',
+    levels: [
+      { level: 1, powerUnits: 0.5, damage: 5, cooldownMs: 1300, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 0.7, damage: 7, cooldownMs: 1300, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1.4, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 0.8, damage: 8, cooldownMs: 1200, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1.4, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 0.9, damage: 9, cooldownMs: 1200, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1.6, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 1.1, damage: 11, cooldownMs: 1100, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1.6, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 1.2, damage: 12, cooldownMs: 1100, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1.8, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 1.3, damage: 13, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1.8, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 1.5, damage: 15, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 2, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+    ],
+  },
+  cinder_trail: {
+    id: 'cinder_trail',
+    name: 'Cinder Trail',
+    delivery: 'lobbed_ground_zone',
+    rarityWeight: 100,
+    poolLimit: 20,
+    critChance: 0,
+    critMultiplier: 1,
+    pairedPassiveId: 'lodestone_ring',
+    evolutionId: 'inferno_wake',
+    levels: [
+      { level: 1, powerUnits: 1, damage: 10, cooldownMs: 4500, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 2000, knockback: 0, freezeDurationMs: 0 },
+      { level: 2, powerUnits: 1, damage: 10, cooldownMs: 4500, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 2, areaMul: 1.2, speedMul: 1, pierce: -1, durationMs: 2000, knockback: 0, freezeDurationMs: 0 },
+      { level: 3, powerUnits: 2, damage: 20, cooldownMs: 4500, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 2, areaMul: 1.2, speedMul: 1, pierce: -1, durationMs: 2500, knockback: 0, freezeDurationMs: 0 },
+      { level: 4, powerUnits: 2, damage: 20, cooldownMs: 4500, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 3, areaMul: 1.4, speedMul: 1, pierce: -1, durationMs: 2500, knockback: 0, freezeDurationMs: 0 },
+      { level: 5, powerUnits: 3, damage: 30, cooldownMs: 4500, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 3, areaMul: 1.4, speedMul: 1, pierce: -1, durationMs: 2750, knockback: 0, freezeDurationMs: 0 },
+      { level: 6, powerUnits: 3, damage: 30, cooldownMs: 4500, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 4, areaMul: 1.6, speedMul: 1, pierce: -1, durationMs: 2750, knockback: 0, freezeDurationMs: 0 },
+      { level: 7, powerUnits: 3.5, damage: 35, cooldownMs: 4500, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 4, areaMul: 1.6, speedMul: 1, pierce: -1, durationMs: 3000, knockback: 0, freezeDurationMs: 0 },
+      { level: 8, powerUnits: 4, damage: 40, cooldownMs: 4500, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 4, areaMul: 1.8, speedMul: 1, pierce: -1, durationMs: 3000, knockback: 0, freezeDurationMs: 0 },
+    ],
+  },
+});
+
+/** Eight original passive relics paired 1:1 with `CORE_WEAPONS`. */
+export const PASSIVE_RELICS: Readonly<Record<PassiveId, PassiveRelicSpec>> = deepFreeze({
+  vital_vessel: { id: 'vital_vessel', name: 'Vital Vessel', stat: 'maxHp', stackMode: 'additive', maxLevel: 5, rarityWeight: 90, perLevelDeltas: [0.2, 0.2, 0.2, 0.2, 0.2] },
+  chrono_tome: { id: 'chrono_tome', name: 'Chrono Tome', stat: 'cooldown', stackMode: 'additive', maxLevel: 5, rarityWeight: 50, perLevelDeltas: [-0.08, -0.08, -0.08, -0.08, -0.08] },
+  stasis_coil: { id: 'stasis_coil', name: 'Stasis Coil', stat: 'duration', stackMode: 'additive', maxLevel: 5, rarityWeight: 100, perLevelDeltas: [0.1, 0.1, 0.1, 0.1, 0.1] },
+  gilded_die: { id: 'gilded_die', name: 'Gilded Die', stat: 'luck', stackMode: 'additive', maxLevel: 5, rarityWeight: 100, perLevelDeltas: [0.1, 0.1, 0.1, 0.1, 0.1] },
+  echo_prism: { id: 'echo_prism', name: 'Echo Prism', stat: 'amount', stackMode: 'additive', maxLevel: 2, rarityWeight: 50, perLevelDeltas: [1, 1] },
+  prism_lens: { id: 'prism_lens', name: 'Prism Lens', stat: 'area', stackMode: 'additive', maxLevel: 5, rarityWeight: 100, perLevelDeltas: [0.1, 0.1, 0.1, 0.1, 0.1] },
+  ember_heart: { id: 'ember_heart', name: 'Ember Heart', stat: 'regen', stackMode: 'additive', maxLevel: 5, rarityWeight: 90, perLevelDeltas: [0.2, 0.2, 0.2, 0.2, 0.2] },
+  lodestone_ring: { id: 'lodestone_ring', name: 'Lodestone Ring', stat: 'magnet', stackMode: 'multiplicative', maxLevel: 5, rarityWeight: 100, perLevelDeltas: [0.5, 0.33, 0.25, 0.2, 0.33] },
+});
+
+/** Eight original evolved weapons unlocked when a core weapon hits Lv8 with its paired relic. */
+export const EVOLVED_WEAPONS: Readonly<Record<EvolutionId, EvolvedWeaponSpec>> = deepFreeze({
+  crimson_lash: {
+    id: 'crimson_lash',
+    name: 'Crimson Lash',
+    baseWeaponId: 'arc_whip',
+    requiresPassiveId: 'vital_vessel',
+    poolLimit: 30,
+    critChance: 0.1,
+    critMultiplier: 2,
+    stats: { level: 1, powerUnits: 4, damage: 40, cooldownMs: 1350, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 2, areaMul: 1.3, speedMul: 1, pierce: -1, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+    traits: { lifestealPerProc: 8, continuousOrbit: false, followsPlayer: false, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
+  },
+  starfall_barrage: {
+    id: 'starfall_barrage',
+    name: 'Starfall Barrage',
+    baseWeaponId: 'homing_bolt',
+    requiresPassiveId: 'chrono_tome',
+    poolLimit: 60,
+    critChance: 0,
+    critMultiplier: 1,
+    stats: { level: 1, powerUnits: 3, damage: 30, cooldownMs: 500, repeatIntervalMs: 100, hitboxDelayMs: 0, amount: 4, areaMul: 1, speedMul: 2, pierce: 2, durationMs: 0, knockback: 1, freezeDurationMs: 0 },
+    traits: { lifestealPerProc: 0, continuousOrbit: false, followsPlayer: false, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
+  },
+  aegis_gyre: {
+    id: 'aegis_gyre',
+    name: 'Aegis Gyre',
+    baseWeaponId: 'orbit_blades',
+    requiresPassiveId: 'stasis_coil',
+    poolLimit: 50,
+    critChance: 0,
+    critMultiplier: 1,
+    stats: { level: 1, powerUnits: 3, damage: 30, cooldownMs: 3000, repeatIntervalMs: 0, hitboxDelayMs: 1700, amount: 4, areaMul: 1.75, speedMul: 1.5, pierce: -1, durationMs: 3000, knockback: 4, freezeDurationMs: 0 },
+    traits: { lifestealPerProc: 0, continuousOrbit: true, followsPlayer: true, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
+  },
+  eclipse_disc: {
+    id: 'eclipse_disc',
+    name: 'Eclipse Disc',
+    baseWeaponId: 'boomerang_cleaver',
+    requiresPassiveId: 'gilded_die',
+    poolLimit: 20,
+    critChance: 0.1,
+    critMultiplier: 2.5,
+    stats: { level: 1, powerUnits: 7.7, damage: 77, cooldownMs: 3300, repeatIntervalMs: 500, hitboxDelayMs: 0, amount: 1, areaMul: 1.2, speedMul: 2, pierce: -1, durationMs: 0, knockback: 6, freezeDurationMs: 0 },
+    traits: { lifestealPerProc: 0, continuousOrbit: false, followsPlayer: false, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
+  },
+  tempest_spire: {
+    id: 'tempest_spire',
+    name: 'Tempest Spire',
+    baseWeaponId: 'storm_strike',
+    requiresPassiveId: 'echo_prism',
+    poolLimit: 70,
+    critChance: 0,
+    critMultiplier: 1,
+    stats: { level: 1, powerUnits: 6.5, damage: 65, cooldownMs: 4500, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 6, areaMul: 4, speedMul: 1, pierce: -1, durationMs: 0, knockback: 0, freezeDurationMs: 0 },
+    traits: { lifestealPerProc: 0, continuousOrbit: false, followsPlayer: false, doubleStrikeDelayMs: 450, shatterHpRatio: 0 },
+  },
+  absolute_zero: {
+    id: 'absolute_zero',
+    name: 'Absolute Zero',
+    baseWeaponId: 'frost_nova',
+    requiresPassiveId: 'prism_lens',
+    poolLimit: 10,
+    critChance: 0,
+    critMultiplier: 1,
+    stats: { level: 1, powerUnits: 0, damage: 0, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 1, speedMul: 1, pierce: -1, durationMs: 6000, knockback: 0, freezeDurationMs: 6000 },
+    traits: { lifestealPerProc: 0, continuousOrbit: false, followsPlayer: false, doubleStrikeDelayMs: 0, shatterHpRatio: 0.5 },
+  },
+  sanctum_pulse: {
+    id: 'sanctum_pulse',
+    name: 'Sanctum Pulse',
+    baseWeaponId: 'ward_aura',
+    requiresPassiveId: 'ember_heart',
+    poolLimit: 50,
+    critChance: 0,
+    critMultiplier: 1,
+    stats: { level: 1, powerUnits: 2, damage: 20, cooldownMs: 1000, repeatIntervalMs: 0, hitboxDelayMs: 0, amount: 1, areaMul: 3, speedMul: 1, pierce: -1, durationMs: 1300, knockback: 0, freezeDurationMs: 0 },
+    traits: { lifestealPerProc: 1, continuousOrbit: false, followsPlayer: true, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
+  },
+  inferno_wake: {
+    id: 'inferno_wake',
+    name: 'Inferno Wake',
+    baseWeaponId: 'cinder_trail',
+    requiresPassiveId: 'lodestone_ring',
+    poolLimit: 30,
+    critChance: 0,
+    critMultiplier: 1,
+    stats: { level: 1, powerUnits: 4, damage: 40, cooldownMs: 4000, repeatIntervalMs: 300, hitboxDelayMs: 500, amount: 4, areaMul: 2, speedMul: 1, pierce: -1, durationMs: 4000, knockback: 0, freezeDurationMs: 0 },
+    traits: { lifestealPerProc: 0, continuousOrbit: false, followsPlayer: true, doubleStrikeDelayMs: 0, shatterHpRatio: 0 },
+  },
+});
+
+export const JUICE_CURVES = deepFreeze({
+  xpGemTiers: [
+    { tier: 'shard', minXp: 1, defaultXp: 1, maxXp: 1.99, spriteSizePx: 16, paletteToken: 'xpShard' },
+    { tier: 'diamond', minXp: 2, defaultXp: 2, maxXp: 9.99, spriteSizePx: 16, paletteToken: 'xpDiamond' },
+    { tier: 'prism', minXp: 10, defaultXp: 10, maxXp: 49.99, spriteSizePx: 16, paletteToken: 'xpPrism' },
+    { tier: 'vault_cluster', minXp: 50, defaultXp: 50, maxXp: null, spriteSizePx: 16, paletteToken: 'xpVault' },
+  ] as readonly XpGemTierSpec[],
+  magnet: {
+    baseRadiusLogicalPx: 30,
+    anticipationHopDurationMs: 95,
+    anticipationHopSpeedPxPerSec: -58,
+    initialPullSpeedPxPerSec: 110,
+    pullAccelerationPxPerSec2: 680,
+    maxPullSpeedPxPerSec: 420,
+    collectSnapRadiusLogicalPx: 7,
+    screenVacuumPullSpeedPxPerSec: 360,
+  },
+  gemClusterMerge: {
+    floorThreshold: 200,
+    targetActiveAfterMerge: 180,
+    mergeStrategy: 'oldest_offscreen_into_vault_gem' as const,
+    maxVaultGemValue: 100_000,
+    preserveMagnetizedGems: true,
+  },
+  levelXpCurve: {
+    level1Xp: 5,
+    earlyTierEndLevel: 19,
+    earlyStepPerLevel: 10,
+    midTierStartLevel: 20,
+    midTierEndLevel: 39,
+    midStepPerLevel: 13,
+    midMilestoneBonusAt20: 600,
+    lateTierStartLevel: 40,
+    lateStepPerLevel: 16,
+    lateMilestoneBonusAt40: 2400,
+  },
+  hitFlash: {
+    extractedDurationsMs: [30, 60, 120] as const,
+    microMs: 30,
+    standardMs: 60,
+    heavyCritMs: 120,
+    standardTintToken: 'hitFlashLight' as const,
+    critTintToken: 'hitFlashCrit' as const,
+  },
+  hitStop: {
+    normalHitMs: 0,
+    critHitMs: 16,
+    eliteKillMs: 32,
+    bossKillMs: 65,
+    evolutionTriggerMs: 120,
+    maxFreezeMsPerSecond: 100,
+    minCooldownBetweenFreezesMs: 180,
+  },
+  knockback: {
+    baseImpulseLogicalPxPerSec: 68,
+    decayRatePerSec: 12,
+    maxDisplacementLogicalPx: 22,
+  },
+  chestJackpotWeights: CHEST_JACKPOT_PROFILES,
+  defaultChestMultiWeightsNormalized: {
+    oneItemPct: 87,
+    threeItemPct: 10,
+    fiveItemPct: 3,
+    luckScalesBonusTiers: true,
+    maxCombinedBonusChancePct: 75,
+  },
+});
+
+export const BALANCE_ORACLE = deepFreeze({
+  unitScale: UNIT_SCALE,
+  baseHeroStats: BASE_HERO_STATS,
+  destructibles: DESTRUCTIBLE_SPAWN_ORACLE,
+  waves: WAVE_TIMELINE,
+  weapons: CORE_WEAPONS,
+  passives: PASSIVE_RELICS,
+  evolutions: EVOLVED_WEAPONS,
+  juice: JUICE_CURVES,
+});
+
+/** Returns the wave specification governing `elapsedSec`, clamped to `[0, 30]` minutes. */
+export function getWaveForTimeSec(elapsedSec: number): WaveMinuteSpec {
+  const clampedSec = Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
+  const minuteIndex = Math.min(WAVE_TIMELINE.length - 1, Math.floor(clampedSec / 60));
+  return WAVE_TIMELINE[minuteIndex]!;
+}
+
+/** Returns cumulative stats for a core weapon at level `1..8` (clamped). */
+export function getWeaponLevelStats(weaponId: WeaponId, level: number): WeaponLevelCurvePoint {
+  const spec = CORE_WEAPONS[weaponId];
+  const idx = Math.max(0, Math.min(spec.levels.length - 1, Math.floor(level) - 1));
+  return spec.levels[idx]!;
+}
+
+/** Converts unit HP to hit points, scaling linearly with player level for flagged bosses. */
+export function computeEnemyHp(
+  baseHpUnits: number,
+  playerLevel: number,
+  scalesWithPlayerLevel: boolean,
+  stageHpMul = 1,
+): number {
+  const lvl = Math.max(1, Math.floor(playerLevel));
+  const raw = baseHpUnits * UNIT_SCALE.hpUnitToPoints * stageHpMul;
+  return Math.max(1, Math.round(scalesWithPlayerLevel ? raw * lvl : raw));
+}
+
+/** Computes incremental XP needed to advance from `level` (`>= 1`) to `level + 1`. */
+export function xpRequiredForNextLevel(level: number): number {
+  const lvl = Math.max(1, Math.floor(level));
+  const c = JUICE_CURVES.levelXpCurve;
+  if (lvl === 1) {
+    return c.level1Xp;
+  }
+  if (lvl <= c.earlyTierEndLevel) {
+    return c.level1Xp + (lvl - 1) * c.earlyStepPerLevel;
+  }
+  const baseAt20 = c.level1Xp + (c.earlyTierEndLevel - 1) * c.earlyStepPerLevel + c.midStepPerLevel;
+  if (lvl <= c.midTierEndLevel) {
+    const milestone = lvl === c.midTierStartLevel ? c.midMilestoneBonusAt20 : 0;
+    return baseAt20 + (lvl - c.midTierStartLevel) * c.midStepPerLevel + milestone;
+  }
+  const baseAt40 =
+    baseAt20 + (c.midTierEndLevel - c.midTierStartLevel) * c.midStepPerLevel + c.lateStepPerLevel;
+  const milestone = lvl === c.lateTierStartLevel ? c.lateMilestoneBonusAt40 : 0;
+  return baseAt40 + (lvl - c.lateTierStartLevel) * c.lateStepPerLevel + milestone;
+}
+
+/**
+ * Resolves a chest jackpot count (`1`, `3`, or `5`) given a uniform roll in `[0, 1)`.
+ * Five-item and three-item chances scale proportionally with `luckMul` and cap below 100%.
+ */
+export function resolveChestItemCount(
+  roll01: number,
+  profileId: ChestProfileId = 'standard_late',
+  luckMul = 1,
+): ChestItemCount {
+  const profile = CHEST_JACKPOT_PROFILES[profileId];
+  const luck = Number.isFinite(luckMul) ? Math.max(0.1, luckMul) : 1;
+  const r = Number.isFinite(roll01) ? Math.max(0, Math.min(0.999999, roll01)) : 0.999999;
+  const maxBonus = JUICE_CURVES.defaultChestMultiWeightsNormalized.maxCombinedBonusChancePct / 100;
+  const rawFive = (profile.fiveItemChancePct / 100) * luck;
+  const rawThree = (profile.threeItemChancePct / 100) * luck;
+  const totalBonus = rawFive + rawThree;
+  const scale = totalBonus > maxBonus && totalBonus > 0 ? maxBonus / totalBonus : 1;
+  const fiveCutoff = rawFive * scale;
+  const threeCutoff = fiveCutoff + rawThree * scale;
+  if (r < fiveCutoff) {
+    return 5;
+  }
+  if (r < threeCutoff) {
+    return 3;
+  }
+  return 1;
+}

@@ -1,0 +1,53 @@
+# Dependencies & build output
+node_modules/
+dist/
+.vite/
+coverage/
+*.tsbuildinfo
+*.local
+
+# Local-only markdown (keep README.md tracked)
+*.md
+!README.md
+
+# Local DNA & playtest scratch artifacts
+dna/
+export-dna.ts
+scripts/verify/playtest-100.ts
+scripts/verify/verify-all.ts
+
+# Strict IP firewall & QA artifacts
+.krunked-survivors-assets/
+.*-assets/
+.krunked-qa/
+raw/
+reference/
+steam-recon/
+*.pck
+*.pak
+*.bundle
+*.assets
+*.resS
+*.resource
+*.dat
+*.dll
+*.exe
+*.vdf
+*.mp3
+*.ogg
+*.wav
+*.flac
+*.ttf
+*.otf
+*.woff
+*.woff2
+
+# Secrets (never track)
+.env
+.env.*
+auth.json
+.credentials.json
+
+# OS artifacts
+.DS_Store
+Thumbs.db

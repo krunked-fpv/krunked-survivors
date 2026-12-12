@@ -366,7 +366,7 @@ function fireSingleRepeat(
     case 'arc_whip': {
       const flip = repeatIndex % 2 === 1;
       const halfW = Math.round(42 * area);
-      const halfH = Math.round(14 * area);
+      const halfH = Math.round((evo ? 18 : 14) * area);
       let baseRight = player.faceRight;
       if (repeatIndex === 0 && stats.amount + player.bonusAmount === 1) {
         const reachX = halfW * 2 + 16;
@@ -487,7 +487,7 @@ function fireSingleRepeat(
       proj.accelX = -dx * launchSpeed * 1.12;
       proj.accelY = -dy * launchSpeed * 1.12;
       proj.radius = Math.max(8, Math.round(9 * area));
-      proj.tickIntervalSec = 0.24;
+      proj.tickIntervalSec = evo ? 0.36 : 0.42;
       state.projectiles.push(proj);
       hooks.emitCue(state, evo ? 'cleaver_evo' : 'cleaver');
       break;
@@ -495,17 +495,25 @@ function fireSingleRepeat(
     case 'storm_strike': {
       let tx = player.x + (rng.nextFloat() * 2 - 1) * 240;
       let ty = player.y + (rng.nextFloat() * 2 - 1) * 132;
-      const nearby = state.enemies.filter(
-        (e) => e.hp > 0 && Math.abs(e.x - player.x) <= 295 && Math.abs(e.y - player.y) <= 165,
-      );
-      if (nearby.length > 0) {
-        const picked = nearby[rng.nextInt(0, nearby.length)]!;
-        tx = picked.x;
-        ty = picked.y;
-      } else if (state.enemies.length > 0) {
-        const picked = state.enemies[rng.nextInt(0, state.enemies.length)]!;
-        tx = picked.x;
-        ty = picked.y;
+      if (repeatIndex < 2) {
+        const closeTarget = findNearestEnemy(state, player.x, player.y, 155, repeatIndex);
+        if (closeTarget) {
+          tx = closeTarget.x;
+          ty = closeTarget.y;
+        }
+      } else {
+        const nearby = state.enemies.filter(
+          (e) => e.hp > 0 && Math.abs(e.x - player.x) <= 295 && Math.abs(e.y - player.y) <= 165,
+        );
+        if (nearby.length > 0) {
+          const picked = nearby[rng.nextInt(0, nearby.length)]!;
+          tx = picked.x;
+          ty = picked.y;
+        } else if (state.enemies.length > 0) {
+          const picked = state.enemies[rng.nextInt(0, state.enemies.length)]!;
+          tx = picked.x;
+          ty = picked.y;
+        }
       }
       const radius = Math.round(18 * Math.min(evo ? 3.8 : 2.7, Math.sqrt(area)));
       const proj = makeBaseProjectile(
@@ -602,7 +610,7 @@ function fireSingleRepeat(
       break;
     }
     case 'ward_aura': {
-      const radius = Math.round(36 * Math.min(evo ? 3.3 : 2.6, Math.sqrt(area) * 1.12));
+      const radius = Math.round((evo ? 46 : 44) * Math.min(evo ? 3.3 : 2.6, Math.sqrt(area) * 1.12));
       const proj = makeBaseProjectile(
         state,
         slot,
@@ -640,13 +648,19 @@ function fireSingleRepeat(
       break;
     }
     case 'cinder_trail': {
-      const ang = rng.nextFloat() * Math.PI * 2;
-      const dist = followsPlayer ? 30 + rng.nextFloat() * 44 : 40 + rng.nextFloat() * 72;
-      const snapped = snapToWalkableTileCenter(
-        state.props,
-        player.x + Math.cos(ang) * dist,
-        player.y + Math.sin(ang) * dist * 0.72,
-      );
+      let rawX: number;
+      let rawY: number;
+      const aimed = repeatIndex === 0 ? findNearestEnemy(state, player.x, player.y, 105, 0) : null;
+      if (aimed) {
+        rawX = aimed.x;
+        rawY = aimed.y;
+      } else {
+        const ang = rng.nextFloat() * Math.PI * 2;
+        const dist = followsPlayer ? 30 + rng.nextFloat() * 44 : 38 + rng.nextFloat() * 68;
+        rawX = player.x + Math.cos(ang) * dist;
+        rawY = player.y + Math.sin(ang) * dist * 0.72;
+      }
+      const snapped = snapToWalkableTileCenter(state.props, rawX, rawY);
       const durSec = Math.max(1.8, (stats.durationMs / 1000) * durMul);
       const proj = makeBaseProjectile(
         state,
@@ -701,7 +715,7 @@ function spawnOrbitRing(
   const cycle = getOrbitBladeCycleSec(slot.level, evo, player.durationMul, cdMul);
   const count = Math.max(1, stats.amount + player.bonusAmount);
   const effectiveArea = computeEffectiveWeaponAreaMul(stats.areaMul, player.areaMul);
-  const radius = Math.round(40 * effectiveArea);
+  const radius = Math.round((evo ? 40 : slot.level <= 1 ? 39 : 34) * effectiveArea);
   const durSec = cycle.activeSec;
   const angularSpeed = ORBIT_BASE_ANGULAR_SPEED * stats.speedMul;
   const masteryMul = getWeaponMasteryMultiplier(slot.level, evo, slotHasPairedPassive(state, slot.weaponId));
@@ -731,8 +745,8 @@ function spawnOrbitRing(
     proj.orbitRadius = radius;
     proj.orbitAngle = startAngle;
     proj.orbitSpeed = angularSpeed;
-    proj.radius = Math.max(10, Math.round(11 * stats.areaMul));
-    proj.tickIntervalSec = 0.36;
+    proj.radius = Math.max(13, Math.round(13 * effectiveArea));
+    proj.tickIntervalSec = evo ? 0.34 : 0.3;
     state.projectiles.push(proj);
   }
   slot.orbitActiveSec = durSec;
@@ -1010,7 +1024,7 @@ export function stepProjectiles(
       const hitDamage =
         p.shatterRatio > 0
           ? e.category === 'boss'
-            ? Math.max(p.damage, Math.round(e.maxHp * 0.08))
+            ? Math.max(p.damage, Math.round(e.maxHp * 0.03))
             : Math.max(p.damage, Math.ceil(e.hp * p.shatterRatio))
           : p.damage;
       hooks.damageEnemy(

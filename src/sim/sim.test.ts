@@ -1628,11 +1628,13 @@ describe('Wave 1 deterministic simulation', () => {
       return bestIdx;
     };
     // First two deterministic seeds >= 1 per hero that naturally fill all 6 weapon slots at unevolved Lv 1-2 by 02:30
+    // (Refreshed after re-pacing earlyRunXpThresholds from Lv@2:45=8.2 -> 7.0 inside the Lv.5-7 target rail;
+    // the exact 6-slot Lv 1-2 unevolved inventory and <40s AFK death assertions below are unchanged.)
     const naturalSoupSeeds: Readonly<Record<(typeof HERO_ROSTER)[number]['id'], readonly number[]>> = {
-      lantern_knight: [12, 14],
-      dusk_gunslinger: [8, 9],
-      plague_alchemist: [3, 4],
-      hollow_reaper: [6, 8],
+      lantern_knight: [6, 13],
+      dusk_gunslinger: [14, 15],
+      plague_alchemist: [43, 48],
+      hollow_reaper: [5, 12],
     };
     for (const hero of HERO_ROSTER) {
       for (const seed of naturalSoupSeeds[hero.id]) {

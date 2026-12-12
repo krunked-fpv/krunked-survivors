@@ -125,8 +125,8 @@ export const MIN_COOLDOWN_MUL = RUN_PACING_TUNING.minCooldownMul;
 export const HEX_HAZARD_FLASH_SEC = 0.3;
 
 export const ARCHER_TELEGRAPH_SEC = 0.65;
-export const ARCHER_ARROW_SPEED_PX = 122;
-export const ARCHER_COOLDOWN_SEC = 2.9;
+export const ARCHER_ARROW_SPEED_PX = 118;
+export const ARCHER_COOLDOWN_SEC = 3.4;
 const ARCHER_MIN_RANGE_PX = 44;
 const ARCHER_MAX_RANGE_PX = 235;
 const ARCHER_ARROW_RADIUS_PX = 3;
@@ -827,6 +827,11 @@ function spawnEnemyAt(
   const baseHp = Math.max(pressure.hpFloor, Math.round(wave.avgBaseHpPoints || 5));
   const maxHp = Math.max(3, Math.round(baseHp * hpMul * biome.stageHpMul));
   const baseSpd = wave.logicalSpeedPxPerSec > 0 ? wave.logicalSpeedPxPerSec : 46;
+  const rawEnemySpeed = baseSpd * spdMul * biome.stageSpdMul * ENEMY_SPEED_PARITY_MUL * pressure.speedMul;
+  const ambientSpeedCap = BASE_HERO_STATS.moveSpeedLogicalPxPerSec * (0.82 + (biome.stageNumber - 1) * 0.06);
+  const stageContactRamp = Math.max(0, Math.min(1, (state.elapsedSec - 120) / 240));
+  const stageContactTarget = biome.stageNumber === 1 ? 1.0 : biome.stageNumber === 2 ? 1.18 : 1.34;
+  const stageContactMul = 1 + (stageContactTarget - 1) * stageContactRamp;
   const kbRes = Math.max(0, Math.min(1, Math.max(wave.knockbackResistance, pressure.kbResFloor) + biome.stageKbResBonus));
   const enemy: EnemyEntity = {
     id: allocId(state),
@@ -842,8 +847,8 @@ function spawnEnemyAt(
     radius,
     hp: maxHp,
     maxHp,
-    speed: baseSpd * spdMul * biome.stageSpdMul * ENEMY_SPEED_PARITY_MUL * pressure.speedMul,
-    contactDamage: Math.max(pressure.contactDamage, Math.round(wave.contactDamage || 0)),
+    speed: Math.min(rawEnemySpeed, ambientSpeedCap),
+    contactDamage: Math.round(Math.max(pressure.contactDamage, Math.round(wave.contactDamage || 0)) * stageContactMul),
     knockbackRes: kbRes,
     xpReward: Math.max(1, Math.round(wave.avgXpReward || 1)),
     chestProfile: null,
@@ -941,8 +946,24 @@ export function spawnBossEntity(
     radius = 18;
   }
 
-  const maxHp = computeEnemyHp(baseHpUnits, state.player.level, scalesWithPlayerLevel, biome.stageHpMul);
+  const rawMaxHp = computeEnemyHp(baseHpUnits, state.player.level, scalesWithPlayerLevel, biome.stageHpMul);
+  const bossScaleMul =
+    role === 'stage_boss'
+      ? RUN_PACING_TUNING.stageBossMin10HpMul +
+        Math.max(0, Math.min(1.5, (state.elapsedSec - 600) / 300)) * RUN_PACING_TUNING.stageBossMin15ExtraHpMul
+      : role === 'heavy_warden'
+        ? RUN_PACING_TUNING.heavyWardenHpMul
+        : 1;
+  const maxHp = Math.max(1, Math.round(rawMaxHp * bossScaleMul));
   const clampedKbRes = Math.max(0, Math.min(1, knockbackRes + biome.stageKbResBonus));
+  const rawSpeed = Math.max(24, speedPx * biome.stageSpdMul * BOSS_SPEED_PARITY_MUL);
+  // Keep knockback-immune Stage Bosses strictly kitable (76-86% of base hero move speed across Stages 1-3)
+  // while leaving the Min 30 Overtime Warden uncapped.
+  const stageBossSpeedCap = BASE_HERO_STATS.moveSpeedLogicalPxPerSec * (0.76 + (biome.stageNumber - 1) * 0.05);
+  const bossSpeed = role === 'stage_boss' ? Math.min(rawSpeed, stageBossSpeedCap) : rawSpeed;
+  const stageContactRamp = Math.max(0, Math.min(1, (state.elapsedSec - 120) / 240));
+  const stageContactTarget = biome.stageNumber === 1 ? 1.0 : biome.stageNumber === 2 ? 1.18 : 1.34;
+  const stageContactMul = 1 + (stageContactTarget - 1) * stageContactRamp;
   const boss: EnemyEntity = {
     id: allocId(state),
     prevX: x,
@@ -957,8 +978,11 @@ export function spawnBossEntity(
     radius,
     hp: maxHp,
     maxHp,
-    speed: Math.max(24, speedPx * biome.stageSpdMul * BOSS_SPEED_PARITY_MUL),
-    contactDamage: Math.max(contactDamage, getScaledContactDamage(state.elapsedSec)),
+    speed: bossSpeed,
+    contactDamage:
+      role === 'overtime_warden'
+        ? contactDamage
+        : Math.round(Math.max(contactDamage, getScaledContactDamage(state.elapsedSec)) * stageContactMul),
     knockbackRes: clampedKbRes,
     xpReward,
     chestProfile: chestProfile ?? 'standard_late',
@@ -1116,7 +1140,7 @@ function triggerShrineAmbush(state: SimState, shrine: RunicShrineEntity, rng: Se
     SHRINE_AMBUSH_MAX_PACK,
     SHRINE_AMBUSH_BASE_PACK + minuteTier + (biome.stageNumber - 1),
   );
-  const heavyCount = state.elapsedSec >= 300 || biome.stageNumber >= 2 ? 2 : 1;
+  const heavyCount = state.elapsedSec >= 300 ? 2 : 1;
   const baseAng = rng.nextFloat() * Math.PI * 2;
   let spawnedCount = 0;
 
@@ -2407,11 +2431,15 @@ function executeSwarmEvent(state: SimState, ev: Readonly<ScheduledSwarmEvent>, r
     return;
   }
   if (ev.kind === 'ring_encirclement') {
+    const biome = getBiomeById(state.biomeId);
+    const ringCap = BASE_HERO_STATS.moveSpeedLogicalPxPerSec * (0.76 + (biome.stageNumber - 1) * 0.05);
     for (let k = 0; k < RING_ENCIRCLEMENT_COUNT && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
       const ang = (Math.PI * 2 * k) / RING_ENCIRCLEMENT_COUNT;
       const spawned = spawnEnemyOffscreen(state, ev.archetype, ang, 12, rng);
       spawned.despawnSec = ev.durationSec;
       spawned.isRingMember = true;
+      spawned.knockbackRes = Math.min(spawned.knockbackRes, 0.45 + biome.stageKbResBonus);
+      spawned.speed = Math.min(spawned.speed, ringCap / RING_MEMBER_SPEED_MUL);
     }
   } else if (ev.kind === 'swarm_rush') {
     const baseAng = rng.nextFloat() * Math.PI * 2;
@@ -2576,11 +2604,12 @@ function spawnVanguardWaveSalvo(
 
 function spawnRingEncirclementWave(state: SimState, intensity: number, rng: SeededRng): void {
   const biome = getBiomeById(state.biomeId);
-  const count = Math.min(26, Math.max(16, Math.round(15 + Math.max(0, intensity - 1) * 4.5)));
-  const arch: EnemyArchetype = state.elapsedSec >= 300 || biome.stageNumber >= 2 ? 'heavy_elite' : 'standard';
+  const count = Math.min(24, Math.max(16, Math.round(15 + Math.max(0, intensity - 1) * 3.8)));
+  const arch: EnemyArchetype = state.elapsedSec >= 360 || biome.stageNumber >= 2 ? 'heavy_elite' : 'standard';
   const closingMul = computeRingClosingSpeedMul(state.elapsedSec, biome);
   const minuteFrac = Math.min(1, Math.max(0, state.elapsedSec / 900));
-  const ringKbRes = Math.min(0.75, 0.42 + minuteFrac * 0.24 + biome.stageKbResBonus);
+  const ringKbRes = Math.min(0.55, 0.25 + minuteFrac * 0.2 + biome.stageKbResBonus);
+  const ringSpeedCap = BASE_HERO_STATS.moveSpeedLogicalPxPerSec * (0.78 + (biome.stageNumber - 1) * 0.05);
 
   for (let k = 0; k < count && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
     const ang = (Math.PI * 2 * k) / count;
@@ -2588,9 +2617,10 @@ function spawnRingEncirclementWave(state: SimState, intensity: number, rng: Seed
     spawned.waveRole = 'ring';
     spawned.isRingMember = true;
     spawned.ringSpeedMul = closingMul;
-    spawned.maxHp = Math.round(spawned.maxHp * 1.55);
+    spawned.speed = Math.min(spawned.speed, ringSpeedCap / Math.max(1, closingMul));
+    spawned.maxHp = Math.round(spawned.maxHp * 1.2);
     spawned.hp = spawned.maxHp;
-    spawned.knockbackRes = Math.max(spawned.knockbackRes, ringKbRes);
+    spawned.knockbackRes = Math.min(0.6, Math.max(spawned.knockbackRes, ringKbRes));
     spawned.despawnSec = 22;
   }
 }
@@ -3130,7 +3160,7 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
                 vy: e.aimY * ARCHER_ARROW_SPEED_PX,
                 angle: Math.atan2(e.aimY, e.aimX),
                 radius: ARCHER_ARROW_RADIUS_PX,
-                damage: Math.max(6, Math.round(e.contactDamage * 0.85)),
+                damage: Math.max(6, Math.round(e.contactDamage * 0.74)),
                 ageSec: 0,
                 lifetimeSec: ARCHER_ARROW_LIFETIME_SEC,
               });

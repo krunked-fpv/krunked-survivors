@@ -29,9 +29,12 @@ import {
   startRun,
   stepSim,
   type BiomeId,
+  type GameMode,
   type HeroId,
   type PlaytestCommand,
   type SimState,
+  type SpikeWaveEventKind,
+  type WaveDirectorPhase,
 } from './sim/index.ts';
 import { createAudioControlRow } from './ui/audioControls.ts';
 import { createOverlayController } from './ui/overlays.ts';
@@ -86,7 +89,21 @@ let measuredSimHz = 60;
 let lastPolledInput: InputSnapshot | null = null;
 let inputPollCount = 0;
 let renderFrameCount = 0;
+let consoleErrorCount = 0;
 let lastSafeKey = '';
+
+// Track runtime console/page errors cleanly for read-only window.__KRUNKED_QA__ telemetry.
+const originalConsoleError = console.error.bind(console);
+console.error = (...args: unknown[]): void => {
+  consoleErrorCount += 1;
+  originalConsoleError(...args);
+};
+window.addEventListener('error', () => {
+  consoleErrorCount += 1;
+});
+window.addEventListener('unhandledrejection', () => {
+  consoleErrorCount += 1;
+});
 let lastRenderSnapshot: RenderInterpolationSnapshot = {
   tick: 0,
   alpha: 0,
@@ -546,7 +563,34 @@ interface KrunkedDebugBridge {
       passives: { passiveId: string; level: number }[];
       shrineBlessings: Partial<Record<string, number>>;
     };
-    shrines: { id: number; x: number; y: number; chargeRadius: number; chargeProgress: number; charging: boolean; spent: boolean }[];
+    shrines: { id: number; x: number; y: number; chargeRadius: number; chargeProgress: number; charging: boolean; ambushTriggered: boolean; spent: boolean }[];
+    shrinesClaimed: number;
+    waveDirector: {
+      phase: WaveDirectorPhase;
+      cycleIndex: number;
+      phaseTimerSec: number;
+      activeSpike: {
+        kind: SpikeWaveEventKind;
+        label: string;
+        elapsedSec: number;
+        durationSec: number;
+        bannerTimerSec: number;
+        salvosFired: number;
+        salvoTotal: number;
+      } | null;
+    };
+    groundHazards: {
+      id: number;
+      x: number;
+      y: number;
+      radius: number;
+      windupSec: number;
+      remainingWindupSec: number;
+      detonated: boolean;
+      detonateFlashSec: number;
+      hitPlayer: boolean;
+    }[];
+    stats: { mightMul: number; areaMul: number; cooldownMul: number };
     bosses: { name: string; spriteKey: string; x: number; y: number; hp: number }[];
     enemies: number;
     gems: number;
@@ -625,8 +669,42 @@ const debugBridge: KrunkedDebugBridge = {
         chargeRadius: s.chargeRadius,
         chargeProgress: s.chargeProgress,
         charging: s.charging,
+        ambushTriggered: s.ambushTriggered,
         spent: s.spent,
       })),
+      shrinesClaimed: state.shrinesClaimed,
+      waveDirector: {
+        phase: state.wave.directorPhase,
+        cycleIndex: state.wave.directorCycleIndex,
+        phaseTimerSec: state.wave.directorPhaseTimerSec,
+        activeSpike: state.wave.activeSpike
+          ? {
+              kind: state.wave.activeSpike.kind,
+              label: state.wave.activeSpike.label,
+              elapsedSec: state.wave.activeSpike.elapsedSec,
+              durationSec: state.wave.activeSpike.durationSec,
+              bannerTimerSec: state.wave.activeSpike.bannerTimerSec,
+              salvosFired: state.wave.activeSpike.salvosFired,
+              salvoTotal: state.wave.activeSpike.salvoTotal,
+            }
+          : null,
+      },
+      groundHazards: state.groundHazards.map((h) => ({
+        id: h.id,
+        x: h.x,
+        y: h.y,
+        radius: h.radius,
+        windupSec: h.windupSec,
+        remainingWindupSec: h.remainingWindupSec,
+        detonated: h.detonated,
+        detonateFlashSec: h.detonateFlashSec,
+        hitPlayer: h.hitPlayer,
+      })),
+      stats: {
+        mightMul: state.player.mightMul,
+        areaMul: state.player.areaMul,
+        cooldownMul: state.player.cooldownMul,
+      },
       bosses: state.enemies
         .filter((e) => e.category === 'boss')
         .map((e) => ({ name: e.name, spriteKey: e.spriteKey, x: e.x, y: e.y, hp: e.hp })),
@@ -788,7 +866,48 @@ const debugBridge: KrunkedDebugBridge = {
   },
 };
 
+interface KrunkedQaTelemetrySnapshot {
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly level: number;
+  readonly timeSec: number;
+  readonly kills: number;
+  readonly biome: BiomeId;
+  readonly hero: HeroId;
+  readonly activeEnemies: number;
+  readonly currentWaveEvent: string | null;
+  readonly activeHazards: number;
+  readonly shrinesClaimed: number;
+  readonly fps: number;
+  readonly state: GameMode;
+  readonly consoleErrors: number;
+}
+
+function getQaTelemetrySnapshot(): Readonly<KrunkedQaTelemetrySnapshot> {
+  return Object.freeze({
+    hp: state.player.hp,
+    maxHp: state.player.maxHp,
+    level: state.player.level,
+    timeSec: Math.round(state.elapsedSec * 100) / 100,
+    kills: state.kills,
+    biome: state.biomeId,
+    hero: state.heroId,
+    activeEnemies: state.enemies.length,
+    currentWaveEvent: state.wave.activeSpike ? state.wave.activeSpike.label : null,
+    activeHazards: state.groundHazards.length,
+    shrinesClaimed: state.shrinesClaimed,
+    fps: Math.round(measuredRenderFps),
+    state: state.mode,
+    consoleErrors: consoleErrorCount,
+  });
+}
+
 (window as Window & { __KRUNKED_DEBUG__?: KrunkedDebugBridge }).__KRUNKED_DEBUG__ = debugBridge;
+Object.defineProperty(window, '__KRUNKED_QA__', {
+  enumerable: true,
+  configurable: false,
+  get: getQaTelemetrySnapshot,
+});
 
 window.addEventListener('resize', resizeCanvas);
 window.addEventListener('orientationchange', resizeCanvas);

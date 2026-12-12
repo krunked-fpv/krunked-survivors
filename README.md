@@ -28,6 +28,7 @@ python scripts/verify-audio.py       # OfflineAudioContext signal/clip/hierarchy
 python scripts/verify-menus.py       # Desktop, Tesla, iPhone portrait/landscape overlays, navigation, fit & 48 px touch targets
 python scripts/verify-playwright.py  # Multi-viewport gameplay, atlas load, idle-gamepad drift rejection, post-F9/pause mouse recovery
 python scripts/verify-wave2b.py      # FPS cap cycle, 4-frame sub-tick interpolation inside 1 sim tick, chest reel order, safe-area inset
+python scripts/verify-waves.py       # Progressive Wave Director 4-event cycle, Hex Barrage telegraphs, F9 trigger & __KRUNKED_QA__ bridge
 ```
 
 ## GitHub Pages Deployment
@@ -86,20 +87,25 @@ Each player carries up to **6 weapon slots** and **6 passive relic slots**. Leve
 
 `RUN_PACING_TUNING` layers a strategic-tilt live-run curve cleanly over the frozen Wave 0 balance oracle:
 
-- **Active Early Pressure (Min 0–6):** Early XP increments step through `[15, 22, 32, 48, 66, 86, 106, 126, 146, 166]` (`+16/lvl` through Lv19, joining `xpRequiredForNextLevel` at Lv20+). Minute-scaled pressure floors clamp enemy HP, knockback resistance, speed, interval multipliers, and contact damage (`7` at Min 0 → `12` at Min 2 → `18` at Min 5 → `24` at Min 8, then `+2/min` capped at `42`). Periodic 16-enemy encirclement rings begin at `148 s` (every `28 s`), skeletal archers fire telegraphed arrows (`0.65 s` wind-up, `122 px/s`, `2.9 s` cooldown), and core Orbit Blades cycle active/off downtime (`2.8 s / 2.4 s` at Lv1 tightening to `4.2 s / 0.25 s` at Lv8).
-- **Superlinear Mastery & Resonance (Min 7–10+ Payoff):** Core weapons stay at `1.0×` mastery from Lv1–5 (discouraging unfocused scatter) before surging to `1.25×` (Lv6), `1.50×` (Lv7), and `1.85×` (Lv8). Evolved weapons scale from `2.25×` at Lv1 by `+0.30×` per level, paired-relic resonance adds a `1.22×` multiplier at core Lv5+ or when evolved, and cooldown reduction clamps at `0.28×`.
-- **Lucky Gilded Level-Up Rolls (`maybeGildPerkOffer`):** Every eligible weapon, evolution, or passive offer can gild (`#ffd166` card frame) with probability `min(45%, 12% × luckMul)`, awarding one of three bonus surges alongside the pick:
+- **Progressive Wave Director (`src/sim/biomes.ts`, `src/sim/engine.ts`):** Replaces flat spawn trickles with an escalating **Breather → Build-Up → Threat Spike Wave** cycle (`60–75 s` per cycle across Min 0–15, intensifying across Stage 1 → Stage 2 → Stage 3) rotating 4 distinct spike events with brief (`2.2 s`) gothic pixel banners:
+  - **`SWARM STAMPEDE`:** Fast flanking surge packs cutting across the player's coordinates.
+  - **`VANGUARD WAVE`:** Heavy armored packs with **`75–90%` knockback resistance** and pulsing crimson pixel ground rings that march through knockback bubbles and force kiting.
+  - **`RING ENCIRCLEMENT`:** Constricting enemy rings that close faster in later minutes and stages, forcing a gap punch and reposition.
+  - **`HEX BARRAGE` (Anti-AFK Valve):** Telegraphed `1×` pixel concentric rune blasts targeting the player's current position (`1.0–1.2 s` visible countdown windup before detonation). Easy to sidestep while moving, hits hard if standing still regardless of close-range DPS. Past Min 1, staying within `22 px` for `6 s` also triggers a periodic stationary Hex Rune pulse every `3.6 s` until the hero moves.
+- **Active Early Pressure (Min 0–6):** Early XP increments step through `[15, 22, 32, 48, 66, 86, 106, 126, 146, 166]` (`+16/lvl` through Lv19, joining `xpRequiredForNextLevel` at Lv20+). Minute-scaled pressure floors clamp enemy HP, knockback resistance, speed, interval multipliers, and contact damage (`7` at Min 0 → `12` at Min 2 → `18` at Min 5 → `24` at Min 8, then `+2/min` capped at `42`). Skeletal archers fire telegraphed arrows (`0.65 s` wind-up, `122 px/s`, `2.9 s` cooldown), and core Orbit Blades cycle active/off downtime (`2.8 s / 2.4 s` at Lv1 tightening to `4.2 s / 0.25 s` at Lv8).
+- **Additive Stat Buckets & `55%` CDR Hard Cap:** Cooldown reduction across passives, shrines, and Gilded perks hard-caps at **`55%`** (`cooldownMul >= 0.45`). Might, Area, Shrine, Gilded, weapon mastery (`1.0×` Lv1–5 → `1.25×` Lv6 → `1.50×` Lv7 → `1.85×` Lv8; evolved `2.25×` + `0.30×/lv`), and paired-relic resonance (`+0.22` additive) combine cleanly in additive stat buckets rather than exponentially nesting, preventing pre-Min-6 runaway while preserving strong `3×–5×` late-game builds.
+- **Lucky Gilded Level-Up Rolls (`maybeGildPerkOffer`):** Every eligible weapon, evolution, or passive offer can gild (`#ffd166` card frame) with probability `min(22%, 9% × (1 + (luckMul - 1) × 0.5))`, awarding one of three bonus surges alongside the pick:
   - **`+2 LEVELS` (`double_level`):** Advances two ranks at once whenever `currentLevel + 2 <= maxLevel` (45% share when eligible).
   - **`+2 PROJECTILES` (`bonus_amount`):** Permanently grants `+2` bonus projectiles across the run.
-  - **`+30% MIGHT & AREA` (`power_surge`):** Permanently grants `+30%` damage and `+30%` area across the run.
+  - **`+30% MIGHT & AREA` (`power_surge`):** Permanently grants `+30%` damage and `+30%` area additively across the run.
 - **Treasure Chests & Pickups:** Elite/boss chests resolve `1`, `3`, or `5` items chronologically (`LV 7 → LV 8 → EVOLUTION!`) using Luck-scaled odds (late-game default `87% / 10% / 3%`, combined bonus capped at `75%`). Breakable props drop gold pouches, roast meat (`+35 HP`), screen-wide XP magnets, freeze stopwatches, and rare rosary purges (`4–7%`). Floor XP gems (`shard`, `diamond`, `prism`, `vault_cluster`) use a `95 ms` anticipation hop and merge oldest offscreen gems once active count exceeds `200` (back down to `180`, vault cap `100,000 XP`).
 
 ## Runic Obelisk Shrines (`src/sim/shrines.ts`)
 
 Runic Obelisk Shrines anchor active movement across the endless playfield with hold-the-ring risk/reward encounters:
 
-- **Spawning & Persistence:** A guaranteed opening shrine spawns `460–580 px` from origin. As the hero explores, the sim maintains `3` uncharged shrines within an `800–1280 px` spawn ring at a minimum spacing of `780 px`. All tracked shrines (active and spent) are retained for the whole run to preserve spent appearance and spacing. An off-screen cyan pixel arrow beacons toward the nearest uncharged shrine within `1400 px`.
-- **Hold-the-Ring Activation:** Stand inside the `52 px` runic circle (around the solid `10 px` obelisk pedestal) for `2.5 s` to reach `100%` charge; stepping out decays progress at `0.35×` fill rate. Completion triggers a `132 px` radial shockwave (`290 px/s` outward knockback impulse against non-boss enemies), swaps the sprite to the weathered desaturated `shrine_spent` variant, plays `shrine_activate`, and deals **3 distinct permanent, stackable blessings** from a 7-boon pool:
+- **Spawning & Run Caps:** A guaranteed opening shrine spawns `460–580 px` from origin. As the hero explores, the sim maintains `2` uncharged shrines within a `920–1360 px` spawn ring at a minimum spacing of `900 px` until the per-run cap of **`6` permanent shrine boons** is reached (each individual blessing stacks at most `2×`; activating a pre-spawned shrine at cap grants a `+75` gold + `25%` heal tribute). An off-screen cyan pixel arrow beacons toward the nearest uncharged shrine within `1400 px`.
+- **Hold-the-Ring Activation & Ambush Pulse:** Stepping into the `52 px` runic circle (around the solid `10 px` obelisk pedestal) triggers a one-time **Shrine Ambush Pulse** (`6–10` local enemies including armored `65%+` KB-resist guards) during the `2.5 s` hold so every permanent boon is earned; stepping out decays progress at `0.35×` fill rate. Completion triggers a `132 px` radial shockwave (`290 px/s` outward knockback impulse against non-boss enemies), swaps the sprite to the weathered desaturated `shrine_spent` variant, plays `shrine_activate`, and deals **3 distinct permanent blessings** from a 7-boon pool:
 
 | Blessing | Effect | Drawback |
 | --- | --- | --- |
@@ -115,9 +121,9 @@ Runic Obelisk Shrines anchor active movement across the endless playfield with h
 
 Open via `F9`, the top-right HUD `F9` chip, or triple-tapping the top-right `76×76 CSS px` corner on touch screens (also scriptable via `window.__KRUNKED_DEBUG__`).
 
-- **Live Telemetry:** `RENDER FPS`, `SIM HZ`, `ENEMIES`, `GEMS`, active `INPUT MODE`, and `MIN / HASH` (elapsed minute + FNV-1a 32-bit state hash).
+- **Live Telemetry & QA Bridge:** `RENDER FPS`, `SIM HZ`, `ENEMIES`, `GEMS`, active `INPUT MODE`, and `MIN / HASH` (elapsed minute + FNV-1a 32-bit state hash). A read-only `window.__KRUNKED_QA__` getter exposes a frozen telemetry snapshot (`hp`, `maxHp`, `level`, `timeSec`, `kills`, `biome`, `hero`, `activeEnemies`, `currentWaveEvent`, `activeHazards`, `shrinesClaimed`, `fps`, `state`, `consoleErrors`).
 - **Audio & Biomes:** Mute toggle (`SOUND: ON/MUTED`) and instant biome-switch buttons (`1 ASH`, `2 EMBER`, `3 MOOR`).
-- **Combat & Progression Tools:** `GOD MODE` toggle, `FORCE LEVEL UP`, `SPAWN RUNIC SHRINE`, **Evolution Lab** (`MAX WEAPON + PAIR RELIC`, `SPAWN EVOLUTION CHEST`), **Spawn Chest** (`1` / `3` / `5` item), **Warp Timeline** (`+1M`, `+5M`, `BOSS`), `KILL ALL ENEMIES`, and `FPS CAP` cycle (`30` / `60` / `90` / `120` / `UNCAPPED`).
+- **Combat & Progression Tools:** `GOD MODE` toggle, `FORCE LEVEL UP`, `TRIGGER SPIKE WAVE` (cycles all 4 Wave Director spike events on demand), `SPAWN RUNIC SHRINE`, **Evolution Lab** (`MAX WEAPON + PAIR RELIC`, `SPAWN EVOLUTION CHEST`), **Spawn Chest** (`1` / `3` / `5` item), **Warp Timeline** (`+1M`, `+5M`, `BOSS`), `KILL ALL ENEMIES`, and `FPS CAP` cycle (`30` / `60` / `90` / `120` / `UNCAPPED`).
 
 ## Audio Engine & `SND` Controls (`src/audio/`)
 
@@ -158,7 +164,8 @@ Open via `F9`, the top-right HUD `F9` chip, or triple-tapping the top-right `76�
 │   ├── verify-audio.py            # Real-Chromium OfflineAudioContext + live mix/controls verification
 │   ├── verify-menus.py            # Multi-device menu/overlay fit & input verification
 │   ├── verify-playwright.py       # Multi-viewport combat, drift guard & post-interrupt recovery check
-│   └── verify-wave2b.py           # Sub-tick compositor interpolation, FPS cap & safe-area check
+│   ├── verify-wave2b.py           # Sub-tick compositor interpolation, FPS cap & safe-area check
+│   └── verify-waves.py            # Progressive Wave Director, Hex Barrage & __KRUNKED_QA__ verification
 ├── src/
 │   ├── assets/atlas.ts            # Capability-gated atlas loader, Gilded Die paint & 7 baked variants
 │   ├── audio/                     # Procedural Web Audio engine, DSP, 49 SFX cues, 3 biome OSTs, mixer, voice budget

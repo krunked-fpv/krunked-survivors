@@ -899,10 +899,13 @@ export const RUN_PACING_TUNING = deepFreeze({
   evoMasteryStepPerLevel: 0.3,
   pairedSynergyResonanceMinLevel: 5,
   pairedSynergyResonanceMul: 1.22,
-  minCooldownMul: 0.28,
-  /** Lucky GILDED high-roll level-up card odds (base 12%, scaled proportionally by player luckMul). */
-  gildedRollBaseChance: 0.12,
-  gildedRollMaxChance: 0.45,
+  /** Hard 55% total Cooldown Reduction cap across passives, shrines, and Gilded perks (`cooldownMul >= 0.45`). */
+  maxCooldownReduction: 0.55,
+  minCooldownMul: 0.45,
+  /** Lucky GILDED high-roll level-up card odds (9% base, modest Luck scaling, capped at 22%). */
+  gildedRollBaseChance: 0.09,
+  gildedRollLuckScale: 0.5,
+  gildedRollMaxChance: 0.22,
   gildedMightSurge: 0.3,
   gildedAreaSurge: 0.3,
   gildedBonusProjectiles: 2,

@@ -1428,8 +1428,8 @@ describe('Wave 1 deterministic simulation', () => {
     assert.ok(getWeaponMasteryMultiplier(8, false, true) > getWeaponMasteryMultiplier(6, false, false));
     assert.ok(getWeaponMasteryMultiplier(1, true, true) > getWeaponMasteryMultiplier(8, false, true));
 
-    assert.equal(GILDED_ROLL_BASE_CHANCE, 0.12);
-    assert.equal(computeGildedRollChance(1), 0.12);
+    assert.equal(GILDED_ROLL_BASE_CHANCE, 0.09);
+    assert.equal(computeGildedRollChance(1), 0.09);
     assert.ok(computeGildedRollChance(1.5) > computeGildedRollChance(1));
     assert.equal(computeGildedRollChance(10), GILDED_ROLL_MAX_CHANCE);
 
@@ -1537,6 +1537,16 @@ describe('Wave 1 deterministic simulation', () => {
             const d = Math.hypot(p.x + p.vx * t - nx, p.y + p.vy * t - (ny - 4));
             if (d < 22) danger += ((22 - d) / 22) * 18;
           }
+          for (let i = 0; i < state.groundHazards.length; i += 1) {
+            const h = state.groundHazards[i]!;
+            if (h.detonated) continue;
+            const d = Math.hypot(h.x - nx, h.y - ny);
+            const safe = h.radius + 16;
+            if (d < safe) {
+              const pen = (safe - d) / safe;
+              danger += (1 + pen * 2) * (h.remainingWindupSec < 0.65 ? 42 : 24);
+            }
+          }
           for (let i = 0; i < state.props.length; i += 1) {
             const pr = state.props[i]!;
             if (pr.breakable) continue;
@@ -1620,9 +1630,9 @@ describe('Wave 1 deterministic simulation', () => {
     // First two deterministic seeds >= 1 per hero that naturally fill all 6 weapon slots at unevolved Lv 1-2 by 02:30
     const naturalSoupSeeds: Readonly<Record<(typeof HERO_ROSTER)[number]['id'], readonly number[]>> = {
       lantern_knight: [12, 14],
-      dusk_gunslinger: [8, 11],
-      plague_alchemist: [2, 4],
-      hollow_reaper: [6, 9],
+      dusk_gunslinger: [8, 9],
+      plague_alchemist: [3, 4],
+      hollow_reaper: [6, 8],
     };
     for (const hero of HERO_ROSTER) {
       for (const seed of naturalSoupSeeds[hero.id]) {

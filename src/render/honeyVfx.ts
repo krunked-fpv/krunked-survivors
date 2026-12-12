@@ -16,6 +16,7 @@ import {
   type BiomeId,
   type ChestEntity,
   type EnemyEntity,
+  type GroundHazardEntity,
   type ProjectileEntity,
   type RunicShrineEntity,
   type SimState,
@@ -211,6 +212,254 @@ function drawQuantizedEllipseArc(
 }
 
 const SHRINE_RING_RATIO_Y = 0.78;
+const HEX_RING_RATIO_Y = 0.78;
+
+/**
+ * Ground-layer crisp 1x pixel-stepped concentric rune warning circle for HEX BARRAGE hazards.
+ * Draws a pulsing crimson/amber outer perimeter ring + expanding inner countdown fill ring,
+ * transitioning into an incandescent pixel blast flash on detonation (zero mixels, zero blur).
+ */
+export function drawHexHazardGround(
+  ctx: CanvasRenderingContext2D,
+  hazard: Readonly<GroundHazardEntity>,
+  qCamX: number,
+  qCamY: number,
+  viewW: number,
+  viewH: number,
+  tick: number,
+  timeSec: number,
+): void {
+  const sx = Math.round(hazard.x - qCamX);
+  const sy = Math.round(hazard.y - qCamY);
+  const r = Math.max(8, Math.round(hazard.radius));
+  const ry = Math.max(6, Math.round(r * HEX_RING_RATIO_Y));
+  if (sx < -r - 18 || sx > viewW + r + 18 || sy < -ry - 18 || sy > viewH + ry + 18) {
+    return;
+  }
+
+  const prev = ctx.globalAlpha;
+
+  if (hazard.detonated) {
+    if (hazard.detonateFlashSec <= 0) {
+      return;
+    }
+    const f = Math.max(
+      0,
+      Math.min(1, 1 - hazard.detonateFlashSec / Math.max(0.01, hazard.detonateFlashDurationSec)),
+    );
+    const fade = 1 - f;
+    const blastR = r + Math.round(f * 8);
+    const blastRy = Math.max(6, Math.round(blastR * HEX_RING_RATIO_Y));
+
+    // Scorched detonation ember bed + early incandescent flash core
+    drawQuantizedLightPool(ctx, sx, sy, blastR, blastRy, '#5e141e', fade * 0.42, 2, true);
+    if (f < 0.45) {
+      const coreFade = 1 - f / 0.45;
+      drawQuantizedLightPool(ctx, sx, sy, Math.round(r * 0.85), Math.round(ry * 0.85), PALETTE.accentAmber, coreFade * 0.56, 2, true);
+      drawQuantizedLightPool(ctx, sx, sy, Math.round(r * 0.48), Math.round(ry * 0.48), '#ffd18c', coreFade * 0.65, 2, false);
+    }
+    drawQuantizedEllipseRing(ctx, sx, sy, blastR, PALETTE.accentEmber, fade * 0.96, 2, false, 0, HEX_RING_RATIO_Y);
+    drawQuantizedEllipseRing(
+      ctx,
+      sx,
+      sy,
+      Math.max(5, blastR - 3),
+      f < 0.35 ? PALETTE.textPrimary : PALETTE.accentAmberBright,
+      fade * 0.9,
+      1,
+      false,
+      0,
+      HEX_RING_RATIO_Y,
+    );
+    ctx.globalAlpha = prev;
+    return;
+  }
+
+  const progress = Math.max(
+    0,
+    Math.min(1, 1 - hazard.remainingWindupSec / Math.max(0.01, hazard.windupSec)),
+  );
+  const urgent = progress >= 0.72;
+  const pulseDiv = urgent ? 4 : 8;
+  const pulseOn = (Math.floor((tick + hazard.id * 3) / pulseDiv) & 1) === 0;
+
+  // 1. Dark crimson ground warning bed
+  drawQuantizedLightPool(ctx, sx, sy, r, ry, '#4e1019', 0.22 + progress * 0.18, 2, true);
+
+  // 2. Filling inner countdown disc & expanding crisp inner pixel ring
+  const innerR = Math.max(4, Math.round(4 + (r - 5) * progress));
+  const innerRy = Math.max(3, Math.round(innerR * HEX_RING_RATIO_Y));
+  drawQuantizedLightPool(
+    ctx,
+    sx,
+    sy,
+    innerR,
+    innerRy,
+    urgent ? PALETTE.accentAmber : PALETTE.accentEmber,
+    0.14 + progress * 0.22,
+    2,
+    true,
+  );
+  drawQuantizedEllipseRing(
+    ctx,
+    sx,
+    sy,
+    innerR,
+    progress > 0.86 ? PALETTE.textPrimary : urgent ? PALETTE.accentAmberBright : PALETTE.accentAmber,
+    0.94,
+    2,
+    false,
+    0,
+    HEX_RING_RATIO_Y,
+  );
+
+  // 3. Dark contrast cradle + pulsing crimson/amber outer perimeter warning ring
+  const outerColor = urgent
+    ? pulseOn
+      ? PALETTE.accentAmberBright
+      : PALETTE.accentEmber
+    : pulseOn
+      ? PALETTE.accentEmber
+      : PALETTE.accentAmber;
+  drawQuantizedEllipseRing(ctx, sx, sy, r + 1, '#090b13', 0.78, 1, false, 0, HEX_RING_RATIO_Y);
+  drawQuantizedEllipseRing(
+    ctx,
+    sx,
+    sy,
+    r,
+    outerColor,
+    urgent ? 0.98 : 0.88,
+    urgent && pulseOn ? 2 : 1,
+    false,
+    0,
+    HEX_RING_RATIO_Y,
+  );
+  drawQuantizedEllipseRing(
+    ctx,
+    sx,
+    sy,
+    Math.max(5, r - 3),
+    pulseOn ? PALETTE.accentAmber : PALETTE.accentEmber,
+    0.58,
+    1,
+    true,
+    -(timeSec * 1.45 + hazard.id),
+    HEX_RING_RATIO_Y,
+  );
+
+  // 4. Eight crisp integer-snapped rune diamond pips around outer perimeter + center crosshair
+  const rot = timeSec * 0.65 + (hazard.id % 8) * 0.35;
+  for (let i = 0; i < 8; i += 1) {
+    const ang = rot + (Math.PI * 2 * i) / 8;
+    const px = sx + Math.round(Math.cos(ang) * r);
+    const py = sy + Math.round(Math.sin(ang) * r * HEX_RING_RATIO_Y);
+    const cardinal = (i & 1) === 0;
+    ctx.globalAlpha = prev * (cardinal ? 0.96 : 0.72);
+    ctx.fillStyle = cardinal ? PALETTE.accentAmberBright : PALETTE.accentEmber;
+    ctx.fillRect(px - 1, py, 3, 1);
+    ctx.fillRect(px, py - 1, 1, 3);
+    if (cardinal) {
+      ctx.fillStyle = PALETTE.textPrimary;
+      ctx.fillRect(px, py, 1, 1);
+    }
+  }
+
+  ctx.globalAlpha = prev * (pulseOn ? 0.95 : 0.68);
+  ctx.fillStyle = urgent ? PALETTE.textPrimary : PALETTE.accentAmberBright;
+  ctx.fillRect(sx - 3, sy, 7, 1);
+  ctx.fillRect(sx, sy - 2, 1, 5);
+  ctx.fillStyle = PALETTE.accentEmber;
+  ctx.fillRect(sx - 1, sy - 1, 3, 3);
+  ctx.fillStyle = PALETTE.textPrimary;
+  ctx.fillRect(sx, sy, 1, 1);
+
+  ctx.globalAlpha = prev;
+}
+
+/** Upper-layer crisp detonation flash burst & starburst when a HEX BARRAGE rune detonates. */
+export function drawHexHazardBurst(
+  ctx: CanvasRenderingContext2D,
+  hazard: Readonly<GroundHazardEntity>,
+  qCamX: number,
+  qCamY: number,
+  viewW: number,
+  viewH: number,
+): void {
+  if (!hazard.detonated || hazard.detonateFlashSec <= 0) {
+    return;
+  }
+  const sx = Math.round(hazard.x - qCamX);
+  const sy = Math.round(hazard.y - qCamY);
+  const r = Math.max(8, Math.round(hazard.radius));
+  if (sx < -r - 24 || sx > viewW + r + 24 || sy < -64 || sy > viewH + r + 24) {
+    return;
+  }
+
+  const f = Math.max(
+    0,
+    Math.min(1, 1 - hazard.detonateFlashSec / Math.max(0.01, hazard.detonateFlashDurationSec)),
+  );
+  const fade = 1 - f;
+  const prev = ctx.globalAlpha;
+
+  // Brief gothic crimson/amber energy pillar on initial detonation frames
+  if (f < 0.48) {
+    const colFade = 1 - f / 0.48;
+    const colH = Math.round(28 + r * 0.9);
+    const outerW = Math.max(6, Math.round(r * 0.48 * colFade));
+    const innerW = Math.max(2, Math.round(outerW * 0.45));
+    ctx.fillStyle = PALETTE.accentEmber;
+    ctx.globalAlpha = prev * colFade * 0.45;
+    ctx.fillRect(sx - (outerW >> 1), sy - colH, outerW, colH);
+    ctx.fillStyle = PALETTE.accentAmberBright;
+    ctx.globalAlpha = prev * colFade * 0.72;
+    ctx.fillRect(sx - (innerW >> 1), sy - colH, innerW, colH);
+    ctx.fillStyle = PALETTE.textPrimary;
+    ctx.globalAlpha = prev * colFade * 0.88;
+    ctx.fillRect(sx, sy - Math.round(colH * 0.85), 1, Math.round(colH * 0.85));
+  }
+
+  // Crisp 8-point starburst pop centered on the rune blast
+  const arm = Math.round((10 + r * 0.25) * (0.55 + fade * 0.45));
+  const diag = Math.round(arm * 0.55 * fade);
+  drawPixelStarburst(
+    ctx,
+    sx,
+    sy - 3,
+    arm,
+    diag,
+    f < 0.3 ? PALETTE.accentAmberBright : PALETTE.accentEmber,
+    PALETTE.textPrimary,
+    fade * 0.96,
+  );
+  ctx.globalAlpha = prev;
+}
+
+/** Crisp 1x iron-crimson ground signifier beneath knockback-resistant VANGUARD WAVE enemies. */
+export function drawVanguardGroundRing(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  tick: number,
+  timeSec: number,
+): void {
+  const x0 = Math.round(sx);
+  const y0 = Math.round(sy);
+  const pulse = (Math.floor(tick / 12) & 1) === 0 ? 1 : 0;
+  const r = 14 + pulse;
+  const prev = ctx.globalAlpha;
+
+  drawQuantizedEllipseRing(ctx, x0, y0, r + 1, '#090b13', 0.65, 1, false, 0, 0.7);
+  drawQuantizedEllipseRing(ctx, x0, y0, r, PALETTE.accentEmber, 0.82, 1, false, 0, 0.7);
+  drawQuantizedEllipseRing(ctx, x0, y0, r - 2, PALETTE.accentAmberBright, 0.45, 1, true, timeSec * 0.6, 0.7);
+  ctx.globalAlpha = prev * 0.9;
+  ctx.fillStyle = PALETTE.accentAmberBright;
+  ctx.fillRect(x0 - r, y0, 2, 1);
+  ctx.fillRect(x0 + r - 1, y0, 2, 1);
+  ctx.fillRect(x0, y0 - Math.round(r * 0.7), 1, 2);
+  ctx.fillRect(x0, y0 + Math.round(r * 0.7) - 1, 1, 2);
+  ctx.globalAlpha = prev;
+}
 
 /** Ground-layer pixel-stepped cyan rune circle and clockwise charging progress arc beneath a Runic Shrine. */
 export function drawRunicShrineGround(

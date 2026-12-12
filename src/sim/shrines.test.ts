@@ -201,6 +201,7 @@ describe('Runic Shrines', () => {
       chargeRadius: SHRINE_CHARGE_RADIUS_PX,
       chargeProgress: 0.995,
       charging: true,
+      ambushTriggered: false,
       spent: false,
     };
     state.shrines = [shrine];
@@ -235,6 +236,7 @@ describe('Runic Shrines', () => {
         chargeRadius: SHRINE_CHARGE_RADIUS_PX,
         chargeProgress: 1,
         charging: false,
+        ambushTriggered: false,
         spent: false,
       },
     ];
@@ -280,7 +282,7 @@ describe('Runic Shrines', () => {
     }
 
     // Stream far past the former 64-shrine tracking cap.
-    for (let step = 1; step <= 80 && state.shrines.length <= 80; step += 1) {
+    for (let step = 1; step <= 160 && state.shrines.length <= 80; step += 1) {
       state.player.x = step * 900;
       state.player.y = (step % 2) * 450;
       maintainRunicShrines(state);

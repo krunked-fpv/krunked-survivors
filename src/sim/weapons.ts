@@ -122,6 +122,7 @@ const ORBIT_BASE_ANGULAR_SPEED = 4.65;
 /**
  * Superlinear damage multiplier rewarding focused Lv 6-8 spikes, Evolutions, and paired-relic resonance.
  * Core Lv 1-5 weapons stay strictly at `1.0x` so scattered low-level builds gain no free floor buff.
+ * Base mastery and paired resonance combine additively to prevent early multiplicative runaway.
  */
 export function getWeaponMasteryMultiplier(
   level: number,
@@ -132,11 +133,32 @@ export function getWeaponMasteryMultiplier(
   const base = evolved
     ? RUN_PACING_TUNING.evoMasteryBaseMul + (clamped - 1) * RUN_PACING_TUNING.evoMasteryStepPerLevel
     : (RUN_PACING_TUNING.coreMasteryDamageMul[clamped - 1] ?? 1);
-  const resonance =
+  const resonanceBonus =
     hasPairedPassive && (evolved || clamped >= RUN_PACING_TUNING.pairedSynergyResonanceMinLevel)
-      ? RUN_PACING_TUNING.pairedSynergyResonanceMul
-      : 1;
-  return base * resonance;
+      ? RUN_PACING_TUNING.pairedSynergyResonanceMul - 1
+      : 0;
+  return base + resonanceBonus;
+}
+
+/**
+ * Combines Hero/Shrine/Gilded Might and weapon Mastery/Resonance in one additive stat bucket:
+ * `1 + (playerMightMul - 1) + (masteryMul - 1)`. Prevents runaway pre-Min-6 exponential nesting
+ * while preserving strong `3x-5x` evolved late-game builds.
+ */
+export function computeEffectiveWeaponDamageMul(playerMightMul: number, masteryMul: number): number {
+  const mightDelta = Number.isFinite(playerMightMul) ? playerMightMul - 1 : 0;
+  const masteryDelta = Number.isFinite(masteryMul) ? masteryMul - 1 : 0;
+  return Math.max(0.25, 1 + mightDelta + masteryDelta);
+}
+
+/**
+ * Combines weapon curve area and player Area (Prism Lens + Shrine + Gilded) in one additive bucket:
+ * `1 + (weaponAreaMul - 1) + (playerAreaMul - 1)`.
+ */
+export function computeEffectiveWeaponAreaMul(weaponAreaMul: number, playerAreaMul: number): number {
+  const weaponDelta = Number.isFinite(weaponAreaMul) ? weaponAreaMul - 1 : 0;
+  const playerDelta = Number.isFinite(playerAreaMul) ? playerAreaMul - 1 : 0;
+  return Math.max(0.5, 1 + weaponDelta + playerDelta);
 }
 
 /**
@@ -334,8 +356,8 @@ function fireSingleRepeat(
   }
   const evo = slot.evolvedId !== null;
   const masteryMul = getWeaponMasteryMultiplier(slot.level, evo, slotHasPairedPassive(state, slot.weaponId));
-  const dmg = Math.max(0, Math.round(stats.damage * player.mightMul * masteryMul));
-  const area = stats.areaMul * player.areaMul;
+  const dmg = Math.max(0, Math.round(stats.damage * computeEffectiveWeaponDamageMul(player.mightMul, masteryMul)));
+  const area = computeEffectiveWeaponAreaMul(stats.areaMul, player.areaMul);
   const speedMul = stats.speedMul;
   const durMul = player.durationMul;
   const freezeSec = (stats.freezeDurationMs / 1000) * durMul;
@@ -678,11 +700,12 @@ function spawnOrbitRing(
   const { stats, critChance, critMultiplier } = resolveSlotCurve(slot);
   const cycle = getOrbitBladeCycleSec(slot.level, evo, player.durationMul, cdMul);
   const count = Math.max(1, stats.amount + player.bonusAmount);
-  const radius = Math.round(40 * stats.areaMul * player.areaMul);
+  const effectiveArea = computeEffectiveWeaponAreaMul(stats.areaMul, player.areaMul);
+  const radius = Math.round(40 * effectiveArea);
   const durSec = cycle.activeSec;
   const angularSpeed = ORBIT_BASE_ANGULAR_SPEED * stats.speedMul;
   const masteryMul = getWeaponMasteryMultiplier(slot.level, evo, slotHasPairedPassive(state, slot.weaponId));
-  const dmg = Math.max(1, Math.round(stats.damage * player.mightMul * masteryMul));
+  const dmg = Math.max(1, Math.round(stats.damage * computeEffectiveWeaponDamageMul(player.mightMul, masteryMul)));
 
   // Clear previous ring belonging to this slot before launching fresh blades
   state.projectiles = state.projectiles.filter((p) => p.kind !== 'orbit_blade');

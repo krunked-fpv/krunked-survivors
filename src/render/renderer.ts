@@ -10,12 +10,14 @@ import { drawAtlasSprite, getPassiveIconKey, type LoadedAtlas, type SpriteVarian
 import {
   ROSARY_FLASH_SEC,
   WALKABLE_TILE_SIZE,
+  computeEffectiveWeaponAreaMul,
   getBiomeById,
   getHeroById,
   hashCoords2D,
   isWalkableTileCell,
   pickBiomeTileKey,
   resolveSlotCurve,
+  type ActiveSpikeWaveState,
   type BiomeDefinition,
   type DamageNumberEntity,
   type DamageNumberTier,
@@ -23,6 +25,7 @@ import {
   type ProjectileEntity,
   type ProjectileKind,
   type SimState,
+  type SpikeWaveEventKind,
 } from '../sim/index.ts';
 import { drawPixelText, measurePixelText } from './pixelFont.ts';
 import {
@@ -37,6 +40,8 @@ import {
   drawFrozenCrystalGlints,
   drawGemFloorGlint,
   drawGemSpecularTwinkle,
+  drawHexHazardBurst,
+  drawHexHazardGround,
   drawNearestShrineBeacon,
   drawPickupSpecularTwinkle,
   drawPlayerLanternPool,
@@ -47,6 +52,7 @@ import {
   drawSparkleGlint,
   drawSpinningWeaponGlint,
   drawStormStrikeFlash,
+  drawVanguardGroundRing,
   drawWhipCastFlash,
   syncHoneyVfxFrame,
 } from './honeyVfx.ts';
@@ -481,7 +487,7 @@ function drawPersistentWardAura(
   if (!slot) return;
   const evo = slot.evolvedId !== null;
   const { stats } = resolveSlotCurve(slot);
-  const area = stats.areaMul * state.player.areaMul;
+  const area = computeEffectiveWeaponAreaMul(stats.areaMul, state.player.areaMul);
   const baseRadius = Math.round(36 * Math.min(2.6, Math.sqrt(area) * 1.12));
   const pulseProj = state.projectiles.find((p) => p.kind === 'ward_ring');
   const pulseBoost = pulseProj ? Math.round((1 - pulseProj.ageSec / Math.max(0.01, pulseProj.lifetimeSec)) * 3) : 0;
@@ -928,12 +934,107 @@ function bannerTop(topY: number, viewport: AdaptiveViewportMetrics): number {
   return compact ? Math.max(topY + 23, viewport.hudButtons.bottomLogical + 3) : topY + 23;
 }
 
+function getSpikeBannerColors(kind: SpikeWaveEventKind): {
+  readonly border: string;
+  readonly text: string;
+  readonly gem: string;
+} {
+  switch (kind) {
+    case 'hex_barrage':
+      return { border: PALETTE.accentEmber, text: PALETTE.accentAmberBright, gem: PALETTE.accentEmber };
+    case 'vanguard_wave':
+      return { border: PALETTE.accentAmber, text: PALETTE.textPrimary, gem: PALETTE.accentAmberBright };
+    case 'ring_encirclement':
+      return { border: PALETTE.accentArcane, text: PALETTE.accentAmberBright, gem: PALETTE.accentArcane };
+    case 'swarm_stampede':
+    default:
+      return { border: PALETTE.accentEmber, text: PALETTE.textPrimary, gem: PALETTE.accentAmber };
+  }
+}
+
+/** Brief, non-intrusive gothic-pixel top banner announcing a Threat Spike Wave (~2.2s fade). */
+function drawSpikeWaveBanner(
+  ctx: CanvasRenderingContext2D,
+  spike: Readonly<ActiveSpikeWaveState>,
+  centerX: number,
+  by: number,
+  maxWidth: number,
+): void {
+  const total = Math.max(0.2, spike.bannerDurationSec);
+  const remaining = Math.max(0, spike.bannerTimerSec);
+  const age = total - remaining;
+  const fadeIn = age < 0.14 ? age / 0.14 : 1;
+  const fadeOut = remaining < 0.55 ? remaining / 0.55 : 1;
+  const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut));
+  if (alpha <= 0.02) return;
+
+  const colors = getSpikeBannerColors(spike.kind);
+  const tw = measurePixelText(spike.label, 1);
+  const bw = Math.min(maxWidth, tw + 26);
+  const bx = Math.round(centerX - bw / 2);
+  const bh = 15;
+  const prevA = ctx.globalAlpha;
+  ctx.globalAlpha = prevA * alpha;
+
+  // Chamfered gothic obsidian plaque with double-step iron & accent trim
+  ctx.fillStyle = '#070910';
+  ctx.fillRect(bx - 1, by + 1, bw + 2, bh);
+  ctx.fillStyle = 'rgba(11, 13, 22, 0.92)';
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.fillStyle = '#2b3044';
+  ctx.fillRect(bx + 1, by + 1, bw - 2, 1);
+  ctx.fillRect(bx + 1, by + bh - 2, bw - 2, 1);
+  ctx.fillStyle = colors.border;
+  ctx.fillRect(bx + 2, by, bw - 4, 1);
+  ctx.fillRect(bx + 2, by + bh - 1, bw - 4, 1);
+  ctx.fillRect(bx, by + 2, 1, bh - 4);
+  ctx.fillRect(bx + bw - 1, by + 2, 1, bh - 4);
+
+  // Corner iron rivets + twin gothic diamond clasps flanking the wave label
+  ctx.fillStyle = PALETTE.accentAmberBright;
+  ctx.fillRect(bx + 1, by + 1, 1, 1);
+  ctx.fillRect(bx + bw - 2, by + 1, 1, 1);
+  ctx.fillRect(bx + 1, by + bh - 2, 1, 1);
+  ctx.fillRect(bx + bw - 2, by + bh - 2, 1, 1);
+
+  const midY = by + 7;
+  const leftGemX = bx + 6;
+  const rightGemX = bx + bw - 7;
+  ctx.fillStyle = colors.gem;
+  ctx.fillRect(leftGemX - 1, midY, 3, 1);
+  ctx.fillRect(leftGemX, midY - 1, 1, 3);
+  ctx.fillRect(rightGemX - 1, midY, 3, 1);
+  ctx.fillRect(rightGemX, midY - 1, 1, 3);
+  ctx.fillStyle = PALETTE.textPrimary;
+  ctx.fillRect(leftGemX, midY, 1, 1);
+  ctx.fillRect(rightGemX, midY, 1, 1);
+
+  // Subtle draining underline bar locked to 1x integer pixels
+  const barMax = Math.max(4, bw - 8);
+  const barW = Math.max(0, Math.round(barMax * (remaining / total)));
+  if (barW > 0) {
+    ctx.fillStyle = colors.border;
+    ctx.fillRect(Math.round(centerX - barW / 2), by + bh - 2, barW, 1);
+  }
+
+  drawPixelText(ctx, spike.label, centerX, by + 4, {
+    color: colors.text,
+    scale: 1,
+    align: 'center',
+    outlineColor: '#070910',
+  });
+
+  ctx.globalAlpha = prevA;
+}
+
 function computeHudTopSafe(state: Readonly<SimState>, viewport: AdaptiveViewportMetrics): number {
   const safeTop = viewport.safeTopLogical;
   const hasBoss = findActiveBoss(state) !== null;
-  const hasBanner = state.bannerTimerSec > 0 && Boolean(state.bannerText) && state.mode === 'playing';
-  if (hasBoss && hasBanner) return safeTop + 66;
-  if (hasBoss || hasBanner) return Math.max(safeTop + 52, bannerTop(safeTop + HUD_TOP_LOGICAL, viewport) + 18);
+  const hasSpikeBanner =
+    state.wave.activeSpike !== null && state.wave.activeSpike.bannerTimerSec > 0 && state.mode === 'playing';
+  const hasBanner = hasSpikeBanner || (state.bannerTimerSec > 0 && Boolean(state.bannerText) && state.mode === 'playing');
+  if (hasBoss && hasBanner) return safeTop + 68;
+  if (hasBoss || hasBanner) return Math.max(safeTop + 52, bannerTop(safeTop + HUD_TOP_LOGICAL, viewport) + 19);
   return safeTop + 44;
 }
 
@@ -1150,7 +1251,7 @@ function drawHud(
       outlineColor: '#070910',
     });
     hudTopSafe = by + 16;
-  } else if (!state.bannerTimerSec || !state.bannerText) {
+  } else if (!(state.wave.activeSpike && state.wave.activeSpike.bannerTimerSec > 0) && (!state.bannerTimerSec || !state.bannerText)) {
     const stageTag = `${biome.stageRoman} ${biome.shortName.toUpperCase()}`;
     drawPixelText(ctx, stageTag, clockX, topY + 21, {
       color: biome.accentHex,
@@ -1161,8 +1262,14 @@ function drawHud(
     });
   }
 
-  // 6. Brief zone / milestone announcement banner
-  if (state.bannerTimerSec > 0 && state.bannerText && state.mode === 'playing') {
+  // 6. Brief Threat Spike Wave banner (gothic-pixel top strip, ~2.2s fade) or milestone banner
+  const activeSpike = state.wave.activeSpike;
+  if (activeSpike && activeSpike.bannerTimerSec > 0 && state.mode === 'playing') {
+    const by = boss ? (compact ? hudTopSafe : topY + 37) : bannerTop(topY, viewport);
+    const maxBannerW = compact ? Math.min(W - 12, 174) : Math.min(W - 24, 224);
+    drawSpikeWaveBanner(ctx, activeSpike, HALF_W, by, maxBannerW);
+    hudTopSafe = by + 18;
+  } else if (state.bannerTimerSec > 0 && state.bannerText && state.mode === 'playing') {
     const fade = state.bannerTimerSec < 0.45 ? state.bannerTimerSec / 0.45 : 1;
     const prevA = ctx.globalAlpha;
     ctx.globalAlpha = fade;
@@ -1271,6 +1378,9 @@ export function renderFrame(
       drawCinderAmbientSpill(ctx, cp.x - qCamX, cp.y - qCamY, pr.radius, pr.evolved, fade, state.tick);
       drawWalkableCinderZone(ctx, state, pr, clampedAlpha, rawCamX, rawCamY, W, H, scale);
     }
+  }
+  for (let i = 0; i < state.groundHazards.length; i += 1) {
+    drawHexHazardGround(ctx, state.groundHazards[i]!, qCamX, qCamY, W, H, state.tick, animTimeSec);
   }
 
   // 4. Y-sorted entities & props for clean 2.5D readability
@@ -1389,6 +1499,8 @@ export function renderFrame(
         const shadowRx = e.category === 'boss' ? 16 : e.category === 'elite' ? 12 : e.category === 'standard' ? 8 : 6;
         if (e.category === 'boss') {
           drawBossGroundPresence(ctx, sx, sy, e, biome, animTimeSec, state.tick);
+        } else if (e.waveRole === 'vanguard') {
+          drawVanguardGroundRing(ctx, sx, sy, state.tick, animTimeSec);
         } else if (e.isElite) {
           drawPixelRing(ctx, sx, sy, 13, PALETTE.accentAmber, 0.48, 1, true);
         }
@@ -1541,6 +1653,10 @@ export function renderFrame(
       ctx.fillRect(sx, sy, fx.size, fx.size);
       ctx.globalAlpha = prevA;
     }
+  }
+
+  for (let i = 0; i < state.groundHazards.length; i += 1) {
+    drawHexHazardBurst(ctx, state.groundHazards[i]!, qCamX, qCamY, W, H);
   }
 
   // 7. Ambient biome drifting motes & pixel-stepped atmospheric mood vignette

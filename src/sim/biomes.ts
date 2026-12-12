@@ -1,8 +1,67 @@
 import { deepFreeze } from '../contracts/index.ts';
+import type { SpikeWaveEventKind } from './types.ts';
 
 export type BiomeId = 'ashwood_courtyard' | 'ember_sanctum' | 'dusk_iron_moor';
 
 export type BiomeTileVariant = 'base' | 'tile_ember' | 'tile_moor';
+
+export interface BiomeWaveDirectorSpec {
+  /** Multiplier applied to cycle breather/build-up timings (lower = tighter cadence in later stages). */
+  readonly cycleDurationMul: number;
+  /** Overall threat intensity multiplier scaling pack size, HP, and salvo count across Stages 1 -> 2 -> 3. */
+  readonly intensityMul: number;
+  /** Baseline Vanguard Wave knockback resistance (`[0.75, 0.90]`). */
+  readonly vanguardKbResBase: number;
+  /** Peak Vanguard Wave knockback resistance by Min 15 (`[0.75, 0.90]`). */
+  readonly vanguardKbResMax: number;
+  /** Starting Hex Barrage telegraph windup in seconds (tightens gently toward 1.0s over Min 0..15). */
+  readonly hexWindupBaseSec: number;
+  /** Hex Barrage detonation damage multiplier for this stage. */
+  readonly hexDamageMul: number;
+  /** Additional Ring Encirclement closing-speed multiplier for this stage. */
+  readonly ringCloseSpeedBonus: number;
+}
+
+export interface WaveDirectorCyclePlan {
+  readonly cycleIndex: number;
+  readonly spikeKind: SpikeWaveEventKind;
+  readonly spikeLabel: string;
+  readonly breatherSec: number;
+  readonly buildupSec: number;
+  readonly spikeDurationSec: number;
+  readonly totalCycleSec: number;
+  readonly intensity: number;
+}
+
+export const WAVE_DIRECTOR_BANNER_SEC = 2.2;
+
+export const SPIKE_WAVE_LABELS: Readonly<Record<SpikeWaveEventKind, string>> = deepFreeze({
+  swarm_stampede: 'SWARM STAMPEDE',
+  vanguard_wave: 'VANGUARD WAVE',
+  ring_encirclement: 'RING ENCIRCLEMENT',
+  hex_barrage: 'HEX BARRAGE',
+});
+
+/**
+ * Choreographed Min 0 -> 15 spike rotation (repeats & continues escalating past Min 15).
+ * Alternates flanking surges, anti-AFK telegraphed rune barrages, heavy knockback-resistant
+ * vanguard marches, and constricting encirclements every ~60-75s.
+ */
+export const WAVE_DIRECTOR_ROTATION: readonly SpikeWaveEventKind[] = deepFreeze([
+  'swarm_stampede',
+  'hex_barrage',
+  'vanguard_wave',
+  'ring_encirclement',
+  'hex_barrage',
+  'swarm_stampede',
+  'vanguard_wave',
+  'ring_encirclement',
+  'hex_barrage',
+  'vanguard_wave',
+  'swarm_stampede',
+  'ring_encirclement',
+  'hex_barrage',
+]);
 
 export interface BiomeEnemyTemplate {
   readonly spriteKey: string;
@@ -35,6 +94,7 @@ export interface BiomeDefinition {
   readonly stageHpMul: number;
   readonly stageSpdMul: number;
   readonly stageKbResBonus: number;
+  readonly waveDirector: BiomeWaveDirectorSpec;
   readonly name: string;
   readonly shortName: string;
   readonly subtitle: string;
@@ -70,6 +130,15 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
     stageHpMul: 1.0,
     stageSpdMul: 1.0,
     stageKbResBonus: 0,
+    waveDirector: {
+      cycleDurationMul: 1.0,
+      intensityMul: 1.0,
+      vanguardKbResBase: 0.75,
+      vanguardKbResMax: 0.86,
+      hexWindupBaseSec: 1.18,
+      hexDamageMul: 1.0,
+      ringCloseSpeedBonus: 0,
+    },
     name: 'Moonlit Ashwood Courtyard',
     shortName: 'Ashwood',
     subtitle: 'Obsidian flagstones · Amber braziers',
@@ -141,6 +210,15 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
     stageHpMul: 1.15,
     stageSpdMul: 1.04,
     stageKbResBonus: 0.05,
+    waveDirector: {
+      cycleDurationMul: 0.96,
+      intensityMul: 1.22,
+      vanguardKbResBase: 0.8,
+      vanguardKbResMax: 0.88,
+      hexWindupBaseSec: 1.14,
+      hexDamageMul: 1.15,
+      ringCloseSpeedBonus: 0.12,
+    },
     name: 'Ember Sanctum',
     shortName: 'Sanctum',
     subtitle: 'Charcoal stone · Oxidized copper-teal',
@@ -211,6 +289,15 @@ export const BIOME_ROSTER: readonly BiomeDefinition[] = deepFreeze([
     stageHpMul: 1.25,
     stageSpdMul: 1.08,
     stageKbResBonus: 0.1,
+    waveDirector: {
+      cycleDurationMul: 0.92,
+      intensityMul: 1.45,
+      vanguardKbResBase: 0.84,
+      vanguardKbResMax: 0.9,
+      hexWindupBaseSec: 1.1,
+      hexDamageMul: 1.3,
+      ringCloseSpeedBonus: 0.24,
+    },
     name: 'Dusk Iron Moor',
     shortName: 'Iron Moor',
     subtitle: 'Umber earth · Plum-slate stone',
@@ -284,6 +371,48 @@ export function getBiomeById(id: BiomeId): BiomeDefinition {
 
 export function getBiomeByStageNumber(stage: 1 | 2 | 3): BiomeDefinition {
   return BIOME_ROSTER[stage - 1] ?? BIOME_ROSTER[0]!;
+}
+
+/** Computes escalating threat intensity across Min 0 -> 15+ and Stage 1 -> 2 -> 3. */
+export function computeWaveDirectorIntensity(elapsedSec: number, biome: Readonly<BiomeDefinition>): number {
+  const safeSec = Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
+  const minuteProgress = Math.min(1.5, safeSec / 900);
+  return (1 + minuteProgress * 1.15) * biome.waveDirector.intensityMul;
+}
+
+/**
+ * Resolves the choreographed Breather -> Build-Up -> Threat Spike Wave timings for `cycleIndex`
+ * (keeping spike cadence squarely inside ~60-75s across all 3 stages and Min 0 -> 15).
+ */
+export function computeWaveDirectorCyclePlan(
+  cycleIndex: number,
+  elapsedSec: number,
+  biome: Readonly<BiomeDefinition>,
+): WaveDirectorCyclePlan {
+  const idx = Math.max(0, Math.floor(cycleIndex));
+  const spikeKind = WAVE_DIRECTOR_ROTATION[idx % WAVE_DIRECTOR_ROTATION.length]!;
+  const minuteFrac = Math.min(1, Math.max(0, (Number.isFinite(elapsedSec) ? elapsedSec : 0) / 900));
+  const durMul = biome.waveDirector.cycleDurationMul;
+
+  const baseBreather = idx === 0 ? 20 : Math.max(15, 19 - minuteFrac * 4);
+  const baseBuildup = idx === 0 ? 45 : Math.max(40, 44 - minuteFrac * 4);
+  const baseSpike = spikeKind === 'ring_encirclement' ? 10 : Math.min(12, 10 + minuteFrac * 2);
+
+  // Scale breather/buildup gently per stage while preserving the 20s calm opening breather window.
+  const breatherSec = Math.round((idx === 0 ? baseBreather : baseBreather * durMul) * 10) / 10;
+  const buildupSec = Math.round(baseBuildup * durMul * 10) / 10;
+  const spikeDurationSec = Math.round(baseSpike * 10) / 10;
+
+  return {
+    cycleIndex: idx,
+    spikeKind,
+    spikeLabel: SPIKE_WAVE_LABELS[spikeKind],
+    breatherSec,
+    buildupSec,
+    spikeDurationSec,
+    totalCycleSec: Math.round((breatherSec + buildupSec + spikeDurationSec) * 10) / 10,
+    intensity: computeWaveDirectorIntensity(elapsedSec, biome),
+  };
 }
 
 /** Deterministic tile choice per biome (`hashVal` expected non-negative integer). */

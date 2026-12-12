@@ -72,6 +72,7 @@ export function createPlaytestDrawer(
       <button type="button" class="pt-btn pt-toggle" data-action="god-mode">GOD MODE: OFF</button>
       <button type="button" class="pt-btn pt-accent" data-action="level-up">FORCE LEVEL UP</button>
       <button type="button" class="pt-btn pt-accent" data-action="spawn-shrine">SPAWN RUNIC SHRINE</button>
+      <button type="button" class="pt-btn pt-danger" data-action="trigger-spike-wave">TRIGGER SPIKE WAVE</button>
     </div>
     <div class="pt-label">EVOLUTION LAB</div>
     <div class="pt-section">
@@ -142,6 +143,8 @@ export function createPlaytestDrawer(
       callbacks.onCommand({ type: 'force_level_up' });
     } else if (action === 'spawn-shrine') {
       callbacks.onCommand({ type: 'spawn_runic_shrine' });
+    } else if (action === 'trigger-spike-wave') {
+      callbacks.onCommand({ type: 'trigger_spike_wave' });
     } else if (action === 'max-pair') {
       callbacks.onCommand({ type: 'max_weapon_and_relic' });
     } else if (action === 'evo-chest') {

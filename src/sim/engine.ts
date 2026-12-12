@@ -27,10 +27,22 @@ import {
   type WavePressureFloorSpec,
   type WeaponId,
 } from '../contracts/index.ts';
-import { getBiomeById, type BiomeId } from './biomes.ts';
+import {
+  SPIKE_WAVE_LABELS,
+  WAVE_DIRECTOR_BANNER_SEC,
+  WAVE_DIRECTOR_ROTATION,
+  computeWaveDirectorCyclePlan,
+  getBiomeById,
+  type BiomeDefinition,
+  type BiomeId,
+} from './biomes.ts';
 import { getHeroById, type HeroId } from './heroes.ts';
 import { createSeededRng, hashCoords2D } from './rng.ts';
 import {
+  SHRINE_AMBUSH_BASE_PACK,
+  SHRINE_AMBUSH_MAX_PACK,
+  SHRINE_AMBUSH_RADIUS_MAX_PX,
+  SHRINE_AMBUSH_RADIUS_MIN_PX,
   SHRINE_BEACON_MAX_DIST_PX,
   SHRINE_CHARGE_DURATION_SEC,
   SHRINE_CHARGE_RADIUS_PX,
@@ -38,6 +50,7 @@ import {
   SHRINE_DEFAULT_CRIT_MULTIPLIER,
   SHRINE_FIRST_MAX_DIST_PX,
   SHRINE_FIRST_MIN_DIST_PX,
+  SHRINE_MAX_BOONS_PER_RUN,
   SHRINE_MIN_SPACING_PX,
   SHRINE_NEARBY_TARGET_COUNT,
   SHRINE_PEDESTAL_RADIUS_PX,
@@ -45,10 +58,13 @@ import {
   SHRINE_SHOCKWAVE_RADIUS_PX,
   SHRINE_SPAWN_MAX_DIST_PX,
   SHRINE_SPAWN_MIN_DIST_PX,
+  SHRINE_TRIBUTE_GOLD,
+  SHRINE_TRIBUTE_HEAL_RATIO,
   getShrineBlessingById,
   rollShrineBlessingOffers,
 } from './shrines.ts';
 import type {
+  ActiveSpikeWaveState,
   ChestRevealState,
   ChestRewardEntry,
   ChestSpriteTier,
@@ -57,6 +73,7 @@ import type {
   EnemyProjectileEntity,
   EnemyTierCategory,
   GildedBonusKind,
+  GroundHazardEntity,
   PerkOffer,
   PickupKind,
   PlayerState,
@@ -66,6 +83,7 @@ import type {
   ShrineBlessingId,
   SimAudioCue,
   SimState,
+  SpikeWaveEventKind,
   WeaponRunStats,
   WeaponSlotState,
   WorldPropEntity,
@@ -93,14 +111,18 @@ const ALL_PASSIVE_IDS: readonly PassiveId[] = Object.keys(PASSIVE_RELICS) as Pas
 export const STAGE_VICTORY_TIME_SEC = UNIT_SCALE.stageTimeLimitSec;
 
 const RING_ENCIRCLEMENT_COUNT = 16;
-const PERIODIC_RING_FIRST_SEC = 148;
-const PERIODIC_RING_INTERVAL_SEC = 28;
+const PERIODIC_RING_DISABLED_SEC = 1e9;
 const PERIODIC_RING_DURATION_SEC = 24;
 const RING_MEMBER_SPEED_MUL = 1.18;
 const PERIODIC_RING_HP_MUL = 1.65;
 const SWARM_RUSH_PACK_SIZE = 6;
 const TIMED_SURGE_PACK_SIZE = 12;
 const SWARM_TIMER_EPS = 1e-9;
+const MAX_GROUND_HAZARDS = 24;
+
+export const MAX_COOLDOWN_REDUCTION = RUN_PACING_TUNING.maxCooldownReduction;
+export const MIN_COOLDOWN_MUL = RUN_PACING_TUNING.minCooldownMul;
+export const HEX_HAZARD_FLASH_SEC = 0.3;
 
 export const ARCHER_TELEGRAPH_SEC = 0.65;
 export const ARCHER_ARROW_SPEED_PX = 122;
@@ -178,10 +200,39 @@ export function getWaveOnboardingScaling(elapsedSec: number): WaveOnboardingScal
   };
 }
 
-/** Effective probability that an eligible level-up offer upgrades into a GILDED high-roll card. */
+/** Computes the hard-capped cooldown multiplier (`>= 0.45`, i.e., `<= 55%` total Cooldown Reduction). */
+export function computeCappedCooldownMul(rawCooldownDelta: number): number {
+  const safeDelta = Number.isFinite(rawCooldownDelta) ? rawCooldownDelta : 0;
+  const totalCdr = Math.min(MAX_COOLDOWN_REDUCTION, Math.max(0, -safeDelta));
+  return Math.max(MIN_COOLDOWN_MUL, 1 - totalCdr);
+}
+
+/** Effective probability that an eligible level-up offer upgrades into a GILDED high-roll card (modestly Luck-scaled). */
 export function computeGildedRollChance(luckMul: number): number {
   const luck = Number.isFinite(luckMul) ? Math.max(0.5, luckMul) : 1;
-  return Math.min(GILDED_ROLL_MAX_CHANCE, GILDED_ROLL_BASE_CHANCE * luck);
+  const luckFactor = 1 + (luck - 1) * RUN_PACING_TUNING.gildedRollLuckScale;
+  return Math.max(0, Math.min(GILDED_ROLL_MAX_CHANCE, GILDED_ROLL_BASE_CHANCE * luckFactor));
+}
+
+/** Computes Vanguard Wave armored knockback resistance strictly within `[0.75, 0.90]` across minutes & stages. */
+export function computeVanguardKnockbackResistance(elapsedSec: number, biome: Readonly<BiomeDefinition>): number {
+  const minuteFrac = Math.min(1, Math.max(0, (Number.isFinite(elapsedSec) ? elapsedSec : 0) / 900));
+  const raw =
+    biome.waveDirector.vanguardKbResBase +
+    minuteFrac * (biome.waveDirector.vanguardKbResMax - biome.waveDirector.vanguardKbResBase);
+  return Math.max(0.75, Math.min(0.9, raw));
+}
+
+/** Computes Hex Barrage telegraph countdown duration strictly within `[1.0, 1.2]` seconds. */
+export function computeHexBarrageWindupSec(elapsedSec: number, biome: Readonly<BiomeDefinition>): number {
+  const minuteFrac = Math.min(1, Math.max(0, (Number.isFinite(elapsedSec) ? elapsedSec : 0) / 900));
+  return Math.max(1.0, Math.min(1.2, biome.waveDirector.hexWindupBaseSec - minuteFrac * 0.14));
+}
+
+/** Computes Ring Encirclement closing speed multiplier escalating strictly across minutes & stages. */
+export function computeRingClosingSpeedMul(elapsedSec: number, biome: Readonly<BiomeDefinition>): number {
+  const minuteFrac = Math.min(1, Math.max(0, (Number.isFinite(elapsedSec) ? elapsedSec : 0) / 900));
+  return 1.12 + minuteFrac * 0.48 + biome.waveDirector.ringCloseSpeedBonus;
 }
 
 function ensureWeaponStats(state: SimState, weaponId: WeaponId): WeaponRunStats {
@@ -496,14 +547,15 @@ function recalcPassiveDerivedStats(state: SimState): void {
     p.hp = Math.min(p.maxHp, p.hp + (p.maxHp - oldMax));
   }
   p.moveSpeedMul = hero.speedMul + p.shrineMoveSpeedBonus;
+  // Additive stat buckets prevent exponential compounding across Hero / Passive / Shrine / Gilded sources.
   p.mightMul = hero.mightMul + p.gildedMightBonus + p.shrineMightBonus;
-  p.cooldownMul = Math.max(RUN_PACING_TUNING.minCooldownMul, 1 + cdDelta + p.shrineCooldownDelta);
+  p.cooldownMul = computeCappedCooldownMul(cdDelta + p.shrineCooldownDelta);
   p.durationMul = 1 + durBonus;
   p.luckMul = hero.luckMul + luckBonus;
   p.bonusAmount = Math.round(amountBonus) + p.gildedAmountBonus;
   p.areaMul = 1 + areaBonus + p.gildedAreaBonus + p.shrineAreaBonus;
   p.regenPerSec = BASE_HERO_STATS.baseRegenPerSec + PLAYER_BASE_REGEN_PER_SEC + regenBonus;
-  p.pickupRadius = PLAYER_BASE_PICKUP_RADIUS_PX * magnetMul * (1 + p.shrinePickupRadiusBonus);
+  p.pickupRadius = PLAYER_BASE_PICKUP_RADIUS_PX * (magnetMul + p.shrinePickupRadiusBonus);
 }
 
 function scaleGoldGain(state: Readonly<Pick<SimState, 'player'>>, rawGold: number): number {
@@ -813,6 +865,11 @@ function spawnEnemyAt(
     aimX: 1,
     aimY: 0,
     isRingMember: false,
+    waveRole: 'normal',
+    stampedeVx: 0,
+    stampedeVy: 0,
+    stampedeSec: 0,
+    ringSpeedMul: RING_MEMBER_SPEED_MUL,
   };
   state.enemies.push(enemy);
   return enemy;
@@ -923,6 +980,11 @@ export function spawnBossEntity(
     aimX: 1,
     aimY: 0,
     isRingMember: false,
+    waveRole: 'normal',
+    stampedeVx: 0,
+    stampedeVy: 0,
+    stampedeSec: 0,
+    ringSpeedMul: RING_MEMBER_SPEED_MUL,
   };
   state.enemies.push(boss);
   if (category === 'boss') {
@@ -968,6 +1030,7 @@ function pushRunicShrine(state: SimState, rawX: number, rawY: number): RunicShri
     chargeRadius: SHRINE_CHARGE_RADIUS_PX,
     chargeProgress: 0,
     charging: false,
+    ambushTriggered: false,
     spent: false,
   };
   state.nextShrineId += 1;
@@ -978,6 +1041,9 @@ function pushRunicShrine(state: SimState, rawX: number, rawY: number): RunicShri
 
 /** Streams generously spaced Runic Shrines ahead of exploration across all biomes using a dedicated seeded stream. */
 export function maintainRunicShrines(state: SimState): void {
+  if (state.shrinesClaimed >= SHRINE_MAX_BOONS_PER_RUN) {
+    return;
+  }
   const px = state.player.x;
   const py = state.player.y;
   const beaconSq = SHRINE_BEACON_MAX_DIST_PX * SHRINE_BEACON_MAX_DIST_PX;
@@ -1036,6 +1102,74 @@ export function spawnRunicShrineNearPlayer(state: SimState): RunicShrineEntity {
   state.bannerText = 'RUNIC SHRINE SUMMONED';
   state.bannerTimerSec = 1.6;
   return shrine;
+}
+
+/** Spawns a local ambush pack encircling a Runic Shrine when the hero steps into its charge ring. */
+function triggerShrineAmbush(state: SimState, shrine: RunicShrineEntity, rng: SeededRng): number {
+  if (shrine.ambushTriggered || shrine.spent) {
+    return 0;
+  }
+  shrine.ambushTriggered = true;
+  const biome = getBiomeById(state.biomeId);
+  const minuteTier = Math.floor(state.elapsedSec / 240);
+  const packCount = Math.min(
+    SHRINE_AMBUSH_MAX_PACK,
+    SHRINE_AMBUSH_BASE_PACK + minuteTier + (biome.stageNumber - 1),
+  );
+  const heavyCount = state.elapsedSec >= 300 || biome.stageNumber >= 2 ? 2 : 1;
+  const baseAng = rng.nextFloat() * Math.PI * 2;
+  let spawnedCount = 0;
+
+  for (let i = 0; i < packCount && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; i += 1) {
+    const ang = baseAng + (Math.PI * 2 * i) / packCount + (rng.nextFloat() - 0.5) * 0.22;
+    const dist =
+      SHRINE_AMBUSH_RADIUS_MIN_PX + rng.nextFloat() * (SHRINE_AMBUSH_RADIUS_MAX_PX - SHRINE_AMBUSH_RADIUS_MIN_PX);
+    const ex = shrine.x + Math.cos(ang) * dist;
+    const ey = shrine.y + Math.sin(ang) * dist * 0.78;
+    const isHeavy = i < heavyCount;
+    const arch: EnemyArchetype = isHeavy ? 'heavy_elite' : i % 3 === 0 ? 'swarmer' : 'standard';
+    const enemy = spawnEnemyAt(state, arch, ex, ey, rng);
+    enemy.waveRole = 'shrine_ambush';
+    enemy.despawnSec = 26;
+    enemy.speed *= isHeavy ? 1.04 : 1.1;
+    if (isHeavy) {
+      enemy.knockbackRes = Math.max(enemy.knockbackRes, 0.65);
+    }
+    spawnedCount += 1;
+  }
+
+  state.particles.push({
+    prevX: shrine.x,
+    prevY: shrine.y - 2,
+    x: shrine.x,
+    y: shrine.y - 2,
+    vx: 0,
+    vy: 0,
+    size: 2,
+    color: PALETTE.accentEmber,
+    prevAgeSec: 0,
+    ageSec: 0,
+    lifetimeSec: 0.36,
+    kind: 'ring',
+    spriteKey: null,
+    maxRadius: SHRINE_CHARGE_RADIUS_PX + 24,
+  });
+  pushPixelBurst(
+    state,
+    shrine.x,
+    shrine.y - 10,
+    12,
+    [PALETTE.accentEmber, PALETTE.accentAmberBright, PALETTE.accentFrost],
+    34,
+    92,
+    0.38,
+    rng,
+  );
+  if (!state.wave.activeSpike?.bannerTimerSec && state.bannerTimerSec <= 0) {
+    state.bannerText = 'SHRINE AMBUSH!';
+    state.bannerTimerSec = 1.6;
+  }
+  return spawnedCount;
 }
 
 function activateRunicShrine(state: SimState, shrine: RunicShrineEntity, rng: SeededRng): void {
@@ -1139,6 +1273,16 @@ function activateRunicShrine(state: SimState, shrine: RunicShrineEntity, rng: Se
   state.screenShakeMag = Math.max(state.screenShakeMag, 2);
   emitCue(state, 'shrine_activate');
 
+  if (state.shrinesClaimed >= SHRINE_MAX_BOONS_PER_RUN) {
+    const tributeGold = scaleGoldGain(state, SHRINE_TRIBUTE_GOLD);
+    state.gold += tributeGold;
+    combatHooks.healPlayer(state, Math.round(state.player.maxHp * SHRINE_TRIBUTE_HEAL_RATIO));
+    state.bannerText = `SHRINE TRIBUTE +${tributeGold}G`;
+    state.bannerTimerSec = 1.8;
+    return;
+  }
+
+  state.shrinesClaimed += 1;
   state.pendingShrineBlessings += 1;
   if (state.mode === 'playing') {
     for (let i = 0; i < state.shrines.length; i += 1) {
@@ -1165,6 +1309,9 @@ function stepRunicShrines(state: SimState, dtSec: number, rng: SeededRng): void 
     const dy = py - shrine.y;
     const inside = dx * dx + dy * dy <= shrine.chargeRadius * shrine.chargeRadius;
     if (inside) {
+      if (!shrine.ambushTriggered && shrine.chargeProgress < 0.95) {
+        triggerShrineAmbush(state, shrine, rng);
+      }
       shrine.charging = true;
       shrine.chargeProgress = Math.min(1, shrine.chargeProgress + fillStep);
       if ((state.tick + shrine.id) % 4 === 0 && state.particles.length < MAX_PARTICLES - 10) {
@@ -2356,6 +2503,398 @@ function triggerMinuteMilestones(state: SimState, minute: number, rng: SeededRng
   }
 }
 
+function spawnSwarmStampedeSalvo(
+  state: SimState,
+  salvoIndex: number,
+  intensity: number,
+  rng: SeededRng,
+): void {
+  const biome = getBiomeById(state.biomeId);
+  const wave = getWaveForTimeSec(state.elapsedSec);
+  const pressure = getWavePressureProfile(state.elapsedSec);
+  const minuteFrac = Math.min(1, Math.max(0, state.elapsedSec / 900));
+  const baseAng = (salvoIndex * Math.PI * 0.78 + rng.nextFloat() * 0.55) % (Math.PI * 2);
+  const perpX = -Math.sin(baseAng);
+  const perpY = Math.cos(baseAng);
+  const dirX = -Math.cos(baseAng);
+  const dirY = -Math.sin(baseAng);
+  const count = Math.min(14, Math.max(6, Math.round(5 + intensity * 2.2)));
+  const baseSpd = wave.logicalSpeedPxPerSec > 0 ? wave.logicalSpeedPxPerSec : 52;
+  const ambientSpd = baseSpd * biome.stageSpdMul * ENEMY_SPEED_PARITY_MUL * pressure.speedMul;
+  const minFloorSpd = 50 + minuteFrac * 28;
+  const stampedeSpeed = Math.max(
+    minFloorSpd,
+    ambientSpd * (1.52 + Math.min(0.28, Math.max(0, intensity - 1) * 0.18)),
+  );
+  const anchor = computeOffscreenSpawnPoint(state, baseAng, 14);
+
+  for (let i = 0; i < count && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; i += 1) {
+    const frac = count > 1 ? i / (count - 1) - 0.5 : 0;
+    const lateral = frac * 76 + (rng.nextFloat() - 0.5) * 8;
+    const depth = (i % 3) * 12 + rng.nextFloat() * 8;
+    const sx = anchor.x + perpX * lateral - dirX * depth;
+    const sy = anchor.y + perpY * lateral - dirY * depth;
+    const arch: EnemyArchetype = state.elapsedSec >= 480 && i % 3 === 0 ? 'standard' : 'swarmer';
+    const spawned = spawnEnemyAt(state, arch, sx, sy, rng);
+    spawned.waveRole = 'stampede';
+    spawned.speed = stampedeSpeed;
+    spawned.stampedeVx = dirX * stampedeSpeed;
+    spawned.stampedeVy = dirY * stampedeSpeed;
+    spawned.stampedeSec = 5.5;
+    spawned.despawnSec = 8.5;
+    spawned.knockbackRes = Math.min(0.28, spawned.knockbackRes);
+  }
+}
+
+function spawnVanguardWaveSalvo(
+  state: SimState,
+  salvoIndex: number,
+  intensity: number,
+  rng: SeededRng,
+): void {
+  const biome = getBiomeById(state.biomeId);
+  const baseAng = (salvoIndex * Math.PI + rng.nextFloat() * 0.9) % (Math.PI * 2);
+  const count = Math.min(9, Math.max(4, Math.round(3.5 + intensity * 1.8)));
+  const vanguardKbRes = computeVanguardKnockbackResistance(state.elapsedSec, biome);
+  const hpBoost = 1.35 + Math.min(0.65, Math.max(0, intensity - 1) * 0.36);
+  const speedBoost = 1.06 + Math.min(0.18, Math.max(0, intensity - 1) * 0.1);
+
+  for (let i = 0; i < count && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; i += 1) {
+    const spread = count > 1 ? (i / (count - 1) - 0.5) * 0.85 : 0;
+    const ang = baseAng + spread;
+    const spawned = spawnEnemyOffscreen(state, 'heavy_elite', ang, 10 + (i % 2) * 14, rng);
+    spawned.waveRole = 'vanguard';
+    spawned.isElite = true;
+    spawned.chestProfile = null;
+    spawned.knockbackRes = vanguardKbRes;
+    spawned.maxHp = Math.max(spawned.maxHp, Math.round(spawned.maxHp * hpBoost));
+    spawned.hp = spawned.maxHp;
+    spawned.speed = Math.max(38, spawned.speed * speedBoost);
+    spawned.despawnSec = 26;
+  }
+}
+
+function spawnRingEncirclementWave(state: SimState, intensity: number, rng: SeededRng): void {
+  const biome = getBiomeById(state.biomeId);
+  const count = Math.min(26, Math.max(16, Math.round(15 + Math.max(0, intensity - 1) * 4.5)));
+  const arch: EnemyArchetype = state.elapsedSec >= 300 || biome.stageNumber >= 2 ? 'heavy_elite' : 'standard';
+  const closingMul = computeRingClosingSpeedMul(state.elapsedSec, biome);
+  const minuteFrac = Math.min(1, Math.max(0, state.elapsedSec / 900));
+  const ringKbRes = Math.min(0.75, 0.42 + minuteFrac * 0.24 + biome.stageKbResBonus);
+
+  for (let k = 0; k < count && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
+    const ang = (Math.PI * 2 * k) / count;
+    const spawned = spawnEnemyOffscreen(state, arch, ang, 12, rng);
+    spawned.waveRole = 'ring';
+    spawned.isRingMember = true;
+    spawned.ringSpeedMul = closingMul;
+    spawned.maxHp = Math.round(spawned.maxHp * 1.55);
+    spawned.hp = spawned.maxHp;
+    spawned.knockbackRes = Math.max(spawned.knockbackRes, ringKbRes);
+    spawned.despawnSec = 22;
+  }
+}
+
+function spawnSingleHexHazardAt(state: SimState, x: number, y: number): GroundHazardEntity {
+  const biome = getBiomeById(state.biomeId);
+  const minuteFrac = Math.min(1, Math.max(0, state.elapsedSec / 900));
+  const windupSec = computeHexBarrageWindupSec(state.elapsedSec, biome);
+  const radius = Math.min(32, Math.round(26 + minuteFrac * 4 + (biome.stageNumber - 1)));
+  const hpScaled = Math.round(state.player.maxHp * (0.24 + minuteFrac * 0.08));
+  const flatFloor = 26 + Math.floor(state.elapsedSec / 180) * 4;
+  const damage = Math.round(Math.max(flatFloor, hpScaled) * biome.waveDirector.hexDamageMul);
+  if (state.groundHazards.length >= MAX_GROUND_HAZARDS) {
+    state.groundHazards.shift();
+  }
+  const hazard: GroundHazardEntity = {
+    id: allocId(state),
+    kind: 'hex_rune',
+    x: Math.round(x),
+    y: Math.round(y),
+    radius,
+    windupSec,
+    remainingWindupSec: windupSec,
+    damage,
+    detonated: false,
+    detonateFlashSec: 0,
+    detonateFlashDurationSec: HEX_HAZARD_FLASH_SEC,
+    hitPlayer: false,
+  };
+  state.groundHazards.push(hazard);
+  return hazard;
+}
+
+function spawnHexBarrageSalvo(
+  state: SimState,
+  _salvoIndex: number,
+  intensity: number,
+  rng: SeededRng,
+): void {
+  const placed: { readonly x: number; readonly y: number }[] = [
+    { x: Math.round(state.player.x), y: Math.round(state.player.y) },
+  ];
+  const extraCount = Math.min(3, Math.max(1, Math.floor(1 + Math.max(0, intensity - 1.1) * 1.4)));
+  // Keep a clean forward escape corridor along the player's current heading so active kiting dodges reliably
+  const heading = Math.atan2(
+    Math.hypot(state.player.vx, state.player.vy) > 4 ? state.player.vy : state.player.facingY,
+    Math.hypot(state.player.vx, state.player.vy) > 4 ? state.player.vx : state.player.facingX || 1,
+  );
+  for (let k = 0; k < extraCount; k += 1) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const arcSpread = 0.55 + ((k + 0.5) / extraCount) * 0.9 + (rng.nextFloat() - 0.5) * 0.25 + attempt * 0.14;
+      const ang = heading + Math.PI * (0.45 + (arcSpread % 1.1));
+      const dist = 62 + rng.nextFloat() * 34;
+      const cx = Math.round(state.player.x + Math.cos(ang) * dist);
+      const cy = Math.round(state.player.y + Math.sin(ang) * dist * 0.8);
+      const tooClose = placed.some((pt) => Math.hypot(pt.x - cx, pt.y - cy) < 48);
+      if (!tooClose) {
+        placed.push({ x: cx, y: cy });
+        break;
+      }
+    }
+  }
+
+  for (let i = 0; i < placed.length; i += 1) {
+    const pt = placed[i]!;
+    spawnSingleHexHazardAt(state, pt.x, pt.y);
+  }
+}
+
+function computeSalvoIntervalSec(kind: SpikeWaveEventKind, elapsedSec: number): number {
+  const minuteFrac = Math.min(1, Math.max(0, elapsedSec / 900));
+  switch (kind) {
+    case 'swarm_stampede':
+      return Math.max(1.75, 2.25 - minuteFrac * 0.35);
+    case 'vanguard_wave':
+      return 2.8;
+    case 'hex_barrage':
+      return Math.max(1.05, 1.38 - minuteFrac * 0.25);
+    case 'ring_encirclement':
+    default:
+      return 0;
+  }
+}
+
+function fireSpikeWaveSalvo(
+  state: SimState,
+  kind: SpikeWaveEventKind,
+  salvoIndex: number,
+  intensity: number,
+  rng: SeededRng,
+): void {
+  switch (kind) {
+    case 'swarm_stampede':
+      spawnSwarmStampedeSalvo(state, salvoIndex, intensity, rng);
+      break;
+    case 'vanguard_wave':
+      spawnVanguardWaveSalvo(state, salvoIndex, intensity, rng);
+      break;
+    case 'ring_encirclement':
+      spawnRingEncirclementWave(state, intensity, rng);
+      break;
+    case 'hex_barrage':
+      spawnHexBarrageSalvo(state, salvoIndex, intensity, rng);
+      break;
+  }
+}
+
+/** Triggers a choreographed Threat Spike Wave immediately (scheduled by Wave Director or F9 QA trigger). */
+export function triggerSpikeWave(
+  state: SimState,
+  kind: SpikeWaveEventKind | undefined,
+  rng: SeededRng,
+): ActiveSpikeWaveState {
+  const biome = getBiomeById(state.biomeId);
+  const plan = computeWaveDirectorCyclePlan(state.wave.directorCycleIndex, state.elapsedSec, biome);
+  const resolvedKind =
+    kind ?? WAVE_DIRECTOR_ROTATION[state.wave.directorNextSpikeIndex % WAVE_DIRECTOR_ROTATION.length]!;
+  if (kind === undefined) {
+    state.wave.directorNextSpikeIndex += 1;
+  }
+  const intensity = plan.intensity;
+  const salvoIntervalSec = computeSalvoIntervalSec(resolvedKind, state.elapsedSec);
+  const salvoTotal =
+    resolvedKind === 'ring_encirclement'
+      ? 1
+      : resolvedKind === 'vanguard_wave'
+        ? 2
+        : resolvedKind === 'swarm_stampede'
+          ? Math.min(4, Math.max(2, Math.round(1.8 + intensity * 0.9)))
+          : Math.min(8, Math.max(5, Math.round(4.4 + intensity * 1.4)));
+  const minDurationForSalvos = salvoTotal > 1 ? (salvoTotal - 1) * salvoIntervalSec + 2.2 : plan.spikeDurationSec;
+  const durationSec = Math.round(Math.max(plan.spikeDurationSec, minDurationForSalvos) * 10) / 10;
+
+  const active: ActiveSpikeWaveState = {
+    kind: resolvedKind,
+    label: SPIKE_WAVE_LABELS[resolvedKind],
+    cycleIndex: state.wave.directorCycleIndex,
+    stageNumber: biome.stageNumber,
+    intensity,
+    elapsedSec: 0,
+    durationSec,
+    salvosFired: 1,
+    salvoTotal,
+    nextSalvoTimerSec: salvoTotal > 1 ? salvoIntervalSec : 0,
+    bannerTimerSec: WAVE_DIRECTOR_BANNER_SEC,
+    bannerDurationSec: WAVE_DIRECTOR_BANNER_SEC,
+  };
+
+  state.wave.directorPhase = 'spike';
+  state.wave.directorPhaseTimerSec = durationSec;
+  state.wave.directorPhaseDurationSec = durationSec;
+  state.wave.activeSpike = active;
+  fireSpikeWaveSalvo(state, resolvedKind, 0, intensity, rng);
+  return active;
+}
+
+function stepWaveDirector(state: SimState, dtSec: number, rng: SeededRng): void {
+  if (state.elapsedSec >= STAGE_VICTORY_TIME_SEC) {
+    return;
+  }
+  const spike = state.wave.activeSpike;
+  if (spike) {
+    spike.elapsedSec += dtSec;
+    if (spike.bannerTimerSec > 0) {
+      spike.bannerTimerSec = Math.max(0, spike.bannerTimerSec - dtSec);
+    }
+    if (spike.salvosFired < spike.salvoTotal) {
+      spike.nextSalvoTimerSec -= dtSec;
+      const interval = Math.max(0.2, computeSalvoIntervalSec(spike.kind, state.elapsedSec));
+      while (spike.salvosFired < spike.salvoTotal && spike.nextSalvoTimerSec <= SWARM_TIMER_EPS) {
+        fireSpikeWaveSalvo(state, spike.kind, spike.salvosFired, spike.intensity, rng);
+        spike.salvosFired += 1;
+        if (spike.salvosFired < spike.salvoTotal) {
+          spike.nextSalvoTimerSec += interval;
+        }
+      }
+    }
+  }
+
+  // Anti-AFK stationary Hex Pulse: past Min 1, camping in one spot for >=6s triggers a crisp telegraphed Hex Rune
+  // even between full HEX BARRAGE spikes, killing stand-still screensaver runs regardless of close-range DPS.
+  if (state.elapsedSec >= 60) {
+    const movedSq =
+      (state.player.x - state.wave.stationaryAnchorX) ** 2 +
+      (state.player.y - state.wave.stationaryAnchorY) ** 2;
+    if (movedSq >= 22 * 22) {
+      state.wave.stationaryAnchorX = state.player.x;
+      state.wave.stationaryAnchorY = state.player.y;
+      state.wave.stationarySec = 0;
+      state.wave.stationaryHexCooldownSec = 0;
+    } else {
+      state.wave.stationarySec += dtSec;
+      if (state.wave.stationarySec >= 6.0 && state.wave.activeSpike?.kind !== 'hex_barrage') {
+        state.wave.stationaryHexCooldownSec -= dtSec;
+        if (state.wave.stationaryHexCooldownSec <= SWARM_TIMER_EPS) {
+          spawnSingleHexHazardAt(state, state.player.x, state.player.y);
+          state.wave.stationaryHexCooldownSec = 3.6;
+        }
+      }
+    }
+  } else {
+    state.wave.stationaryAnchorX = state.player.x;
+    state.wave.stationaryAnchorY = state.player.y;
+    state.wave.stationarySec = 0;
+    state.wave.stationaryHexCooldownSec = 0;
+  }
+
+  state.wave.directorPhaseTimerSec -= dtSec;
+  if (state.wave.directorPhaseTimerSec > SWARM_TIMER_EPS) {
+    return;
+  }
+
+  const biome = getBiomeById(state.biomeId);
+  if (state.wave.directorPhase === 'breather') {
+    const plan = computeWaveDirectorCyclePlan(state.wave.directorCycleIndex, state.elapsedSec, biome);
+    state.wave.directorPhase = 'buildup';
+    state.wave.directorPhaseTimerSec = plan.buildupSec;
+    state.wave.directorPhaseDurationSec = plan.buildupSec;
+  } else if (state.wave.directorPhase === 'buildup') {
+    triggerSpikeWave(state, undefined, rng);
+  } else {
+    state.wave.activeSpike = null;
+    state.wave.directorCycleIndex += 1;
+    const nextPlan = computeWaveDirectorCyclePlan(state.wave.directorCycleIndex, state.elapsedSec, biome);
+    state.wave.directorPhase = 'breather';
+    state.wave.directorPhaseTimerSec = nextPlan.breatherSec;
+    state.wave.directorPhaseDurationSec = nextPlan.breatherSec;
+  }
+}
+
+function stepGroundHazards(state: SimState, dtSec: number, rng: SeededRng): void {
+  if (state.groundHazards.length === 0) {
+    return;
+  }
+  const player = state.player;
+  const keep: GroundHazardEntity[] = [];
+
+  for (let i = 0; i < state.groundHazards.length; i += 1) {
+    const h = state.groundHazards[i]!;
+    if (!h.detonated) {
+      h.remainingWindupSec -= dtSec;
+      if (h.remainingWindupSec <= SWARM_TIMER_EPS) {
+        h.remainingWindupSec = 0;
+        h.detonated = true;
+        h.detonateFlashSec = h.detonateFlashDurationSec;
+
+        const dx = player.x - h.x;
+        const dy = player.y - h.y;
+        const hitR = h.radius + BASE_HERO_STATS.hitboxRadiusLogicalPx;
+        if (dx * dx + dy * dy <= hitR * hitR) {
+          if (damagePlayer(state, h.damage, rng)) {
+            h.hitPlayer = true;
+          }
+        }
+        state.particles.push({
+          prevX: h.x,
+          prevY: h.y,
+          x: h.x,
+          y: h.y,
+          vx: 0,
+          vy: 0,
+          size: 2,
+          color: PALETTE.accentEmber,
+          prevAgeSec: 0,
+          ageSec: 0,
+          lifetimeSec: 0.28,
+          kind: 'ring',
+          spriteKey: null,
+          maxRadius: Math.round(h.radius * 1.25),
+        });
+        pushPixelBurst(
+          state,
+          h.x,
+          h.y - 2,
+          10,
+          [PALETTE.accentEmber, PALETTE.accentAmber, PALETTE.accentAmberBright, PALETTE.textPrimary],
+          32,
+          96,
+          0.3,
+          rng,
+        );
+        state.screenShakeSec = Math.max(state.screenShakeSec, 0.12);
+        state.screenShakeMag = Math.max(state.screenShakeMag, 2);
+        emitCue(state, 'prop_break_fire');
+        keep.push(h);
+        if (state.mode === 'gameover') {
+          state.groundHazards = keep;
+          return;
+        }
+        continue;
+      }
+      keep.push(h);
+      continue;
+    }
+
+    h.detonateFlashSec -= dtSec;
+    if (h.detonateFlashSec > SWARM_TIMER_EPS) {
+      keep.push(h);
+    }
+  }
+
+  state.groundHazards = keep;
+}
+
 function stepPeriodicEncirclement(state: SimState, dtSec: number, rng: SeededRng): void {
   if (state.elapsedSec >= STAGE_VICTORY_TIME_SEC) {
     return;
@@ -2364,9 +2903,11 @@ function stepPeriodicEncirclement(state: SimState, dtSec: number, rng: SeededRng
   if (state.wave.periodicRingTimerSec > SWARM_TIMER_EPS) {
     return;
   }
-  state.wave.periodicRingTimerSec = PERIODIC_RING_INTERVAL_SEC;
+  state.wave.periodicRingTimerSec = PERIODIC_RING_DISABLED_SEC;
+  const biome = getBiomeById(state.biomeId);
   const archetype: EnemyArchetype = state.elapsedSec >= 240 ? 'heavy_elite' : 'standard';
   const count = state.elapsedSec >= 240 ? 16 : 12;
+  const closingMul = computeRingClosingSpeedMul(state.elapsedSec, biome);
   for (let k = 0; k < count && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; k += 1) {
     const ang = (Math.PI * 2 * k) / count;
     const spawned = spawnEnemyOffscreen(state, archetype, ang, 12, rng);
@@ -2374,8 +2915,10 @@ function stepPeriodicEncirclement(state: SimState, dtSec: number, rng: SeededRng
     spawned.maxHp = spawned.hp;
     spawned.despawnSec = PERIODIC_RING_DURATION_SEC;
     spawned.isRingMember = true;
+    spawned.waveRole = 'ring';
+    spawned.ringSpeedMul = closingMul;
   }
-  if (state.bannerTimerSec <= 0) {
+  if (!state.wave.activeSpike?.bannerTimerSec && state.bannerTimerSec <= 0) {
     state.bannerText = 'ENCIRCLEMENT!';
     state.bannerTimerSec = 1.6;
   }
@@ -2384,6 +2927,7 @@ function stepPeriodicEncirclement(state: SimState, dtSec: number, rng: SeededRng
 function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
   stepScheduledSwarmEvents(state, dtSec, rng);
   stepPeriodicEncirclement(state, dtSec, rng);
+  stepWaveDirector(state, dtSec, rng);
 
   const maxWaveMinute = Math.min(30, Math.floor(STAGE_VICTORY_TIME_SEC / 60));
   const minute = Math.min(maxWaveMinute, Math.floor(state.elapsedSec / 60));
@@ -2411,13 +2955,31 @@ function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
   state.wave.spawnTimerSec -= dtSec;
   if (state.wave.spawnTimerSec <= 0) {
     const onboarding = getWaveOnboardingScaling(state.elapsedSec);
-    const baseInterval = Math.max(0.1, (wave.spawnIntervalMs / 1000) * onboarding.intervalMul);
-    state.wave.spawnTimerSec = state.enemies.length < wave.minActiveCap ? baseInterval * 0.55 : baseInterval;
-    if (state.enemies.length < Math.min(wave.maxActiveCap, UNIT_SCALE.globalActiveEnemyCap)) {
+    // Modulate ambient trickle cadence by the Breather -> Build-Up -> Threat Spike Wave cycle
+    // (preserving 1.0x pacing during the initial 20s opening breather window).
+    let phaseIntervalMul = 1.0;
+    let phaseCapMul = 1.0;
+    if (state.wave.directorPhase === 'breather' && state.wave.directorCycleIndex > 0) {
+      phaseIntervalMul = 1.38;
+      phaseCapMul = 0.78;
+    } else if (state.wave.directorPhase === 'buildup') {
+      const denom = Math.max(0.1, state.wave.directorPhaseDurationSec);
+      const buildupT = Math.max(0, Math.min(1, 1 - state.wave.directorPhaseTimerSec / denom));
+      phaseIntervalMul = 1.0 - buildupT * 0.3;
+      phaseCapMul = 1.0 + buildupT * 0.14;
+    } else if (state.wave.directorPhase === 'spike') {
+      phaseIntervalMul = 0.85;
+      phaseCapMul = 1.12;
+    }
+    const baseInterval = Math.max(0.1, (wave.spawnIntervalMs / 1000) * onboarding.intervalMul * phaseIntervalMul);
+    const effectiveMinCap = Math.max(6, Math.round(wave.minActiveCap * phaseCapMul));
+    const effectiveMaxCap = Math.min(UNIT_SCALE.globalActiveEnemyCap, Math.max(effectiveMinCap, Math.round(wave.maxActiveCap * phaseCapMul)));
+    state.wave.spawnTimerSec = state.enemies.length < effectiveMinCap ? baseInterval * 0.55 : baseInterval;
+    if (state.enemies.length < effectiveMaxCap) {
       const batch =
-        wave.minActiveCap >= 100 && state.enemies.length < wave.minActiveCap * 0.6
+        effectiveMinCap >= 100 && state.enemies.length < effectiveMinCap * 0.6
           ? 3
-          : state.enemies.length < wave.minActiveCap
+          : state.enemies.length < effectiveMinCap
             ? 2
             : 1;
       for (let b = 0; b < batch && state.enemies.length < UNIT_SCALE.globalActiveEnemyCap; b += 1) {
@@ -2532,7 +3094,7 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
       Math.max(160, state.viewWidth * 0.5) + 140,
       Math.max(180, state.viewHeight * 0.5) + 140,
     );
-    if (dist > recycleDist && e.category !== 'boss') {
+    if (dist > recycleDist && e.category !== 'boss' && !(e.waveRole === 'stampede' && e.stampedeSec > 0)) {
       const wrapAng = rng.nextFloat() * Math.PI * 2;
       const wrapPos = computeOffscreenSpawnPoint(state, wrapAng, 20 + rng.nextFloat() * 28);
       e.x = wrapPos.x;
@@ -2595,13 +3157,24 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
         }
       }
       if (!drawingBow) {
-        const moveSpd = (e.isRingMember ? e.speed * RING_MEMBER_SPEED_MUL : e.speed) * state.enemySpeedMul;
-        e.x += (dx / dist) * moveSpd * dtSec;
-        e.y += (dy / dist) * moveSpd * dtSec;
-        if (Math.abs(dx) > 1.5) {
-          e.faceRight = dx >= 0;
+        if (e.stampedeSec > 0) {
+          e.stampedeSec = Math.max(0, e.stampedeSec - dtSec);
+          e.x += e.stampedeVx * state.enemySpeedMul * dtSec;
+          e.y += e.stampedeVy * state.enemySpeedMul * dtSec;
+          if (Math.abs(e.stampedeVx) > 1.5) {
+            e.faceRight = e.stampedeVx >= 0;
+          }
+          e.walkPhase += dtSec * 14.5;
+        } else {
+          const ringMul = e.ringSpeedMul > 0 ? e.ringSpeedMul : RING_MEMBER_SPEED_MUL;
+          const moveSpd = (e.isRingMember ? e.speed * ringMul : e.speed) * state.enemySpeedMul;
+          e.x += (dx / dist) * moveSpd * dtSec;
+          e.y += (dy / dist) * moveSpd * dtSec;
+          if (Math.abs(dx) > 1.5) {
+            e.faceRight = dx >= 0;
+          }
+          e.walkPhase += dtSec * (e.category === 'swarmer' ? 12.5 : e.category === 'boss' ? 6.5 : 9.2);
         }
-        e.walkPhase += dtSec * (e.category === 'swarmer' ? 12.5 : e.category === 'boss' ? 6.5 : 9.2);
       }
     }
 
@@ -2949,6 +3522,7 @@ export function computeStateHash(state: Readonly<SimState>): string {
   mix(gemXp);
   mix(state.projectiles.length);
   mix(state.enemyProjectiles.length);
+  mix(state.groundHazards.length);
   mix(Math.round(state.player.mightMul * 100));
   mix(Math.round(state.player.areaMul * 100));
   mix(Math.round(state.player.moveSpeedMul * 100));
@@ -2960,12 +3534,16 @@ export function computeStateHash(state: Readonly<SimState>): string {
   mix(state.player.bonusAmount);
   mix(state.chests.length);
   mix(state.shrines.length);
+  mix(state.shrinesClaimed);
   let spentShrines = 0;
   for (let i = 0; i < state.shrines.length; i += 1) {
     if (state.shrines[i]!.spent) spentShrines += 1;
   }
   mix(spentShrines);
   mix(state.wave.scheduledEvents.length);
+  mix(state.wave.directorCycleIndex);
+  mix(state.wave.directorPhase.length);
+  mix(state.wave.activeSpike ? state.wave.activeSpike.salvosFired + 1 : 0);
   return h.toString(16).padStart(8, '0');
 }
 
@@ -3044,6 +3622,7 @@ export function createInitialState(
     gold: 0,
     pendingLevelUps: 0,
     pendingShrineBlessings: 0,
+    shrinesClaimed: 0,
     enemySpeedMul: 1,
     godMode: false,
     screenShakeSec: 0,
@@ -3059,6 +3638,7 @@ export function createInitialState(
     enemies: [],
     projectiles: [],
     enemyProjectiles: [],
+    groundHazards: [],
     gems: [],
     pickups: [],
     chests: [],
@@ -3076,8 +3656,18 @@ export function createInitialState(
       rushRemaining: 0,
       rushTimerSec: 0,
       scheduledEvents: [],
-      periodicRingTimerSec: PERIODIC_RING_FIRST_SEC,
+      periodicRingTimerSec: PERIODIC_RING_DISABLED_SEC,
       globalFreezeSec: 0,
+      directorPhase: 'breather',
+      directorPhaseTimerSec: computeWaveDirectorCyclePlan(0, 0, getBiomeById(biomeId)).breatherSec,
+      directorPhaseDurationSec: computeWaveDirectorCyclePlan(0, 0, getBiomeById(biomeId)).breatherSec,
+      directorCycleIndex: 0,
+      directorNextSpikeIndex: 0,
+      activeSpike: null,
+      stationaryAnchorX: 0,
+      stationaryAnchorY: 0,
+      stationarySec: 0,
+      stationaryHexCooldownSec: 0,
     },
     hitStop: {
       remainingSec: 0,
@@ -3156,6 +3746,16 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
       const minute = Math.min(maxWaveMinute, Math.floor(state.elapsedSec / 60));
       state.wave.lastMinuteTriggered = minute;
       if (targetSec < STAGE_VICTORY_TIME_SEC) {
+        const biome = getBiomeById(state.biomeId);
+        const syncedCycle = Math.floor(targetSec / 68);
+        const syncedPlan = computeWaveDirectorCyclePlan(syncedCycle, targetSec, biome);
+        state.wave.directorCycleIndex = syncedCycle;
+        state.wave.directorNextSpikeIndex = syncedCycle;
+        state.wave.directorPhase = 'buildup';
+        state.wave.directorPhaseTimerSec = Math.max(12, syncedPlan.buildupSec * 0.5);
+        state.wave.directorPhaseDurationSec = syncedPlan.buildupSec;
+        state.wave.activeSpike = null;
+        state.groundHazards = [];
         triggerMinuteMilestones(state, minute, rng);
         // Populate wave pack around player so warp feels instant
         const wave = getWaveForTimeSec(state.elapsedSec);
@@ -3184,6 +3784,7 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
       }
       state.enemies = [];
       state.enemyProjectiles = [];
+      state.groundHazards = [];
       enforceFloorGemClusterMerge(state);
       emitCue(state, 'pickup_rosary');
       emitCue(state, 'kill');
@@ -3194,6 +3795,7 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
     case 'switch_biome': {
       const biome = getBiomeById(cmd.biomeId);
       state.biomeId = biome.id;
+      state.groundHazards = [];
       seedBiomeProps(state, state.player.x, state.player.y);
       seedRunicShrines(state, state.player.x, state.player.y);
       for (let i = 0; i < state.enemies.length; i += 1) {
@@ -3238,6 +3840,11 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
     case 'spawn_runic_shrine':
       if (state.mode === 'playing' || state.mode === 'paused') {
         spawnRunicShrineNearPlayer(state);
+      }
+      break;
+    case 'trigger_spike_wave':
+      if (state.mode === 'playing' || state.mode === 'paused') {
+        triggerSpikeWave(state, cmd.kind, rng);
       }
       break;
   }
@@ -3431,6 +4038,9 @@ export function stepSim(
   stepEnemies(state, dtSec, rng);
   if (state.mode === 'playing') {
     stepEnemyProjectiles(state, dtSec, rng);
+  }
+  if (state.mode === 'playing') {
+    stepGroundHazards(state, dtSec, rng);
   }
   if (state.mode === 'playing') {
     stepLoot(state, dtSec, rng);

@@ -2,7 +2,7 @@ import { deepFreeze, PALETTE, type AtlasCategory, type SeededRng } from '../cont
 import type { ShrineBlessingId, ShrineBlessingOffer, SimState } from './types.ts';
 
 /** Generous minimum distance between any two Runic Shrines (active or spent). */
-export const SHRINE_MIN_SPACING_PX = 780;
+export const SHRINE_MIN_SPACING_PX = 900;
 /** Distance ring for the guaranteed opening shrine so the beacon leads players early. */
 export const SHRINE_FIRST_MIN_DIST_PX = 460;
 export const SHRINE_FIRST_MAX_DIST_PX = 580;
@@ -23,9 +23,21 @@ export const SHRINE_SHOCKWAVE_IMPULSE_PX = 290;
 /** Fallback crit multiplier when Swift Stride enables crits on weapons with baseline `critMultiplier <= 1`. */
 export const SHRINE_DEFAULT_CRIT_MULTIPLIER = 1.5;
 /** Target number of uncharged shrines maintained within beacon range as the hero explores. */
-export const SHRINE_NEARBY_TARGET_COUNT = 3;
-export const SHRINE_SPAWN_MIN_DIST_PX = 800;
-export const SHRINE_SPAWN_MAX_DIST_PX = 1280;
+export const SHRINE_NEARBY_TARGET_COUNT = 2;
+export const SHRINE_SPAWN_MIN_DIST_PX = 920;
+export const SHRINE_SPAWN_MAX_DIST_PX = 1360;
+/** Hard cap on permanent shrine boons claimable during a single run so shrine hunting stays meaningful without runaway stacking. */
+export const SHRINE_MAX_BOONS_PER_RUN = 6;
+/** Maximum stacks of any individual blessing offered by live Runic Shrine rolls. */
+export const SHRINE_MAX_STACKS_PER_BLESSING = 2;
+/** Local ambush pack triggered upon stepping into an uncharged shrine's 52px ring. */
+export const SHRINE_AMBUSH_BASE_PACK = 6;
+export const SHRINE_AMBUSH_MAX_PACK = 10;
+export const SHRINE_AMBUSH_RADIUS_MIN_PX = 112;
+export const SHRINE_AMBUSH_RADIUS_MAX_PX = 148;
+/** Fallback gold & heal tribute if a residual shrine is activated after hitting `SHRINE_MAX_BOONS_PER_RUN`. */
+export const SHRINE_TRIBUTE_GOLD = 75;
+export const SHRINE_TRIBUTE_HEAL_RATIO = 0.25;
 
 export interface ShrineBlessingDefinition {
   readonly id: ShrineBlessingId;
@@ -211,12 +223,15 @@ export function getShrineBlessingById(id: ShrineBlessingId): ShrineBlessingDefin
   return SHRINE_BLESSING_ROSTER.find((b) => b.id === id) ?? SHRINE_BLESSING_ROSTER[0]!;
 }
 
-/** Deterministically deals 3 distinct permanent blessings from the 7-boon pool. */
+/** Deterministically deals 3 distinct permanent blessings from the 7-boon pool, respecting stack caps. */
 export function rollShrineBlessingOffers(
   state: Readonly<Pick<SimState, 'player'>>,
   rng: SeededRng,
 ): ShrineBlessingOffer[] {
-  const pool = [...SHRINE_BLESSING_ROSTER];
+  const uncapped = SHRINE_BLESSING_ROSTER.filter(
+    (def) => (state.player.shrineBlessings[def.id] ?? 0) < SHRINE_MAX_STACKS_PER_BLESSING,
+  );
+  const pool = uncapped.length >= 3 ? [...uncapped] : [...SHRINE_BLESSING_ROSTER];
   const offers: ShrineBlessingOffer[] = [];
   while (offers.length < 3 && pool.length > 0) {
     const idx = rng.nextInt(0, pool.length);

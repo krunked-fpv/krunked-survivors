@@ -1549,11 +1549,15 @@
 
   /* Tight enough that a gilded, evolution-ready card still fits between the notch and the home bar */
   .levelup-shell {
-    gap: 8px;
+    gap: 4px;
+  }
+
+  .levelup-shell .screen-head {
+    gap: 4px;
   }
 
   .levelup-shell .screen-title {
-    --ds: 4px;
+    --ds: 3px;
   }
 
   .shrine-shell .screen-title {
@@ -1561,7 +1565,7 @@
   }
 
   .perk-card.is-shrine {
-    min-height: 128px;
+    min-height: 124px;
   }
 
   .perk-grid {
@@ -1572,16 +1576,16 @@
   .perk-card {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
-    gap: 0 12px;
+    gap: 0 10px;
     align-items: center;
     text-align: left;
-    min-height: 156px;
+    min-height: 132px;
   }
 
   .perk-banner {
     grid-column: 1 / -1;
     align-self: start;
-    padding: 6px 10px 4px;
+    padding: 4px 10px 2px;
   }
 
   /* Number keys mean nothing to a thumb */
@@ -1590,14 +1594,14 @@
   }
 
   .perk-icon-box {
-    margin: 8px 0 8px 6px;
-    padding: 2px;
+    margin: 4px 0 4px 6px;
+    padding: 0;
   }
 
   .perk-body {
     align-items: flex-start;
-    gap: 6px;
-    padding: 6px 6px 6px 0;
+    gap: 4px;
+    padding: 4px 6px 4px 0;
   }
 
   .perk-title {
@@ -1607,6 +1611,11 @@
 
   .perk-deltas {
     justify-content: flex-start;
+    gap: 4px;
+  }
+
+  .perk-delta-line {
+    padding: 2px 4px;
   }
 
   .perk-note {
@@ -1615,6 +1624,8 @@
 
   .perk-synergy {
     margin-top: 0;
+    padding: 4px 6px;
+    gap: 6px;
     justify-content: flex-start;
   }
 

@@ -138,6 +138,46 @@ export interface PlayerState extends InterpolatedTransform {
   passives: PassiveSlotState[];
 }
 
+export type EnemyWaveRole = 'normal' | 'stampede' | 'vanguard' | 'ring' | 'shrine_ambush';
+
+export type WaveDirectorPhase = 'breather' | 'buildup' | 'spike';
+
+export type SpikeWaveEventKind =
+  | 'swarm_stampede'
+  | 'vanguard_wave'
+  | 'ring_encirclement'
+  | 'hex_barrage';
+
+export interface ActiveSpikeWaveState {
+  readonly kind: SpikeWaveEventKind;
+  readonly label: string;
+  readonly cycleIndex: number;
+  readonly stageNumber: 1 | 2 | 3;
+  readonly intensity: number;
+  elapsedSec: number;
+  durationSec: number;
+  salvosFired: number;
+  salvoTotal: number;
+  nextSalvoTimerSec: number;
+  bannerTimerSec: number;
+  bannerDurationSec: number;
+}
+
+export interface GroundHazardEntity {
+  id: number;
+  kind: 'hex_rune';
+  x: number;
+  y: number;
+  radius: number;
+  windupSec: number;
+  remainingWindupSec: number;
+  damage: number;
+  detonated: boolean;
+  detonateFlashSec: number;
+  detonateFlashDurationSec: number;
+  hitPlayer: boolean;
+}
+
 export interface EnemyEntity extends InterpolatedTransform {
   id: number;
   spriteKey: string;
@@ -171,6 +211,11 @@ export interface EnemyEntity extends InterpolatedTransform {
   aimX: number;
   aimY: number;
   isRingMember: boolean;
+  waveRole: EnemyWaveRole;
+  stampedeVx: number;
+  stampedeVy: number;
+  stampedeSec: number;
+  ringSpeedMul: number;
 }
 
 export interface EnemyProjectileEntity extends InterpolatedTransform {
@@ -281,6 +326,8 @@ export interface RunicShrineEntity {
   /** Normalized fill progress in `[0, 1]`. */
   chargeProgress: number;
   charging: boolean;
+  /** True once stepping inside the charge ring has triggered this shrine's local ambush pack. */
+  ambushTriggered: boolean;
   /** Permanently set once activated so a shrine can never trigger twice. */
   spent: boolean;
 }
@@ -386,6 +433,16 @@ export interface WaveTrackerState {
   scheduledEvents: ScheduledSwarmEvent[];
   periodicRingTimerSec: number;
   globalFreezeSec: number;
+  directorPhase: WaveDirectorPhase;
+  directorPhaseTimerSec: number;
+  directorPhaseDurationSec: number;
+  directorCycleIndex: number;
+  directorNextSpikeIndex: number;
+  activeSpike: ActiveSpikeWaveState | null;
+  stationaryAnchorX: number;
+  stationaryAnchorY: number;
+  stationarySec: number;
+  stationaryHexCooldownSec: number;
 }
 
 export interface HitStopState {
@@ -412,6 +469,7 @@ export interface SimState {
   gold: number;
   pendingLevelUps: number;
   pendingShrineBlessings: number;
+  shrinesClaimed: number;
   enemySpeedMul: number;
   godMode: boolean;
   screenShakeSec: number;
@@ -428,6 +486,7 @@ export interface SimState {
   enemies: EnemyEntity[];
   projectiles: ProjectileEntity[];
   enemyProjectiles: EnemyProjectileEntity[];
+  groundHazards: GroundHazardEntity[];
   gems: XpGemEntity[];
   pickups: WorldPickupEntity[];
   chests: ChestEntity[];
@@ -459,4 +518,5 @@ export type PlaytestCommand =
   | { readonly type: 'switch_biome'; readonly biomeId: BiomeId }
   | { readonly type: 'max_weapon_and_relic'; readonly weaponId?: WeaponId }
   | { readonly type: 'spawn_evolution_chest'; readonly count?: ChestItemCount }
-  | { readonly type: 'spawn_runic_shrine' };
+  | { readonly type: 'spawn_runic_shrine' }
+  | { readonly type: 'trigger_spike_wave'; readonly kind?: SpikeWaveEventKind };

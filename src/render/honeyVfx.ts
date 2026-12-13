@@ -1337,13 +1337,13 @@ export function drawChestBeaconBack(
   drawQuantizedLightPool(ctx, x0, sy, 15 + (pulse >> 1), 9, pal.inner, 0.22, 2, false);
   drawQuantizedEllipseRing(ctx, x0, sy, 18 + pulse, pal.inner, 0.56, 1, true, timeSec * 1.15, 0.62);
 
-  // Subtle tapered vertical pixel beacon shaft (5 crisp discrete stepped opacity bands)
-  const shimmer = pulseStep === 1 ? 1.14 : pulseStep === 3 ? 0.88 : 1.0;
-  const bandHeight = 32;
-  const outerWidths = [18, 14, 10, 6, 4] as const;
-  const outerAlphas = [0.14, 0.1, 0.072, 0.046, 0.026] as const;
-  const innerWidths = [6, 4, 4, 2, 2] as const;
-  const innerAlphas = [0.22, 0.15, 0.1, 0.06, 0.032] as const;
+  // Subtle tapered vertical pixel beacon shaft (6 crisp discrete stepped opacity bands)
+  const shimmer = pulseStep === 1 ? 1.16 : pulseStep === 3 ? 0.88 : 1.0;
+  const bandHeight = 34;
+  const outerWidths = [20, 16, 12, 8, 6, 4] as const;
+  const outerAlphas = [0.16, 0.12, 0.088, 0.06, 0.038, 0.022] as const;
+  const innerWidths = [8, 6, 4, 4, 2, 2] as const;
+  const innerAlphas = [0.25, 0.18, 0.12, 0.08, 0.048, 0.028] as const;
 
   for (let b = 0; b < outerWidths.length; b += 1) {
     const topY = yBase - (b + 1) * bandHeight;
@@ -1364,10 +1364,10 @@ export function drawChestBeaconBack(
   }
 
   // Crisp 1px vertical specular center filament anchoring the beam onto the lid
-  const coreH = Math.min(yBase, 78 + pulse * 6);
+  const coreH = Math.min(yBase, 118 + pulse * 8);
   if (coreH > 0) {
     ctx.fillStyle = pal.core;
-    ctx.globalAlpha = prev * 0.34 * shimmer;
+    ctx.globalAlpha = prev * 0.42 * shimmer;
     ctx.fillRect(x0, yBase - coreH, 1, coreH);
   }
 
@@ -1584,8 +1584,8 @@ export function drawBiomeForegroundAtmosphere(
 ): void {
   const prev = ctx.globalAlpha;
 
-  // 1. World-wrapped deterministic ambient motes (area-scaled for landscape & portrait parity)
-  const moteCount = Math.max(16, Math.min(36, Math.round((viewW * viewH) / 7200)));
+  // 1. World-wrapped deterministic ambient motes (area-scaled for ultrawide, landscape & portrait parity)
+  const moteCount = Math.max(16, Math.min(48, Math.round((viewW * viewH) / 7200)));
   for (let i = 0; i < moteCount; i += 1) {
     const h = hashCoords2D(i, 91, biomeId === 'ashwood_courtyard' ? 101 : biomeId === 'ember_sanctum' ? 211 : 307);
     const seedX = h % 1024;
@@ -1727,4 +1727,236 @@ export function drawBiomeForegroundAtmosphere(
   }
 
   ctx.globalAlpha = prev;
+}
+
+/**
+ * Unmistakable pulsing golden edge-of-screen chevron + mini chest pip pointing
+ * toward every unopened off-screen Boss/Elite Treasure Chest.
+ */
+export function drawOffscreenChestBeacons(
+  ctx: CanvasRenderingContext2D,
+  state: Readonly<SimState>,
+  qCamX: number,
+  qCamY: number,
+  viewW: number,
+  viewH: number,
+  safeTop: number,
+  safeRight: number,
+  safeBottom: number,
+  safeLeft: number,
+  tick: number,
+): void {
+  if (state.mode !== 'playing' || state.chests.length === 0) return;
+
+  const cx = viewW * 0.5;
+  const cy = viewH * 0.5;
+  const minX = safeLeft + 15;
+  const maxX = Math.max(minX + 6, viewW - safeRight - 15);
+  const minY = safeTop + 20;
+  const maxY = Math.max(minY + 6, viewH - safeBottom - 16);
+  const prev = ctx.globalAlpha;
+
+  for (let i = 0; i < state.chests.length; i += 1) {
+    const chest = state.chests[i]!;
+    const targetX = chest.x - qCamX;
+    const targetY = chest.y - 10 - qCamY;
+    if (targetX >= 12 && targetX <= viewW - 12 && targetY >= 12 && targetY <= viewH - 12) {
+      continue;
+    }
+
+    const dx = targetX - cx;
+    const dy = targetY - cy;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-3) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+
+    const tx = ux > 1e-5 ? (maxX - cx) / ux : ux < -1e-5 ? (minX - cx) / ux : Number.POSITIVE_INFINITY;
+    const ty = uy > 1e-5 ? (maxY - cy) / uy : uy < -1e-5 ? (minY - cy) / uy : Number.POSITIVE_INFINITY;
+    const t = Math.min(tx, ty);
+    const bx = Math.max(minX, Math.min(maxX, Math.round(cx + ux * t)));
+    const by = Math.max(minY, Math.min(maxY, Math.round(cy + uy * t)));
+
+    const pal = getChestPalette(chest.spriteKey);
+    const pulseStep = Math.floor((tick + chest.id * 7) / 8) & 3;
+    const pulseBoost = pulseStep === 1 ? 1 : 0;
+    const alpha = pulseStep === 3 ? 0.78 : 0.98;
+    const perpX = -uy;
+    const perpY = ux;
+
+    const tipX = Math.round(bx + ux * (5 + pulseBoost));
+    const tipY = Math.round(by + uy * (5 + pulseBoost));
+    const wingLX = Math.round(bx - ux * 2 + perpX * 5);
+    const wingLY = Math.round(by - uy * 2 + perpY * 5);
+    const wingRX = Math.round(bx - ux * 2 - perpX * 5);
+    const wingRY = Math.round(by - uy * 2 - perpY * 5);
+    const midLX = Math.round(bx + ux * 1.5 + perpX * 2.5);
+    const midLY = Math.round(by + uy * 1.5 + perpY * 2.5);
+    const midRX = Math.round(bx + ux * 1.5 - perpX * 2.5);
+    const midRY = Math.round(by + uy * 1.5 - perpY * 2.5);
+    const tailX = Math.round(bx - ux * 4);
+    const tailY = Math.round(by - uy * 4);
+
+    ctx.globalAlpha = prev * alpha;
+    // Crisp dark obsidian cradle around chevron + mini chest medallion
+    ctx.fillStyle = '#090b13';
+    const pts: readonly (readonly [number, number])[] = [
+      [tipX, tipY],
+      [midLX, midLY],
+      [midRX, midRY],
+      [wingLX, wingLY],
+      [wingRX, wingRY],
+      [bx, by],
+      [tailX, tailY],
+    ];
+    for (let pIdx = 0; pIdx < pts.length; pIdx += 1) {
+      const pt = pts[pIdx]!;
+      ctx.fillRect(pt[0] - 1, pt[1] - 1, 3, 3);
+    }
+
+    // Mini gothic chest box tucked slightly inward behind arrow shaft
+    const boxX = Math.round(bx - ux * 6);
+    const boxY = Math.round(by - uy * 6);
+    ctx.fillStyle = '#090b13';
+    ctx.fillRect(boxX - 4, boxY - 3, 8, 6);
+    ctx.fillStyle = PALETTE.accentAmberDeep;
+    ctx.fillRect(boxX - 3, boxY - 2, 6, 4);
+    ctx.fillStyle = pal.outer;
+    ctx.fillRect(boxX - 3, boxY - 2, 6, 2);
+    ctx.fillStyle = pal.inner;
+    ctx.fillRect(boxX - 2, boxY - 2, 4, 1);
+    ctx.fillStyle = pal.core;
+    ctx.fillRect(boxX - 1, boxY - 1, 2, 2);
+
+    // Golden pixel chevron arrow
+    ctx.fillStyle = pal.outer;
+    ctx.fillRect(wingLX, wingLY, 2, 2);
+    ctx.fillRect(wingRX, wingRY, 2, 2);
+    ctx.fillRect(tailX, tailY, 2, 2);
+    ctx.fillStyle = pal.inner;
+    ctx.fillRect(midLX, midLY, 2, 2);
+    ctx.fillRect(midRX, midRY, 2, 2);
+    ctx.fillRect(bx, by, 2, 2);
+    ctx.fillStyle = pal.core;
+    ctx.fillRect(tipX, tipY, 2, 2);
+
+    if (pulseStep === 1) {
+      drawSparkleGlint(ctx, tipX, tipY, 2, pal.inner, pal.core, 0.95);
+    }
+  }
+
+  ctx.globalAlpha = prev;
+}
+
+/** Crisp pixel-stepped crimson screen-edge hurt vignette on player damage (zero blur). */
+export function drawPlayerHurtVignette(
+  ctx: CanvasRenderingContext2D,
+  viewW: number,
+  viewH: number,
+  hurtSec: number,
+  maxSec = 0.28,
+): void {
+  if (hurtSec <= 0) return;
+  const f = Math.max(0, Math.min(1, hurtSec / Math.max(0.01, maxSec)));
+  const prev = ctx.globalAlpha;
+  const compact = viewW < 420;
+  const b1 = compact ? 5 : 8;
+  const b2 = compact ? 10 : 16;
+
+  const drawBand = (inset: number, thick: number, color: string, alpha: number): void => {
+    ctx.fillStyle = color;
+    ctx.globalAlpha = prev * alpha;
+    const innerW = Math.max(0, viewW - inset * 2);
+    const sideH = Math.max(0, viewH - (inset + thick) * 2);
+    ctx.fillRect(inset, inset, innerW, thick);
+    ctx.fillRect(inset, viewH - inset - thick, innerW, thick);
+    if (sideH > 0) {
+      ctx.fillRect(inset, inset + thick, thick, sideH);
+      ctx.fillRect(viewW - inset - thick, inset + thick, thick, sideH);
+    }
+  };
+
+  drawBand(0, b1, '#a81c2b', f * 0.48);
+  drawBand(b1, b2 - b1, PALETTE.accentEmber, f * 0.22);
+
+  // Corner crimson jagged warning steps
+  const cornerW = compact ? 16 : 24;
+  ctx.fillStyle = '#c42235';
+  for (let s = 0; s < 3; s += 1) {
+    const bw = cornerW * (3 - s);
+    const bh = 6;
+    ctx.globalAlpha = prev * f * (0.28 - s * 0.07);
+    ctx.fillRect(0, s * bh, bw, bh);
+    ctx.fillRect(viewW - bw, s * bh, bw, bh);
+    ctx.fillRect(0, viewH - (s + 1) * bh, bw, bh);
+    ctx.fillRect(viewW - bw, viewH - (s + 1) * bh, bw, bh);
+  }
+
+  ctx.globalAlpha = prev;
+}
+
+/** Crisp pixel-stepped icy-cyan screen frost border while Freeze Clock is active. */
+export function drawFreezeClockBorder(
+  ctx: CanvasRenderingContext2D,
+  viewW: number,
+  viewH: number,
+  freezeSec: number,
+  tick: number,
+): void {
+  if (freezeSec <= 0) return;
+  const thawWarn = freezeSec < 1.1 ? (Math.floor(tick / 6) % 2 === 0 ? 0.52 : 0.92) : 1;
+  const fade = Math.min(1, freezeSec / 0.4) * thawWarn;
+  const prev = ctx.globalAlpha;
+  const compact = viewW < 420;
+  const b1 = compact ? 3 : 4;
+  const b2 = compact ? 7 : 10;
+
+  const drawBand = (inset: number, thick: number, color: string, alpha: number): void => {
+    ctx.fillStyle = color;
+    ctx.globalAlpha = prev * alpha;
+    const innerW = Math.max(0, viewW - inset * 2);
+    const sideH = Math.max(0, viewH - (inset + thick) * 2);
+    ctx.fillRect(inset, inset, innerW, thick);
+    ctx.fillRect(inset, viewH - inset - thick, innerW, thick);
+    if (sideH > 0) {
+      ctx.fillRect(inset, inset + thick, thick, sideH);
+      ctx.fillRect(viewW - inset - thick, inset + thick, thick, sideH);
+    }
+  };
+
+  drawBand(0, b1, '#4ea8b8', 0.34 * fade);
+  drawBand(b1, b2 - b1, PALETTE.accentFrost, 0.14 * fade);
+
+  // Corner pixel frost crystals
+  const crystal = compact ? 10 : 14;
+  ctx.fillStyle = '#e0f6ff';
+  ctx.globalAlpha = prev * 0.42 * fade;
+  for (let s = 0; s < 3; s += 1) {
+    const w = crystal - s * 4;
+    const h = 2;
+    ctx.fillRect(2, 2 + s * 3, w, h);
+    ctx.fillRect(viewW - 2 - w, 2 + s * 3, w, h);
+    ctx.fillRect(2, viewH - 4 - s * 3, w, h);
+    ctx.fillRect(viewW - 2 - w, viewH - 4 - s * 3, w, h);
+  }
+  ctx.globalAlpha = prev;
+}
+
+/** Golden pixel defiance aura around the hero right after Death Defiance Revival triggers. */
+export function drawRevivalAura(
+  ctx: CanvasRenderingContext2D,
+  psx: number,
+  psy: number,
+  revivalFlashSec: number,
+  tick: number,
+): void {
+  if (revivalFlashSec <= 0) return;
+  const f = Math.max(0, Math.min(1, revivalFlashSec / 1.1));
+  const pulse = (Math.floor(tick / 4) & 1) === 0 ? 2 : 0;
+  const r = Math.round(24 + (1 - f) * 18) + pulse;
+  drawQuantizedLightPool(ctx, psx, psy, r + 6, Math.round((r + 6) * 0.72), PALETTE.accentAmber, f * 0.24, 2, true);
+  drawQuantizedLightPool(ctx, psx, psy, Math.round(r * 0.65), Math.round(r * 0.45), PALETTE.accentAmberBright, f * 0.28, 2, false);
+  drawQuantizedEllipseRing(ctx, psx, psy, r, PALETTE.accentAmberBright, f * 0.92, 2, false, 0, 0.72);
+  drawQuantizedEllipseRing(ctx, psx, psy, Math.max(8, r - 5), '#fff7e0', f * 0.8, 1, true, tick * 0.14, 0.72);
+  drawSparkleGlint(ctx, psx, psy - 14, f > 0.5 ? 4 : 3, PALETTE.accentAmberBright, '#fff7e0', f * 0.96);
 }

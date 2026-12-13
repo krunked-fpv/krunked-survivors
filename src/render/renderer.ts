@@ -37,16 +37,20 @@ import {
   drawChestBeaconFront,
   drawCinderAmbientSpill,
   drawEnemyHitStarburst,
+  drawFreezeClockBorder,
   drawFrozenCrystalGlints,
   drawGemFloorGlint,
   drawGemSpecularTwinkle,
   drawHexHazardBurst,
   drawHexHazardGround,
   drawNearestShrineBeacon,
+  drawOffscreenChestBeacons,
   drawPickupSpecularTwinkle,
+  drawPlayerHurtVignette,
   drawPlayerLanternPool,
   drawPropLightPool,
   drawPropUpperGlowAndMotes,
+  drawRevivalAura,
   drawRunicShrineGround,
   drawRunicShrineUpper,
   drawSparkleGlint,
@@ -798,8 +802,15 @@ export function layoutDamageNumbers(
       if (crowded) continue;
     }
 
-    const popScale = !n.isStatus && n.tier === 'crit' && progress < 0.28 ? 2 : 1;
-    const popLift = progress < 0.16 ? Math.sin((progress / 0.16) * Math.PI * 0.5) * (popScale > 1 ? 6 : 4) : popScale > 1 ? 6 : 4;
+    const isMultiKillBanner = n.isStatus && n.text.startsWith('x') && n.text.endsWith('!');
+    const isSpringPop = (!n.isStatus && n.tier === 'crit') || isMultiKillBanner;
+    const popScale = isSpringPop && progress < (isMultiKillBanner ? 0.42 : 0.32) ? 2 : 1;
+    const popLift =
+      progress < 0.18
+        ? Math.sin((progress / 0.18) * Math.PI * 0.65) * (popScale > 1 ? 8 : 5)
+        : popScale > 1
+          ? 7
+          : 4;
     const rawFade = progress < 0.58 ? 1 : Math.max(0, 1 - (progress - 0.58) / 0.42);
     const fade = rawFade * rawFade * (3 - 2 * rawFade);
     const outlineAlpha = Math.pow(fade, 1.65);
@@ -1033,9 +1044,10 @@ function computeHudTopSafe(state: Readonly<SimState>, viewport: AdaptiveViewport
   const hasSpikeBanner =
     state.wave.activeSpike !== null && state.wave.activeSpike.bannerTimerSec > 0 && state.mode === 'playing';
   const hasBanner = hasSpikeBanner || (state.bannerTimerSec > 0 && Boolean(state.bannerText) && state.mode === 'playing');
-  if (hasBoss && hasBanner) return safeTop + 68;
-  if (hasBoss || hasBanner) return Math.max(safeTop + 52, bannerTop(safeTop + HUD_TOP_LOGICAL, viewport) + 19);
-  return safeTop + 44;
+  const feverExtra = state.goldFeverSec > 0 && state.mode === 'playing' ? 17 : 0;
+  if (hasBoss && hasBanner) return safeTop + 68 + feverExtra;
+  if (hasBoss || hasBanner) return Math.max(safeTop + 52, bannerTop(safeTop + HUD_TOP_LOGICAL, viewport) + 19) + feverExtra;
+  return safeTop + 44 + feverExtra;
 }
 
 function drawHud(
@@ -1185,6 +1197,18 @@ function drawHud(
     align: 'center',
     outlineColor: '#070910',
   });
+  // Golden Death Defiance armed revival pip tucked cleanly on the right edge of HP bar
+  if (p.revivalsLeft > 0) {
+    const rx = slotStartX + hpBarW - 7;
+    const ry = leftBottom + 2;
+    ctx.fillStyle = '#070910';
+    ctx.fillRect(rx - 1, ry, 5, 5);
+    ctx.fillStyle = PALETTE.accentAmberBright;
+    ctx.fillRect(rx + 1, ry, 1, 5);
+    ctx.fillRect(rx - 1, ry + 2, 5, 1);
+    ctx.fillStyle = '#fff7e0';
+    ctx.fillRect(rx + 1, ry + 2, 1, 1);
+  }
 
   // 4. Top-right telemetry patches, hung directly beneath the SND / F9 / Pause buttons
   const rightEdge = W - HUD_EDGE_LOGICAL - safeRight;
@@ -1219,7 +1243,9 @@ function drawHud(
   });
 
   const goldY = killY + 15;
-  drawPanelPatch(ctx, statX, goldY, statW, 13, '#2f354d');
+  const feverActive = state.goldFeverSec > 0 && state.mode === 'playing';
+  const feverBorder = feverActive && (Math.floor(state.tick / 6) & 1) === 0 ? PALETTE.accentAmberBright : feverActive ? PALETTE.accentAmber : '#2f354d';
+  drawPanelPatch(ctx, statX, goldY, statW, 13, feverBorder);
   drawMicroCoin(ctx, statX + 4, goldY + 4);
   drawPixelText(ctx, goldText, statX + statW - 4, goldY + 4, {
     color: PALETTE.accentAmberBright,
@@ -1287,6 +1313,44 @@ function drawHud(
     hudTopSafe = by + 16;
   }
 
+  // 7. Animated gothic-pixel GOLD FEVER! casino streak bar (strictly 1x integer pixels)
+  if (feverActive) {
+    const feverRatio = Math.max(0, Math.min(1, state.goldFeverSec / Math.max(0.1, state.goldFeverDurationSec)));
+    const feverPulse = (Math.floor(state.tick / 5) & 1) === 0;
+    const feverLabel = compact
+      ? `FEVER +${state.goldFeverCoinsEarned}G ${state.goldFeverSec.toFixed(1)}S`
+      : `GOLD FEVER! +${state.goldFeverCoinsEarned}G ${state.goldFeverSec.toFixed(1)}S`;
+    const fw = Math.min(compact ? W - 16 : 204, Math.max(136, measurePixelText(feverLabel, 1) + 28));
+    const fh = 15;
+    const fx = Math.round(HALF_W - fw / 2);
+    const fy = Math.max(
+      hudTopSafe + 2,
+      compact ? Math.max(leftBottom + hpBarH + 4, goldY + 16, bannerTop(topY, viewport)) : topY + 23,
+    );
+    const borderCol = feverPulse ? PALETTE.accentAmberBright : PALETTE.accentAmber;
+    drawPanelPatch(ctx, fx, fy, fw, fh, borderCol, 'rgba(24, 15, 8, 0.92)');
+    // Stepped draining casino gold bar fill inside bottom strip
+    const innerW = Math.max(0, fw - 4);
+    const fillW = Math.round(innerW * feverRatio);
+    ctx.fillStyle = '#2d1c0c';
+    ctx.fillRect(fx + 2, fy + fh - 4, innerW, 2);
+    if (fillW > 0) {
+      ctx.fillStyle = PALETTE.accentAmber;
+      ctx.fillRect(fx + 2, fy + fh - 4, fillW, 2);
+      ctx.fillStyle = feverPulse ? '#fff7e0' : PALETTE.accentAmberBright;
+      ctx.fillRect(fx + 2, fy + fh - 4, fillW, 1);
+    }
+    drawMicroCoin(ctx, fx + 4, fy + 3);
+    drawMicroCoin(ctx, fx + fw - 9, fy + 3);
+    drawPixelText(ctx, feverLabel, HALF_W, fy + 3, {
+      color: feverPulse ? '#fff7e0' : PALETTE.accentAmberBright,
+      scale: 1,
+      align: 'center',
+      outlineColor: '#070910',
+    });
+    hudTopSafe = fy + fh + 2;
+  }
+
   return hudTopSafe;
 }
 
@@ -1328,10 +1392,12 @@ export function renderFrame(
     shakeY *= mag;
   }
 
+  const kickX = state.mode === 'playing' ? Math.round(state.camKickX) : 0;
+  const kickY = state.mode === 'playing' ? Math.round(state.camKickY) : 0;
   const focusX = state.mode === 'title' ? Math.sin(titleDriftSec * 0.22) * 52 : camCenter.x;
   const focusY = state.mode === 'title' ? Math.cos(titleDriftSec * 0.16) * 26 : camCenter.y;
-  const rawCamX = focusX - HALF_W + shakeX;
-  const rawCamY = focusY - HALF_H + shakeY;
+  const rawCamX = focusX - HALF_W + shakeX + kickX;
+  const rawCamY = focusY - HALF_H + shakeY + kickY;
   const qCamX = quantizeToBackingGrid(rawCamX, scale);
   const qCamY = quantizeToBackingGrid(rawCamY, scale);
   const playerScreenX = quantizeToBackingGrid(playerPos.x - qCamX, scale);
@@ -1398,8 +1464,32 @@ export function renderFrame(
       draw: () => {
         drawGemFloorGlint(ctx, sx, sy, g, state.tick);
         drawContactShadow(ctx, sx, sy + 4, g.tier === 'vault_cluster' ? 6 : 3, 2, scale);
+        if (g.magnetState === 'pull') {
+          const dgx = g.x - g.prevX;
+          const dgy = g.y - g.prevY;
+          const spd = Math.hypot(dgx, dgy);
+          if (spd > 0.65) {
+            const nx = dgx / spd;
+            const ny = dgy / spd;
+            const streakCol =
+              g.tier === 'vault_cluster' || g.tier === 'prism'
+                ? PALETTE.accentAmberBright
+                : PALETTE.accentFrost;
+            const prevA = ctx.globalAlpha;
+            ctx.fillStyle = streakCol;
+            for (let s = 1; s <= 3; s += 1) {
+              ctx.globalAlpha = prevA * (0.72 - s * 0.18);
+              ctx.fillRect(Math.round(sx - nx * s * 3), Math.round(sy + bob - ny * s * 3), s === 1 ? 2 : 1, s === 1 ? 2 : 1);
+            }
+            ctx.globalAlpha = prevA;
+          }
+        }
         drawAtlasSprite(ctx, atlas, g.spriteKey, 'pickup', sx, sy + bob, { backingScale: scale });
-        drawGemSpecularTwinkle(ctx, sx, sy, g, bob, animTimeSec);
+        if (g.magnetState === 'hop') {
+          drawSparkleGlint(ctx, sx, sy + bob - 3, 2, PALETTE.accentAmberBright, PALETTE.textPrimary, 0.92);
+        } else {
+          drawGemSpecularTwinkle(ctx, sx, sy, g, bob, animTimeSec);
+        }
       },
     });
   }
@@ -1490,7 +1580,10 @@ export function renderFrame(
     const drawX = quantizeToBackingGrid(ep.x + recoilX - qCamX, scale);
     const drawY = quantizeToBackingGrid(ep.y + recoilY - qCamY, scale);
     if (sx < -44 || sx > W + 44 || sy < -56 || sy > H + 44) continue;
-    const isFrozen = e.freezeSec > 0 || state.wave.globalFreezeSec > 0;
+    const isFrozen =
+      e.freezeSec > 0 ||
+      state.wave.globalFreezeSec > 0 ||
+      (state.wave.freezeClockSec > 0 && e.category !== 'boss');
     const bobAmp = isFrozen ? 0 : e.category === 'boss' ? 1 : 2;
     const bob = -Math.round(Math.abs(Math.sin(e.walkPhase)) * bobAmp);
     queue.push({
@@ -1559,6 +1652,9 @@ export function renderFrame(
     queue.push({
       sortY: playerPos.y,
       draw: () => {
+        if (state.revivalFlashSec > 0) {
+          drawRevivalAura(ctx, sx, sy - 4, state.revivalFlashSec, state.tick);
+        }
         drawContactShadow(ctx, sx, sy + 1, 9, 3, scale);
         const variant: SpriteVariant = p.hitFlashSec > 0 ? 'flash_white' : 'base';
         const blinkDim = p.invulnSec > 0 && p.hitFlashSec <= 0 && Math.floor(p.invulnSec * 24) % 2 === 0;
@@ -1630,30 +1726,34 @@ export function renderFrame(
   }
 
   // 6. Crisp interpolated pixel particles & atlas sprite burst VFX
-  for (let i = 0; i < state.particles.length; i += 1) {
-    const fx = state.particles[i]!;
-    const fxp = lerpTransform(fx, clampedAlpha, false);
-    const fxAge = fx.prevAgeSec + (fx.ageSec - fx.prevAgeSec) * clampedAlpha;
-    const t = Math.min(1, Math.max(0, fxAge) / Math.max(0.01, fx.lifetimeSec));
-    const sx = quantizeToBackingGrid(fxp.x - qCamX, scale);
-    const sy = quantizeToBackingGrid(fxp.y - qCamY, scale);
-    if (fx.kind === 'ring') {
-      drawPixelRing(ctx, sx, sy, Math.max(4, fx.maxRadius * t), fx.color, Math.max(0, 1 - t), 2);
-    } else if (fx.kind === 'sprite_burst' && fx.spriteKey) {
-      if (hasSprite(atlas.manifest, fx.spriteKey, 'pickup')) {
+  const drawParticleList = (list: readonly SimState['particles'][number][]): void => {
+    for (let i = 0; i < list.length; i += 1) {
+      const fx = list[i]!;
+      const fxp = lerpTransform(fx, clampedAlpha, false);
+      const fxAge = fx.prevAgeSec + (fx.ageSec - fx.prevAgeSec) * clampedAlpha;
+      const t = Math.min(1, Math.max(0, fxAge) / Math.max(0.01, fx.lifetimeSec));
+      const sx = quantizeToBackingGrid(fxp.x - qCamX, scale);
+      const sy = quantizeToBackingGrid(fxp.y - qCamY, scale);
+      if (fx.kind === 'ring') {
+        drawPixelRing(ctx, sx, sy, Math.max(4, fx.maxRadius * t), fx.color, Math.max(0, 1 - t), 2);
+      } else if (fx.kind === 'sprite_burst' && fx.spriteKey) {
+        if (hasSprite(atlas.manifest, fx.spriteKey, 'pickup')) {
+          const prevA = ctx.globalAlpha;
+          ctx.globalAlpha = t > 0.65 ? (1 - t) / 0.35 : 1;
+          drawAtlasSprite(ctx, atlas, fx.spriteKey, 'pickup', sx, sy, { backingScale: scale });
+          ctx.globalAlpha = prevA;
+        }
+      } else {
         const prevA = ctx.globalAlpha;
-        ctx.globalAlpha = t > 0.65 ? (1 - t) / 0.35 : 1;
-        drawAtlasSprite(ctx, atlas, fx.spriteKey, 'pickup', sx, sy, { backingScale: scale });
+        ctx.globalAlpha = t > 0.6 ? (1 - t) / 0.4 : 1;
+        ctx.fillStyle = fx.color;
+        ctx.fillRect(sx, sy, fx.size, fx.size);
         ctx.globalAlpha = prevA;
       }
-    } else {
-      const prevA = ctx.globalAlpha;
-      ctx.globalAlpha = t > 0.6 ? (1 - t) / 0.4 : 1;
-      ctx.fillStyle = fx.color;
-      ctx.fillRect(sx, sy, fx.size, fx.size);
-      ctx.globalAlpha = prevA;
     }
-  }
+  };
+  drawParticleList(state.particles);
+  drawParticleList(state.juiceParticles);
 
   for (let i = 0; i < state.groundHazards.length; i += 1) {
     drawHexHazardBurst(ctx, state.groundHazards[i]!, qCamX, qCamY, W, H);
@@ -1661,6 +1761,12 @@ export function renderFrame(
 
   // 7. Ambient biome drifting motes & pixel-stepped atmospheric mood vignette
   drawBiomeForegroundAtmosphere(ctx, biome.id, qCamX, qCamY, W, H, state.tick, animTimeSec);
+  if (state.mode === 'playing' && state.wave.freezeClockSec > 0) {
+    drawFreezeClockBorder(ctx, W, H, state.wave.freezeClockSec, state.tick);
+  }
+  if (state.mode === 'playing' && state.hurtVignetteSec > 0) {
+    drawPlayerHurtVignette(ctx, W, H, state.hurtVignetteSec);
+  }
 
   if (state.screenFlashSec > 0) {
     const prevAlpha = ctx.globalAlpha;
@@ -1702,6 +1808,19 @@ export function renderFrame(
   drawDamageNumbers(ctx, state, clampedAlpha, qCamX, qCamY, hudTopSafe, W, H, viewport.safeBottomLogical);
   drawHud(ctx, atlas, state, biome, viewport);
   drawNearestShrineBeacon(
+    ctx,
+    state,
+    qCamX,
+    qCamY,
+    W,
+    H,
+    viewport.safeTopLogical,
+    viewport.safeRightLogical,
+    viewport.safeBottomLogical,
+    viewport.safeLeftLogical,
+    state.tick,
+  );
+  drawOffscreenChestBeacons(
     ctx,
     state,
     qCamX,

@@ -484,6 +484,22 @@
   height: 14px;
 }
 
+.biome-top-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.biome-clear-crest {
+  padding: 2px 4px;
+  font-size: 10px;
+  line-height: 12px;
+  background: #f0a34a;
+  color: #2d110a;
+  box-shadow: 0 -2px var(--brass-hi), 0 2px #92451f;
+  white-space: nowrap;
+}
+
 .title-footer {
   display: flex;
   flex-direction: column;
@@ -491,13 +507,42 @@
   gap: 14px;
 }
 
+.title-footer-row {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+}
+
 .start-btn,
 #btn-start-run {
-  min-width: 460px;
+  min-width: 380px;
 }
 
 #btn-start-run .cta-label {
   --ds: 3px;
+}
+
+.armory-open-btn {
+  min-width: 210px;
+  min-height: 60px;
+  gap: 8px;
+  padding: 4px 14px;
+  background-color: #211c18;
+  color: var(--brass-hi);
+}
+
+.armory-btn-gold {
+  padding: 2px 6px;
+  background: #0a0b12;
+  color: var(--brass-hi);
+  box-shadow: inset 0 0 0 2px var(--brass);
+  white-space: nowrap;
+}
+
+.armory-end-btn {
+  color: var(--brass-hi);
 }
 
 /* Desktop: a tighter stack, so the live torchlit arena frames the title instead of hiding behind it */
@@ -535,6 +580,220 @@
   #btn-start-run {
     min-height: 60px;
   }
+
+  #btn-open-armory {
+    min-height: 60px;
+  }
+}
+
+/* ------------------------------------------------------------ Armory (PowerUps) */
+
+.armory-shell {
+  width: min(1040px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.armory-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.armory-title {
+  --ds: 4px;
+  justify-content: flex-start;
+}
+
+.armory-vault-gold {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #0a0b12;
+  box-shadow: inset 0 0 0 2px var(--brass), 0 4px 0 var(--ink);
+}
+
+.armory-vault-gold strong {
+  font-size: 24px;
+  line-height: 24px;
+  color: var(--brass-hi);
+}
+
+.armory-vault-gold span {
+  color: var(--ash);
+}
+
+.armory-records {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.armory-crest {
+  color: var(--ash);
+}
+
+.armory-crest.is-cleared {
+  color: var(--brass-hi);
+  box-shadow: 0 -2px var(--brass), 0 2px var(--brass), -2px 0 var(--brass), 2px 0 var(--brass);
+}
+
+.armory-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.armory-card {
+  min-height: 152px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.armory-card.is-locked {
+  opacity: 0.78;
+}
+
+.armory-card.is-maxed {
+  border-image: var(--frame-hot);
+}
+
+.armory-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.armory-icon-box {
+  padding: 2px;
+}
+
+.armory-card-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.armory-card-name {
+  color: var(--bone);
+  font-size: 16px;
+  line-height: 18px;
+}
+
+.armory-card-effect {
+  color: var(--tone);
+  font-size: 14px;
+  line-height: 16px;
+}
+
+.armory-pips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.armory-pips i {
+  width: 12px;
+  height: 12px;
+  background: #0a0b12;
+  box-shadow: inset 0 0 0 2px #3a4058;
+}
+
+.armory-pips i.is-lit {
+  background: var(--tone);
+  box-shadow: inset 2px 2px rgba(255, 255, 255, 0.45), inset -2px -2px rgba(0, 0, 0, 0.4);
+}
+
+.armory-rank-num {
+  margin-left: auto;
+  color: var(--ash);
+  font-size: 14px;
+}
+
+.armory-cost-bar {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 6px 2px;
+  background: #0a0b12;
+  box-shadow: inset 0 0 0 2px #2e3347;
+}
+
+.armory-card.is-affordable .armory-cost-bar {
+  background: #2b1f10;
+  box-shadow: inset 0 0 0 2px var(--brass);
+}
+
+.armory-card.is-affordable .armory-cost-text {
+  color: var(--brass-hi);
+}
+
+.armory-card.is-maxed .armory-cost-bar {
+  background: #f0a34a;
+  box-shadow: inset 0 2px var(--brass-hi), inset 0 -2px #92451f;
+}
+
+.armory-card.is-maxed .armory-cost-text {
+  color: #2d110a;
+}
+
+.armory-card.is-locked .armory-cost-text {
+  color: var(--ash);
+}
+
+.armory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.armory-refund-btn.is-empty {
+  opacity: 0.55;
+}
+
+.armory-back-btn {
+  min-width: 220px;
+  min-height: 56px;
+}
+
+/* Level-Up Reroll bar */
+.levelup-footer {
+  display: flex;
+  justify-content: center;
+}
+
+.reroll-btn {
+  min-width: 240px;
+  min-height: 50px;
+  gap: 10px;
+  padding: 4px 16px;
+  background-color: #242130;
+  color: var(--brass-hi);
+}
+
+.reroll-btn.is-depleted {
+  opacity: 0.52;
+  color: var(--ash);
+}
+
+.reroll-key {
+  margin-left: 2px;
 }
 
 /* ------------------------------------------------------------ Level up */
@@ -806,37 +1065,87 @@
   gap: 8px;
 }
 
+.chest-gold-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
 .chest-gold-readout {
   font-size: 24px;
   line-height: 24px;
   color: var(--brass-hi);
 }
 
+.chest-fever-tag {
+  padding: 2px 6px;
+  background: #f0a34a;
+  color: #2d110a;
+  box-shadow: 0 -2px var(--brass-hi), 0 2px #92451f;
+  white-space: nowrap;
+  animation: evoPulse 700ms steps(1) infinite;
+}
+
 .chest-burst-stage {
   position: relative;
   width: 280px;
   height: 96px;
+  overflow: hidden;
   display: flex;
   align-items: flex-end;
   justify-content: center;
 }
 
+.chest-sunburst-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 280px;
+  height: 96px;
+  z-index: 0;
+  pointer-events: none;
+  animation: sunburstPulse 960ms steps(4) infinite;
+}
+
 .chest-hero-canvas {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   animation: chestBounce 320ms steps(4) both;
+}
+
+.chest-shell.has-evolution .chest-title {
+  animation: evoTitleSlam 340ms steps(4) both;
 }
 
 .chest-spark {
   position: absolute;
+  z-index: 3;
   animation: sparkTwinkle 720ms steps(2) infinite;
 }
 
 .chest-spark-0 { left: 36px; top: 30px; }
 .chest-spark-1 { right: 36px; top: 34px; animation-delay: 160ms; }
-.chest-spark-2 { left: 72px; top: 0; animation-delay: 320ms; }
-.chest-spark-3 { right: 72px; top: 2px; animation-delay: 440ms; }
-.chest-spark-4 { left: 0; top: 4px; animation-delay: 560ms; }
+.chest-spark-2 { left: 72px; top: 4px; animation-delay: 320ms; }
+.chest-spark-3 { right: 72px; top: 6px; animation-delay: 440ms; }
+.chest-spark-4 { left: 10px; top: 8px; animation-delay: 560ms; }
+
+.chest-coin-jet {
+  position: absolute;
+  left: 124px;
+  top: 40px;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.chest-coin-jet-0 { animation: coinJetL1 840ms steps(6) infinite; }
+.chest-coin-jet-1 { animation: coinJetR1 840ms steps(6) infinite 120ms; }
+.chest-coin-jet-2 { animation: coinJetL2 920ms steps(6) infinite 240ms; }
+.chest-coin-jet-3 { animation: coinJetR2 920ms steps(6) infinite 360ms; }
+.chest-coin-jet-4 { animation: coinJetL1 780ms steps(6) infinite 480ms; }
+.chest-coin-jet-5 { animation: coinJetR1 780ms steps(6) infinite 600ms; }
+.chest-coin-jet-6 { animation: coinJetL2 860ms steps(6) infinite 180ms; }
+.chest-coin-jet-7 { animation: coinJetR2 860ms steps(6) infinite 520ms; }
 
 .evo-highlight-banner {
   align-self: stretch;
@@ -922,6 +1231,45 @@
   0% { transform: translateY(16px); }
   60% { transform: translateY(-8px); }
   100% { transform: translateY(0); }
+}
+
+@keyframes evoTitleSlam {
+  0% { transform: scale(1.18) translateY(-8px); }
+  70% { transform: scale(0.98) translateY(2px); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+@keyframes sunburstPulse {
+  0%, 100% { transform: scaleX(1) scaleY(1); opacity: 0.92; }
+  50% { transform: scaleX(-1) scaleY(1.06); opacity: 1; }
+}
+
+@keyframes coinJetL1 {
+  0% { transform: translate(0, 8px); opacity: 0; }
+  25% { transform: translate(-24px, -22px); opacity: 1; }
+  65% { transform: translate(-64px, -16px); opacity: 1; }
+  100% { transform: translate(-92px, 24px); opacity: 0; }
+}
+
+@keyframes coinJetR1 {
+  0% { transform: translate(0, 8px); opacity: 0; }
+  25% { transform: translate(24px, -22px); opacity: 1; }
+  65% { transform: translate(64px, -16px); opacity: 1; }
+  100% { transform: translate(92px, 24px); opacity: 0; }
+}
+
+@keyframes coinJetL2 {
+  0% { transform: translate(0, 10px); opacity: 0; }
+  30% { transform: translate(-18px, -32px); opacity: 1; }
+  70% { transform: translate(-48px, -8px); opacity: 1; }
+  100% { transform: translate(-74px, 28px); opacity: 0; }
+}
+
+@keyframes coinJetR2 {
+  0% { transform: translate(0, 10px); opacity: 0; }
+  30% { transform: translate(18px, -32px); opacity: 1; }
+  70% { transform: translate(48px, -8px); opacity: 1; }
+  100% { transform: translate(74px, 28px); opacity: 0; }
 }
 
 @keyframes sparkTwinkle {
@@ -1363,6 +1711,12 @@
   gap: 4px;
 }
 
+.pt-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+}
+
 .pt-row-3 {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1413,7 +1767,7 @@
   }
 
   .title-shell {
-    gap: 8px;
+    gap: 6px;
   }
 
   /* A browser toolbar can push the stage row below the fold; the start button never leaves reach */
@@ -1473,7 +1827,7 @@
   .hero-dossier .hero-portrait-frame {
     width: 136px;
     height: auto;
-    min-height: 132px;
+    min-height: 120px;
   }
 
   .hero-dossier .hero-meta {
@@ -1500,7 +1854,7 @@
 
   .biome-boss-frame {
     align-self: stretch;
-    height: 96px;
+    height: 84px;
     border: 0;
     overflow: hidden;
     align-items: flex-end;
@@ -1511,6 +1865,7 @@
   }
 
   .biome-swatches,
+  .biome-clear-crest,
   .biome-name,
   .biome-card .biome-boss-name {
     display: none;
@@ -1538,22 +1893,117 @@
     height: 14px;
   }
 
+  .title-footer-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+
   #btn-start-run {
     min-width: 0;
     width: 100%;
+    min-height: 52px;
+    padding: 2px 6px;
   }
 
   #btn-start-run .cta-label {
     --ds: 2px;
   }
 
-  /* Tight enough that a gilded, evolution-ready card still fits between the notch and the home bar */
+  .armory-open-btn {
+    min-width: 0;
+    min-height: 52px;
+    padding: 2px 6px;
+    gap: 4px;
+    font-size: 14px;
+  }
+
+  .armory-btn-coin {
+    display: none;
+  }
+
+  .armory-btn-gold {
+    display: none;
+  }
+
+  /* Armory phone layout: 2 cols x 4 rows */
+  .armory-shell {
+    gap: 6px;
+  }
+
+  .armory-title {
+    --ds: 3px;
+  }
+
+  .armory-vault-gold {
+    padding: 4px 8px;
+    gap: 6px;
+  }
+
+  .armory-vault-gold strong {
+    font-size: 18px;
+    line-height: 18px;
+  }
+
+  .armory-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .armory-card {
+    min-height: 98px;
+    gap: 4px;
+    padding: 2px 4px;
+  }
+
+  .armory-icon-box {
+    display: none;
+  }
+
+  .armory-card-name {
+    font-size: 14px;
+    line-height: 16px;
+  }
+
+  .armory-card-effect {
+    font-size: 12px;
+    line-height: 14px;
+  }
+
+  .armory-pips i {
+    width: 10px;
+    height: 10px;
+  }
+
+  .armory-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .armory-back-btn {
+    min-width: 0;
+    min-height: 48px;
+  }
+
+  .reroll-btn {
+    width: 100%;
+    min-width: 0;
+    min-height: 48px;
+    padding: 2px 12px;
+  }
+
+  .reroll-key {
+    display: none;
+  }
+
+  /* Tight enough that a gilded, evolution-ready card + Reroll still fits between notch and home bar */
   .levelup-shell {
     gap: 4px;
   }
 
   .levelup-shell .screen-head {
-    gap: 4px;
+    gap: 2px;
   }
 
   .levelup-shell .screen-title {
@@ -1579,7 +2029,7 @@
     gap: 0 10px;
     align-items: center;
     text-align: left;
-    min-height: 132px;
+    min-height: 118px;
   }
 
   .perk-banner {
@@ -1653,6 +2103,10 @@
 
   .chest-title {
     --ds: 3px;
+  }
+
+  .chest-shell.has-evolution .chest-title {
+    --ds: 2px;
   }
 
   .chest-rewards {
@@ -1749,8 +2203,19 @@
     display: none;
   }
 
+  .end-shell .modal-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .end-shell .modal-actions > :first-child {
+    grid-column: span 2;
+  }
+
   .end-shell .modal-actions > * {
-    flex: 1 1 100%;
+    min-width: 0;
+    padding-inline: 6px;
   }
 }
 
@@ -1798,12 +2263,24 @@
   }
 
   .biome-swatches,
+  .biome-clear-crest,
   .biome-card .biome-boss-name {
     display: none;
   }
 
   #btn-start-run {
     min-height: 52px;
+    min-width: 280px;
+  }
+
+  .armory-open-btn {
+    min-height: 52px;
+    min-width: 170px;
+  }
+
+  .reroll-btn {
+    min-height: 48px;
+    padding: 0 12px;
   }
 
   #btn-start-run .cta-label,
@@ -1812,7 +2289,7 @@
   }
 
   .levelup-shell {
-    gap: 12px;
+    gap: 4px;
   }
 
   .levelup-shell .screen-sub,
@@ -1820,22 +2297,62 @@
     display: none;
   }
 
+  .perk-card {
+    min-height: 0;
+  }
+
   .perk-card,
   .perk-body {
-    gap: 6px;
+    gap: 3px;
   }
 
   .perk-body {
-    padding-bottom: 0;
+    padding: 0 4px;
   }
 
   .perk-banner {
-    padding-block: 4px 2px;
+    padding-block: 2px 1px;
+  }
+
+  .perk-synergy {
+    margin-top: 0;
+    padding: 2px 6px;
+    gap: 6px;
+  }
+
+  .perk-deltas {
+    gap: 3px;
+  }
+
+  .perk-delta-line {
+    padding: 1px 4px;
   }
 
   .perk-icon-box .k-sprite {
     width: 40px;
     height: 40px;
+  }
+
+  .armory-shell {
+    gap: 4px;
+  }
+
+  .armory-title {
+    --ds: 2px;
+  }
+
+  .armory-card {
+    min-height: 78px;
+    gap: 3px;
+    padding: 2px 4px;
+  }
+
+  .armory-icon-box {
+    display: none;
+  }
+
+  .armory-back-btn {
+    min-height: 48px;
   }
 
   .title-crest .title-logo {

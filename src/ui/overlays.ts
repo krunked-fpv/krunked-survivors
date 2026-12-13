@@ -1,15 +1,21 @@
 import { CORE_WEAPONS, PASSIVE_RELICS, type AtlasCategory } from '../contracts/index.ts';
 import { blitAtlasEntryToCanvas, type LoadedAtlas } from '../assets/atlas.ts';
 import {
+  ARMORY_UPGRADES,
   BIOME_ROSTER,
   HERO_ROSTER,
+  computeTotalSpentGold,
   getBiomeById,
   getHeroById,
+  getNextArmoryUpgradeCost,
+  type ArmoryUpgradeId,
+  type ArmoryUpgradeSpec,
   type BiomeDefinition,
   type BiomeId,
   type ChestRewardEntry,
   type HeroDefinition,
   type HeroId,
+  type MetaVault,
   type PerkOffer,
   type ShrineBlessingOffer,
   type SimState,
@@ -25,11 +31,15 @@ export interface OverlayCallbacks {
   readonly onSelectBiome: (biomeId: BiomeId) => void;
   readonly onStartRun: (heroId: HeroId, biomeId: BiomeId) => void;
   readonly onChoosePerk: (index: number) => void;
+  readonly onRerollPerks: () => boolean;
   readonly onChooseShrineBlessing: (index: number) => void;
   readonly onDismissChest: () => void;
   readonly onResume: () => void;
   readonly onReturnTitle: () => void;
   readonly onOpenDrawer: () => void;
+  readonly getMetaVault: () => MetaVault;
+  readonly onBuyArmoryUpgrade: (upgradeId: ArmoryUpgradeId) => boolean;
+  readonly onRefundArmory: () => boolean;
   /** Persistent audio control row re-mounted into each Pause screen. */
   readonly audioControls: HTMLElement;
 }
@@ -42,9 +52,11 @@ export interface OverlayController {
   getSelectedHero(): HeroId;
   setSelectedBiome(biomeId: BiomeId): void;
   getSelectedBiome(): BiomeId;
+  isArmoryOpen(): boolean;
+  setArmoryOpen(open: boolean): void;
 }
 
-type Screen = 'title' | 'levelup' | 'shrine' | 'chest' | 'pause' | 'end';
+type Screen = 'title' | 'armory' | 'levelup' | 'shrine' | 'chest' | 'pause' | 'end';
 
 const TONE_ACCENTS: Readonly<Record<PerkTone, string>> = {
   weapon: '#7ec8e3',
@@ -155,6 +167,46 @@ const DECOY_ICONS: readonly string[] = [
 ];
 const DECOY_COUNT = 9;
 
+/** Crisp 1x pixel-stepped golden sunburst rays baked onto a small canvas (zero gradients/blur). */
+function createSunburstCanvas(isEvo: boolean): HTMLCanvasElement {
+  const canvas = el('canvas', `pixel-art chest-sunburst-canvas${isEvo ? ' is-evo' : ''}`);
+  const w = 140;
+  const h = 48;
+  canvas.width = w;
+  canvas.height = h;
+  canvas.setAttribute('aria-hidden', 'true');
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = false;
+    const cx = Math.floor(w / 2);
+    const cy = h - 4;
+    const rayCount = isEvo ? 12 : 9;
+    for (let r = 0; r < rayCount; r += 1) {
+      const ang = -Math.PI + ((r + 0.5) * Math.PI) / rayCount;
+      const dx = Math.cos(ang);
+      const dy = Math.sin(ang);
+      const bright = r % 2 === 0;
+      for (let dist = 8; dist <= 66; dist += 2) {
+        const px = Math.round(cx + dx * dist);
+        const py = Math.round(cy + dy * dist * 0.72);
+        if (px < 0 || px >= w || py < 0 || py >= h) continue;
+        const thickness = dist > 40 ? 4 : dist > 20 ? 3 : 2;
+        ctx.fillStyle = bright
+          ? dist < 34
+            ? '#ffd78a'
+            : '#f0a34a'
+          : isEvo
+            ? '#e05a4f'
+            : '#c98a3a';
+        ctx.globalAlpha = bright ? Math.max(0.24, 0.72 - dist * 0.007) : Math.max(0.16, 0.48 - dist * 0.005);
+        ctx.fillRect(px - Math.floor(thickness / 2), py - 1, thickness, 2);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+  return canvas;
+}
+
 export function createOverlayController(mount: HTMLElement, callbacks: OverlayCallbacks): OverlayController {
   const layer = document.createElement('section');
   layer.id = 'ui-overlay-layer';
@@ -163,7 +215,10 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
 
   let selectedHeroIndex = 0;
   let selectedBiomeIndex = 0;
+  let armoryOpen = false;
   let lastRenderKey = '';
+  let lastState: Readonly<SimState> | null = null;
+  let lastAtlas: LoadedAtlas | null = null;
   /** Re-applies selection to the live screen without rebuilding it (no replayed entrances). */
   let paintSelection: () => void = () => {};
   let navItems: readonly HTMLButtonElement[] = [];
@@ -288,11 +343,11 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     return card;
   }
 
-  function buildBiomeCard(atlas: LoadedAtlas, biome: BiomeDefinition, index: number): HTMLButtonElement {
-    const card = button('biome-card k-card', () => selectBiome(index));
+  function buildBiomeCard(atlas: LoadedAtlas, biome: BiomeDefinition, index: number, cleared: boolean): HTMLButtonElement {
+    const card = button(`biome-card k-card${cleared ? ' is-cleared' : ''}`, () => selectBiome(index));
     card.dataset['biomeId'] = biome.id;
     card.setAttribute('role', 'radio');
-    card.setAttribute('aria-label', `Stage ${biome.stageRoman}, ${biome.name}. Boss: ${biome.bossName}`);
+    card.setAttribute('aria-label', `Stage ${biome.stageRoman}, ${biome.name}.${cleared ? ' Cleared.' : ''} Boss: ${biome.bossName}`);
     tintChrome(card, biome.accentHex);
     card.style.setProperty('--floor', biome.bgDeep);
     card.style.setProperty('--glow', biome.lightColor);
@@ -303,13 +358,17 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       chip.style.background = hex;
       swatches.append(chip);
     }
+    const stageTag = el('span', 'biome-stage-tag', cleared ? `Stage ${biome.stageRoman} *` : `Stage ${biome.stageRoman}`);
+    const topRight = cleared
+      ? group('biome-top-right', el('span', 'biome-clear-crest', 'CLEARED'), swatches)
+      : swatches;
     const boss = el('div', 'biome-boss-name');
     boss.append(createSkull(biome.accentHex), el('span', '', biome.bossName));
     card.append(
       group('k-well biome-boss-frame', sprite(atlas, biome.bossSpriteKey, 'boss', 2)),
       group(
         'biome-info',
-        group('biome-top-row', el('span', 'biome-stage-tag', `Stage ${biome.stageRoman}`), swatches),
+        group('biome-top-row', stageTag, topRight),
         el('div', 'biome-name', biome.name),
         boss,
       ),
@@ -318,6 +377,7 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
   }
 
   function renderTitle(atlas: LoadedAtlas): void {
+    const vault = callbacks.getMetaVault();
     const torch = (): HTMLCanvasElement => sprite(atlas, 'prop.brazier', 'prop', 4, 'crest-torch', 8);
     const rule = group('crest-rule', createSpearRule(false), createSkull('#f4a259'), createSpearRule(true));
     const crest = el('header', 'title-crest');
@@ -339,14 +399,28 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     const biomeGrid = el('div', 'biome-grid');
     biomeGrid.setAttribute('role', 'radiogroup');
     biomeGrid.setAttribute('aria-label', 'Select stage');
-    const biomeCards = BIOME_ROSTER.map((biome, index) => buildBiomeCard(atlas, biome, index));
+    const biomeCards = BIOME_ROSTER.map((biome, index) =>
+      buildBiomeCard(atlas, biome, index, vault.records.clearedBiomes.includes(biome.id)),
+    );
     biomeGrid.append(...biomeCards);
     const stageNote = el('div', 'stage-note');
 
     const start = ctaButton('ENTER THE NIGHT', 'start', () => callbacks.onStartRun(getSelectedHero(), getSelectedBiome()));
     start.id = 'btn-start-run';
+
+    const armoryBtn = button('sec-btn armory-open-btn', () => setArmoryOpen(true));
+    armoryBtn.id = 'btn-open-armory';
+    armoryBtn.dataset['act'] = 'armory';
+    armoryBtn.setAttribute('aria-label', `Open Armory PowerUps (${vault.gold} gold)`);
+    armoryBtn.append(
+      sprite(atlas, 'pickup.gold_pouch', 'pickup', 2, 'armory-btn-coin'),
+      el('span', 'armory-btn-label', 'ARMORY'),
+      el('span', 'armory-btn-gold', `${formatCount(vault.gold)}G`),
+    );
+
+    const footerRow = group('title-footer-row', start, armoryBtn);
     const footer = el('footer', 'title-footer');
-    footer.append(start, el('div', 'title-hint', 'Arrows pick hero & stage   Enter plays   F9 tools'));
+    footer.append(footerRow, el('div', 'title-hint', 'Arrows pick hero & stage   Enter plays   Armory upgrades   F9 tools'));
 
     openScreen('title', group('title-shell', crest, heroGrid, group('hero-dossiers', ...dossiers), biomeGrid, stageNote, footer));
 
@@ -370,6 +444,109 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     };
     paintSelection();
     vignette('#07080d', 0, 0.62);
+  }
+
+  // ---------------------------------------------------------------- Armory (PowerUps)
+
+  function buildArmoryCard(atlas: LoadedAtlas, spec: ArmoryUpgradeSpec, vault: MetaVault): HTMLButtonElement {
+    const rank = vault.ranks[spec.id] ?? 0;
+    const nextCost = getNextArmoryUpgradeCost(spec.id, rank);
+    const maxed = nextCost === null;
+    const affordable = nextCost !== null && vault.gold >= nextCost;
+    const card = button(
+      `armory-card k-card${maxed ? ' is-maxed' : affordable ? ' is-affordable' : ' is-locked'}`,
+      () => {
+        if (callbacks.onBuyArmoryUpgrade(spec.id) && lastState && lastAtlas) {
+          syncNow(lastState, lastAtlas, navIndex);
+        }
+      },
+    );
+    card.dataset['upgradeId'] = spec.id;
+    card.setAttribute('aria-disabled', String(!affordable));
+    card.setAttribute(
+      'aria-label',
+      `${spec.name}, rank ${rank} of ${spec.maxRank}, ${spec.shortEffect}. ${maxed ? 'Maxed.' : `Cost ${nextCost} gold.`}`,
+    );
+    tintChrome(card, maxed ? '#ffd18c' : spec.accentHex);
+    card.style.setProperty('--tone', spec.accentHex);
+
+    const pips = el('div', 'armory-pips');
+    for (let i = 0; i < spec.maxRank; i += 1) {
+      pips.append(el('i', i < rank ? 'is-lit' : ''));
+    }
+    pips.append(el('span', 'armory-rank-num', `${rank}/${spec.maxRank}`));
+
+    const costText = maxed ? 'MAXED' : `${formatCount(nextCost)}G`;
+    const costBar = group('armory-cost-bar', el('span', 'armory-cost-text', costText));
+
+    card.append(
+      group(
+        'armory-card-top',
+        group('k-well armory-icon-box', sprite(atlas, spec.iconKey, 'icon', 2)),
+        group('armory-card-meta', el('div', 'armory-card-name', spec.name), el('div', 'armory-card-effect', spec.shortEffect)),
+      ),
+      pips,
+      costBar,
+    );
+    return card;
+  }
+
+  function renderArmory(atlas: LoadedAtlas, preserveNavIndex = 0): void {
+    const vault = callbacks.getMetaVault();
+    const spent = computeTotalSpentGold(vault.ranks);
+
+    const goldPlaque = group(
+      'armory-vault-gold',
+      sprite(atlas, 'pickup.gold_pouch', 'pickup', 2),
+      el('strong', '', formatCount(vault.gold)),
+      el('span', '', 'GOLD'),
+    );
+    const head = group('armory-head', display('h2', 'screen-title armory-title', 'ARMORY', 'brass'), goldPlaque);
+
+    const records = el('div', 'armory-records');
+    const runsChip = el('span', 'k-chip');
+    runsChip.append('RUNS ', el('b', '', String(vault.records.totalRuns)));
+    const timeChip = el('span', 'k-chip');
+    timeChip.append('BEST ', el('b', '', formatClock(vault.records.bestTimeSec)));
+    const killsChip = el('span', 'k-chip');
+    killsChip.append('KILLS ', el('b', '', formatCount(vault.records.bestKills)));
+    records.append(runsChip, timeChip, killsChip);
+
+    for (const biome of BIOME_ROSTER) {
+      const cleared = vault.records.clearedBiomes.includes(biome.id);
+      const crest = el('span', `k-chip armory-crest${cleared ? ' is-cleared' : ''}`, `${biome.stageRoman} ${cleared ? 'CLEAR' : '--'}`);
+      records.append(crest);
+    }
+
+    const cards = ARMORY_UPGRADES.map((spec) => buildArmoryCard(atlas, spec, vault));
+    const grid = group('armory-grid', ...cards);
+
+    const refundLabel = spent > 0 ? `REFUND ALL (+${formatCount(spent)}G)` : 'REFUND ALL';
+    const refundBtn = actionButton(`sec-btn is-danger armory-refund-btn${spent <= 0 ? ' is-empty' : ''}`, refundLabel, 'refund', () => {
+      if (callbacks.onRefundArmory() && lastState && lastAtlas) {
+        syncNow(lastState, lastAtlas, navIndex);
+      }
+    });
+    refundBtn.id = 'btn-armory-refund';
+    refundBtn.setAttribute('aria-disabled', String(spent <= 0));
+
+    const backBtn = ctaButton('BACK', 'back', () => setArmoryOpen(false));
+    backBtn.classList.add('armory-back-btn');
+    backBtn.id = 'btn-armory-back';
+
+    const panel = group(
+      'modal-shell k-panel armory-shell',
+      head,
+      records,
+      grid,
+      group('armory-actions', refundBtn, backBtn),
+    );
+
+    openScreen('armory', panel);
+    const items = [...cards, refundBtn, backBtn];
+    navIndex = Math.max(0, Math.min(items.length - 1, preserveNavIndex));
+    bindNav(items);
+    vignette('#0c0a08', 0.56, 0.9);
   }
 
   // ---------------------------------------------------------------- Level up
@@ -427,8 +604,28 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       display('h2', 'screen-title', 'LEVEL UP', 'brass'),
       el('div', 'screen-sub', `Level ${state.player.level}: choose your reward`),
     );
-    openScreen('levelup', group('levelup-shell', head, group('perk-grid', ...cards)));
-    bindNav(cards);
+
+    const rerolls = state.player.rerollsLeft;
+    const rerollBtn = button(`sec-btn reroll-btn${rerolls <= 0 ? ' is-depleted' : ''}`, () => {
+      callbacks.onRerollPerks();
+    });
+    rerollBtn.id = 'btn-reroll-perks';
+    rerollBtn.dataset['act'] = 'reroll';
+    rerollBtn.setAttribute('aria-disabled', String(rerolls <= 0));
+    rerollBtn.setAttribute('aria-label', `Reroll perks (${rerolls} remaining)`);
+    const rerollKey = el('span', 'perk-key reroll-key', 'R');
+    rerollKey.setAttribute('aria-hidden', 'true');
+    rerollBtn.append(
+      sprite(atlas, 'icon.passive.gilded_die', 'icon', 2, 'reroll-die-icon'),
+      el('span', 'reroll-label', `REROLL (${rerolls})`),
+      rerollKey,
+    );
+
+    openScreen(
+      'levelup',
+      group('levelup-shell', head, group('perk-grid', ...cards), group('levelup-footer', rerollBtn)),
+    );
+    bindNav([...cards, rerollBtn]);
     vignette('#07080d', 0.6, 0.9);
   }
 
@@ -526,24 +723,40 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     const reveal = state.chestReveal;
     if (!reveal) return;
     const grand = reveal.hasEvolution || reveal.count === 5;
+    const spectacle = reveal.hasEvolution || reveal.count >= 3;
     const headline = reveal.hasEvolution
-      ? 'EVOLUTION!'
+      ? 'EVOLUTION FORGED!'
       : reveal.count === 5
         ? 'GRAND JACKPOT!'
         : reveal.count === 3
           ? 'JACKPOT!'
           : 'TREASURE';
 
-    const stage = group('chest-burst-stage', sprite(atlas, reveal.tierSprite, 'chest', 4, 'chest-hero-canvas'));
+    const stage = el('div', `chest-burst-stage${spectacle ? ' is-spectacle' : ''}`);
+    if (spectacle) {
+      stage.append(createSunburstCanvas(reveal.hasEvolution));
+    }
+    stage.append(sprite(atlas, reveal.tierSprite, 'chest', 4, 'chest-hero-canvas'));
     const sparks = grand ? 5 : reveal.count === 3 ? 3 : 1;
     for (let i = 0; i < sparks; i += 1) {
       const key = i % 2 === 0 ? 'pickup.vfx_spark_gold' : 'pickup.vfx_coins';
       stage.append(sprite(atlas, key, 'pickup', 2, `chest-spark chest-spark-${i}`));
     }
+    if (spectacle) {
+      const jets = grand ? 8 : 6;
+      for (let i = 0; i < jets; i += 1) {
+        const key = i % 3 === 0 ? 'pickup.vfx_spark_gold' : 'pickup.vfx_coins';
+        stage.append(sprite(atlas, key, 'pickup', 2, `chest-coin-jet chest-coin-jet-${i}`));
+      }
+    }
+    const goldRow = group('chest-gold-row', el('div', 'chest-gold-readout', `+${reveal.totalGold} gold`));
+    if (reveal.count >= 3) {
+      goldRow.append(el('span', 'chest-fever-tag', 'GOLD FEVER!'));
+    }
     const copy = group(
       'chest-copy',
       display('h2', 'screen-title chest-title', headline, grand ? 'gold' : 'brass'),
-      el('div', 'chest-gold-readout', `+${reveal.totalGold} gold`),
+      goldRow,
     );
     const panel = group(
       `modal-shell k-panel chest-shell tier-${reveal.count}${reveal.hasEvolution ? ' has-evolution' : ''}`,
@@ -669,8 +882,13 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       statTile('Gold', formatCount(state.gold), sprite(atlas, 'pickup.gold_pouch', 'pickup', 2)),
     );
 
+    const vault = callbacks.getMetaVault();
     const retry = ctaButton('PLAY AGAIN', 'retry', () => callbacks.onStartRun(state.heroId, state.biomeId));
     const title = actionButton('sec-btn', 'Hero & stage select', 'title', () => callbacks.onReturnTitle());
+    const armory = actionButton('sec-btn armory-end-btn', `Armory (${formatCount(vault.gold)}g)`, 'armory', () =>
+      setArmoryOpen(true),
+    );
+    armory.id = 'btn-end-armory';
     const head = group(
       'screen-head',
       display('h2', 'screen-title end-title', victory ? 'NIGHT CONQUERED' : 'FALLEN', victory ? 'gold' : 'crimson'),
@@ -681,24 +899,33 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       'modal-shell k-panel end-shell',
       group('end-body', group('end-side', portrait, stats), buildLedger(state, atlas)),
       ...(boonsStrip ? [boonsStrip] : []),
-      group('modal-actions', retry, title),
+      group('modal-actions', retry, title, armory),
     );
     openScreen('end', group('end-wrap', head, panel), victory ? 'is-victory' : 'is-fallen');
-    bindNav([retry, title]);
+    bindNav([retry, title, armory]);
     vignette(victory ? '#1c1206' : '#1a0509', 0.72, 0.95);
   }
 
   // ---------------------------------------------------------------- Sync & navigation
 
+  function buildVaultKey(): string {
+    const vault = callbacks.getMetaVault();
+    const ranksKey = ARMORY_UPGRADES.map((u) => vault.ranks[u.id] ?? 0).join('');
+    return `${vault.gold}:${vault.spentGold}:${vault.records.totalRuns}:${vault.records.clearedBiomes.join(',')}:${ranksKey}`;
+  }
+
   function buildRenderKey(state: Readonly<SimState>, atlas: LoadedAtlas): string {
     const ready = atlas.ready ? '1' : '0';
+    if (armoryOpen && (state.mode === 'title' || state.mode === 'gameover' || state.mode === 'victory')) {
+      return `armory:${ready}:${buildVaultKey()}`;
+    }
     switch (state.mode) {
       case 'playing':
         return 'playing';
       case 'title':
-        return `title:${ready}`;
+        return `title:${ready}:${buildVaultKey()}`;
       case 'level_up':
-        return `lvl:${ready}:${state.player.level}:${state.pendingLevelUps}:${state.perkOffers.map((o) => `${o.id}:${o.currentLevel}:${o.synergyTag ?? ''}:${o.gilded ? o.gildedBonus?.kind ?? '1' : '0'}`).join(',')}`;
+        return `lvl:${ready}:${state.player.level}:${state.pendingLevelUps}:${state.player.rerollsLeft}:${state.perkOffers.map((o) => `${o.id}:${o.currentLevel}:${o.synergyTag ?? ''}:${o.gilded ? o.gildedBonus?.kind ?? '1' : '0'}`).join(',')}`;
       case 'shrine_blessing':
         return `shrine:${ready}:${state.pendingShrineBlessings}:${state.shrineOffers.map((o) => `${o.id}:${o.currentStacks}`).join(',')}`;
       case 'chest':
@@ -708,25 +935,90 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
           .filter(([, count]) => (count ?? 0) > 0)
           .map(([id, count]) => `${id}=${count}`)
           .join(',');
-        return `${state.mode}:${ready}:${state.biomeId}:${state.player.level}:${state.kills}:${state.gold}:${Math.floor(state.elapsedSec)}:${boonKey}`;
+        return `${state.mode}:${ready}:${state.biomeId}:${state.player.level}:${state.kills}:${state.gold}:${Math.floor(state.elapsedSec)}:${boonKey}:${buildVaultKey()}`;
       }
+    }
+  }
+
+  function syncNow(state: Readonly<SimState>, atlas: LoadedAtlas, preserveArmoryNav = 0): void {
+    lastState = state;
+    lastAtlas = atlas;
+    if (state.mode === 'playing' || state.mode === 'level_up' || state.mode === 'chest' || state.mode === 'shrine_blessing' || state.mode === 'paused') {
+      armoryOpen = false;
+    }
+    const key = buildRenderKey(state, atlas);
+    if (key === lastRenderKey) return;
+    lastRenderKey = key;
+    if (armoryOpen && (state.mode === 'title' || state.mode === 'gameover' || state.mode === 'victory')) {
+      renderArmory(atlas, preserveArmoryNav);
+    } else if (state.mode === 'playing') {
+      resetLayer('ui-overlay-layer');
+    } else if (state.mode === 'title') {
+      renderTitle(atlas);
+    } else if (state.mode === 'level_up') {
+      renderLevelUp(state, atlas);
+    } else if (state.mode === 'shrine_blessing') {
+      renderShrineBlessing(state, atlas);
+    } else if (state.mode === 'chest') {
+      renderChest(state, atlas);
+    } else if (state.mode === 'paused') {
+      renderPause(state);
+    } else {
+      renderEnd(state, atlas);
+    }
+  }
+
+  function setArmoryOpen(open: boolean): void {
+    const canOpen = lastState === null || lastState.mode === 'title' || lastState.mode === 'gameover' || lastState.mode === 'victory';
+    const next = open && canOpen;
+    if (armoryOpen === next) return;
+    armoryOpen = next;
+    if (lastState && lastAtlas) {
+      syncNow(lastState, lastAtlas, 0);
     }
   }
 
   return {
     sync(state, atlas) {
-      const key = buildRenderKey(state, atlas);
-      if (key === lastRenderKey) return;
-      lastRenderKey = key;
-      if (state.mode === 'playing') resetLayer('ui-overlay-layer');
-      else if (state.mode === 'title') renderTitle(atlas);
-      else if (state.mode === 'level_up') renderLevelUp(state, atlas);
-      else if (state.mode === 'shrine_blessing') renderShrineBlessing(state, atlas);
-      else if (state.mode === 'chest') renderChest(state, atlas);
-      else if (state.mode === 'paused') renderPause(state);
-      else renderEnd(state, atlas);
+      syncNow(state, atlas, armoryOpen ? navIndex : 0);
     },
     handleNav(action, state) {
+      if (armoryOpen) {
+        if (action === 'cancel') {
+          setArmoryOpen(false);
+          return;
+        }
+        const cols = window.innerWidth <= 760 ? 2 : 4;
+        const cardCount = ARMORY_UPGRADES.length;
+        if (action === 'left') moveNav(-1);
+        else if (action === 'right') moveNav(1);
+        else if (action === 'up') {
+          if (navIndex >= cardCount) {
+            navIndex = navIndex === cardCount ? cardCount - cols : cardCount - 1;
+            paintSelection();
+            navItems[navIndex]?.scrollIntoView({ block: 'nearest' });
+          } else if (navIndex < cols) {
+            navIndex = navIndex < cols / 2 ? cardCount : cardCount + 1;
+            paintSelection();
+            navItems[navIndex]?.scrollIntoView({ block: 'nearest' });
+          } else {
+            moveNav(-cols);
+          }
+        } else if (action === 'down') {
+          if (navIndex >= cardCount) {
+            navIndex = navIndex === cardCount ? 0 : cols - 1;
+            paintSelection();
+            navItems[navIndex]?.scrollIntoView({ block: 'nearest' });
+          } else if (navIndex + cols >= cardCount) {
+            navIndex = navIndex % cols < cols / 2 ? cardCount : cardCount + 1;
+            paintSelection();
+            navItems[navIndex]?.scrollIntoView({ block: 'nearest' });
+          } else {
+            moveNav(cols);
+          }
+        } else if (action === 'confirm') navItems[navIndex]?.click();
+        return;
+      }
       if (state.mode === 'title') {
         if (action === 'left') selectHero(selectedHeroIndex - 1);
         else if (action === 'right') selectHero(selectedHeroIndex + 1);
@@ -735,22 +1027,50 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
         else if (action === 'slot1') selectBiome(0);
         else if (action === 'slot2') selectBiome(1);
         else if (action === 'slot3') selectBiome(2);
-        else if (action === 'confirm') callbacks.onStartRun(getSelectedHero(), getSelectedBiome());
+        else if (action === 'reroll') setArmoryOpen(true);
+        else if (action === 'confirm') {
+          if (document.activeElement instanceof HTMLElement && document.activeElement.id === 'btn-open-armory') {
+            setArmoryOpen(true);
+          } else {
+            callbacks.onStartRun(getSelectedHero(), getSelectedBiome());
+          }
+        }
         return;
       }
       if (state.mode === 'chest') {
         if (action === 'confirm' || action === 'cancel') callbacks.onDismissChest();
         return;
       }
+      if (state.mode === 'level_up') {
+        const cardCount = state.perkOffers.length;
+        if (action === 'reroll') {
+          callbacks.onRerollPerks();
+          return;
+        }
+        if (action === 'left' && cardCount > 0) {
+          navIndex = navIndex >= cardCount ? cardCount - 1 : (navIndex - 1 + cardCount) % cardCount;
+          paintSelection();
+          return;
+        }
+        if (action === 'right' && cardCount > 0) {
+          navIndex = navIndex >= cardCount ? 0 : (navIndex + 1) % cardCount;
+          paintSelection();
+          return;
+        }
+        if (action === 'up') moveNav(-1);
+        else if (action === 'down') moveNav(1);
+        else if (action === 'confirm') {
+          if (navIndex < cardCount) callbacks.onChoosePerk(navIndex);
+          else callbacks.onRerollPerks();
+        } else if (action === 'slot1') callbacks.onChoosePerk(0);
+        else if (action === 'slot2') callbacks.onChoosePerk(1);
+        else if (action === 'slot3') callbacks.onChoosePerk(2);
+        return;
+      }
       if (action === 'left' || action === 'up') {
         moveNav(-1);
       } else if (action === 'right' || action === 'down') {
         moveNav(1);
-      } else if (state.mode === 'level_up') {
-        if (action === 'confirm') callbacks.onChoosePerk(navIndex);
-        else if (action === 'slot1') callbacks.onChoosePerk(0);
-        else if (action === 'slot2') callbacks.onChoosePerk(1);
-        else if (action === 'slot3') callbacks.onChoosePerk(2);
       } else if (state.mode === 'shrine_blessing') {
         if (action === 'confirm') callbacks.onChooseShrineBlessing(navIndex);
         else if (action === 'slot1') callbacks.onChooseShrineBlessing(0);
@@ -780,5 +1100,7 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       paintSelection();
     },
     getSelectedBiome,
+    isArmoryOpen: () => armoryOpen,
+    setArmoryOpen,
   };
 }

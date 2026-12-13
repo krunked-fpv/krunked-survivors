@@ -2,6 +2,8 @@ import { DISPLAY_CONTRACT } from '../contracts/index.ts';
 
 export const LANDSCAPE_BASE_WIDTH = 640;
 export const LANDSCAPE_BASE_HEIGHT = 360;
+export const LANDSCAPE_MIN_WIDTH = 480;
+export const LANDSCAPE_MAX_WIDTH = 1440;
 export const PORTRAIT_BASE_WIDTH = 320;
 
 export interface AdaptiveViewportMetrics {
@@ -98,7 +100,8 @@ function computeHudButtons(
  * Computes full-bleed aspect-adaptive 1x pixel canvas metrics with square logical
  * pixels and a clamped integer backing-store multiplier (`1..4`):
  * - Desktop / Tesla 16:9 landscape resolves cleanly to `640x360` (+78% area over `480x270`).
- * - Non-16:9 landscape locks height at `360` and expands/contracts width (`480..800`) to fill edge-to-edge.
+ * - Non-16:9 and ultrawide landscape locks height at `360` and expands/contracts width (`480..1440`)
+ *   to fill edge-to-edge with exact square 1x pixels (`0%` aspect distortion up to 4:1 / 32:9).
  * - Mobile portrait locks width at `320` and extends height to match the real display aspect ratio
  *   (e.g., `320x692` on `390x844` iPhone) so the live arena covers 100% of the screen with zero black dock.
  */
@@ -127,7 +130,7 @@ export function computeAdaptiveViewport(
     const rawW = LANDSCAPE_BASE_HEIGHT * wideRatio;
     logicalWidth = Math.abs(rawW - LANDSCAPE_BASE_WIDTH) <= 2
       ? LANDSCAPE_BASE_WIDTH
-      : clamp(roundEven(rawW), 480, 800);
+      : clamp(roundEven(rawW), LANDSCAPE_MIN_WIDTH, LANDSCAPE_MAX_WIDTH);
   }
 
   const fitX = Math.floor((cssWidth * dpr) / logicalWidth);

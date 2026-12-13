@@ -14,7 +14,7 @@ import {
   type TouchThumbstickState,
 } from '../contracts/index.ts';
 
-export type MenuNavAction = 'left' | 'right' | 'up' | 'down' | 'confirm' | 'cancel' | 'slot1' | 'slot2' | 'slot3';
+export type MenuNavAction = 'left' | 'right' | 'up' | 'down' | 'confirm' | 'cancel' | 'reroll' | 'slot1' | 'slot2' | 'slot3';
 
 export interface InputCallbacks {
   readonly isGameplayActive: () => boolean;
@@ -68,6 +68,7 @@ export function createInputManager(
   // Edge tracking for gamepad menu buttons/axes
   let prevPadConfirm = false;
   let prevPadCancel = false;
+  let prevPadReroll = false;
   let prevPadStart = false;
   let prevPadAnyButton = false;
   let prevPadDirX = 0;
@@ -253,6 +254,8 @@ export function createInputManager(
         callbacks.onMenuNav('down');
       } else if ((INPUT_CONTRACT.keyboard.confirm as readonly string[]).includes(event.code)) {
         callbacks.onMenuNav('confirm');
+      } else if (event.code === 'KeyR') {
+        callbacks.onMenuNav('reroll');
       } else if (event.code === 'Digit1') {
         callbacks.onMenuNav('slot1');
       } else if (event.code === 'Digit2') {
@@ -489,6 +492,7 @@ export function createInputManager(
       resetGamepadCalibration();
       prevPadConfirm = false;
       prevPadCancel = false;
+      prevPadReroll = false;
       prevPadStart = false;
       prevPadAnyButton = false;
       prevPadDirX = 0;
@@ -508,6 +512,7 @@ export function createInputManager(
     const startDown = Boolean(primary.buttons[9]?.pressed);
     const confirmDown = Boolean(primary.buttons[0]?.pressed);
     const cancelDown = Boolean(primary.buttons[1]?.pressed);
+    const rerollDown = Boolean(primary.buttons[2]?.pressed);
     const anyDown = primary.buttons.some((button) => button.pressed);
     if (anyDown && !prevPadAnyButton) {
       callbacks.onFirstGesture();
@@ -540,11 +545,15 @@ export function createInputManager(
       if (cancelDown && !prevPadCancel) {
         callbacks.onMenuNav('cancel');
       }
+      if (rerollDown && !prevPadReroll) {
+        callbacks.onMenuNav('reroll');
+      }
     }
 
     prevPadStart = startDown;
     prevPadConfirm = confirmDown;
     prevPadCancel = cancelDown;
+    prevPadReroll = rerollDown;
     prevPadDirX = dirX;
     prevPadDirY = dirY;
 

@@ -3,11 +3,12 @@ import { describe, it } from 'node:test';
 import {
   LANDSCAPE_BASE_HEIGHT,
   LANDSCAPE_BASE_WIDTH,
+  LANDSCAPE_MAX_WIDTH,
   PORTRAIT_BASE_WIDTH,
   computeAdaptiveViewport,
 } from './viewport.ts';
 import { layoutDamageNumbers, quantizeToBackingGrid } from './renderer.ts';
-import type { DamageNumberEntity } from '../sim/index.ts';
+import { computeOffscreenSpawnPoint, type DamageNumberEntity } from '../sim/index.ts';
 
 const DESKTOPS = [[800, 450], [1280, 720], [1920, 800], [1920, 1080], [2560, 1080], [3440, 1440], [3840, 2160], [5120, 1440]] as const;
 const TOUCH_SCREENS = [[320, 568], [360, 740], [390, 844], [844, 390], [568, 320], [1200, 800], [1920, 1200]] as const;
@@ -81,8 +82,40 @@ describe('Adaptive full-bleed 1x pixel viewport math', () => {
     const wide = computeAdaptiveViewport(1680, 720, 1);
     assert.equal(wide.isPortrait, false);
     assert.equal(wide.logicalHeight, 360);
-    assert.equal(wide.logicalWidth, 800);
+    assert.equal(wide.logicalWidth, 840);
     assert.equal(wide.backingScale, 2);
+  });
+
+  it('seals Backlog #1: ultrawide (1920x800, 21:9, 32:9) preserves exact 1x square pixels (0% aspect distortion) & off-screen spawns', () => {
+    const ultrawides = [
+      [1920, 800, 864],
+      [2560, 1080, 854],
+      [3440, 1440, 860],
+      [5120, 1440, 1280],
+    ] as const;
+    for (const [cssW, cssH, expectedW] of ultrawides) {
+      const vp = computeAdaptiveViewport(cssW, cssH, 1);
+      assert.equal(vp.isPortrait, false);
+      assert.equal(vp.logicalHeight, LANDSCAPE_BASE_HEIGHT);
+      assert.equal(vp.logicalWidth, expectedW);
+      assert.ok(vp.logicalWidth <= LANDSCAPE_MAX_WIDTH);
+      const cssAspect = cssW / cssH;
+      const logicalAspect = vp.logicalWidth / vp.logicalHeight;
+      const distortionPct = (Math.abs(cssAspect - logicalAspect) / cssAspect) * 100;
+      assert.ok(distortionPct < 0.25, `${cssW}x${cssH} distortion ${distortionPct.toFixed(3)}% must be ~0%`);
+
+      // Off-screen spawns must land strictly outside the wider active viewport
+      const mockState = {
+        player: { x: 0, y: 0 },
+        viewWidth: vp.logicalWidth,
+        viewHeight: vp.logicalHeight,
+      } as unknown as Parameters<typeof computeOffscreenSpawnPoint>[0];
+      for (let s = 0; s < 16; s += 1) {
+        const pt = computeOffscreenSpawnPoint(mockState, (s / 16) * Math.PI * 2, 12);
+        const outOfBounds: boolean = Math.abs(pt.x) >= vp.logicalWidth * 0.5 || Math.abs(pt.y) >= vp.logicalHeight * 0.5;
+        assert.equal(outOfBounds, true, `${cssW}x${cssH} spawn (${pt.x}, ${pt.y}) landed inside active viewport`);
+      }
+    }
   });
 
   it('resolves 390x844 iPhone portrait to full-bleed square-pixel ~320x692 with zero dock void', () => {
@@ -163,5 +196,47 @@ describe('Adaptive full-bleed 1x pixel viewport math', () => {
     const frost = placed.find((p) => p.text === 'FROST')!;
     const num45 = placed.find((p) => p.text === '45')!;
     assert.ok(frost.y + frost.height <= num45.y, 'FROST status label must sit above numeral 45');
+  });
+
+  it('spring-pops crit and multi-kill callouts at integer 2x scale clamped strictly inside viewport margins', () => {
+    const entries: DamageNumberEntity[] = [
+      {
+        id: 10,
+        entityId: -1,
+        isStatus: true,
+        prevX: 5,
+        prevY: 120,
+        x: 5,
+        y: 120,
+        vx: 0,
+        vy: 0,
+        text: 'x12!',
+        tier: 'crit',
+        ageSec: 0.08,
+        lifetimeSec: 0.9,
+      },
+      {
+        id: 11,
+        entityId: 4,
+        isStatus: false,
+        prevX: 638,
+        prevY: 160,
+        x: 638,
+        y: 160,
+        vx: 0,
+        vy: 0,
+        text: '142!',
+        tier: 'crit',
+        ageSec: 0.06,
+        lifetimeSec: 0.8,
+      },
+    ];
+    const placed = layoutDamageNumbers(entries, 1, 0, 0, 48, 640, 360, 0);
+    assert.equal(placed.length, 2);
+    for (const item of placed) {
+      assert.equal(item.scale, 2, `${item.text} must pop at integer scale 2`);
+      assert.ok(item.x >= 8 && item.x + item.width <= 640 - 8, `${item.text} escaped horizontal margins`);
+      assert.ok(item.y >= 48 && item.y <= 360 - 14, `${item.text} escaped vertical margins`);
+    }
   });
 });

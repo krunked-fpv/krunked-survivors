@@ -7,7 +7,15 @@ import { Pcm } from './dsp.ts';
 import type { DrumId } from './songs.ts';
 import { midiToHz, noteToMidi } from './theory.ts';
 
-export type UiAudioCue = 'ui_hover' | 'ui_select' | 'ui_back' | 'gameover' | 'victory';
+export type UiAudioCue =
+  | 'ui_hover'
+  | 'ui_select'
+  | 'ui_back'
+  | 'ui_armory_buy'
+  | 'ui_armory_refund'
+  | 'ui_reroll'
+  | 'gameover'
+  | 'victory';
 export type SfxId = SimAudioCue | UiAudioCue;
 
 export interface SfxSpec {
@@ -411,24 +419,30 @@ export const SFX_BANK: Readonly<Record<SfxId, SfxSpec>> = {
     },
   },
   pickup_magnet: {
-    seconds: 0.85, gain: 0.32, cooldownSec: 0.3, priority: 3, tuned: true,
+    seconds: 0.9, gain: 0.32, cooldownSec: 0.3, priority: 3, tuned: true,
     build: (p) => {
-      p.tone({ dur: 0.5, wave: 'warm', hz: 220, hzEnd: 1760, detune: 18, gain: 0.5, attack: 0.05, tau: 0.35, vibrato: [11, 40], filter: 'lp', cutoff: 1400, cutoffEnd: 4200 });
-      p.noise({ dur: 0.5, gain: 0.2, attack: 0.42, filter: 'bp', cutoff: 600, cutoffEnd: 4200, q: 1.5 });
-      sparkle(p, 0.4, 'D6 F6 A6 D7', 0.045, 0.4);
-      p.echo(0.07, 0.35, 0.3);
+      p.tone({ at: 0.002, dur: 0.54, wave: 'warm', hz: 220, hzEnd: 1760, detune: 16, gain: 0.52, attack: 0.03, tau: 0.34, vibrato: [11, 36], filter: 'lp', cutoff: 1400, cutoffEnd: 4000 });
+      p.noise({ at: 0.004, dur: 0.52, gain: 0.22, attack: 0.36, filter: 'bp', cutoff: 620, cutoffEnd: 3800, q: 1.4 });
+      (['D5', 'F5', 'A5', 'D6', 'F6'] as const).forEach((note, i) => {
+        const at = 0.012 + i * (0.088 - i * 0.009);
+        warmChime(p, at, note, 0.36 + i * 0.05, 0.055);
+      });
+      sparkle(p, 0.42, 'D6 F6 A6 D7', 0.045, 0.36);
+      p.echo(0.07, 0.32, 0.26);
     },
   },
   pickup_stopwatch: {
-    seconds: 1, gain: 0.3, cooldownSec: 0.3, priority: 3, tuned: true,
+    seconds: 1.05, gain: 0.3, cooldownSec: 0.3, priority: 3, tuned: true,
     build: (p) => {
-      [0, 0.09, 0.18].forEach((at, i) => {
-        p.noise({ at, dur: 0.03, gain: 0.6, attack: 0.0008, tau: 0.005, filter: 'bp', cutoff: i % 2 ? 2100 : 2900, q: 3 });
-        p.tone({ at, dur: 0.04, hz: i % 2 ? 900 : 1200, gain: 0.35, tau: 0.01 });
+      [0.002, 0.09, 0.18].forEach((at, i) => {
+        p.noise({ at, dur: 0.03, gain: 0.58, attack: 0.0008, tau: 0.005, filter: 'bp', cutoff: i % 2 ? 2100 : 2900, q: 3 });
+        p.tone({ at, dur: 0.042, hz: i % 2 ? 900 : 1200, gain: 0.36, tau: 0.01 });
       });
-      sparkle(p, 0.26, 'D7 A6 F6 D6 A5', 0.06, 0.36);
-      p.tone({ at: 0.26, dur: 0.6, wave: 'warm', hz: 440, hzEnd: 147, gain: 0.35, tau: 0.22 });
-      p.echo(0.08, 0.4, 0.35);
+      (['A6', 'F6', 'D6', 'A5'] as const).forEach((note, i) => {
+        warmChime(p, 0.24 + i * 0.068, note, 0.42 - i * 0.04, 0.13);
+      });
+      p.tone({ at: 0.24, dur: 0.62, wave: 'warm', hz: 440, hzEnd: 147, gain: 0.38, tau: 0.22, filter: 'lp', cutoff: 2000, cutoffEnd: 600 });
+      p.echo(0.08, 0.36, 0.3);
     },
   },
   pickup_rosary: {
@@ -452,6 +466,35 @@ export const SFX_BANK: Readonly<Record<SfxId, SfxSpec>> = {
         warmChime(p, 0.01 + i * 0.052, note, 0.44 - i * 0.04, 0.15 + i * 0.018);
       });
       p.echo(0.11, 0.3, 0.25);
+    },
+  },
+  // Casino brass + golden coin shimmer when Gold Fever ignites
+  gold_fever: {
+    seconds: 1.05, gain: 0.3, cooldownSec: 0.45, priority: 3, tuned: true,
+    build: (p) => {
+      p.tone({ at: 0.002, dur: 0.46, wave: 'brass', hz: hz('D4'), detune: 8, gain: 0.56, attack: 0.006, tau: 0.15, filter: 'lp', cutoff: 2600, cutoffEnd: 900 });
+      p.tone({ at: 0.005, dur: 0.42, wave: 'warm', hz: hz('A4'), detune: -7, gain: 0.42, attack: 0.008, tau: 0.14, filter: 'lp', cutoff: 2400, cutoffEnd: 1000 });
+      (['D5', 'F#5', 'A5', 'D6', 'F#6'] as const).forEach((note, i) => {
+        const at = 0.004 + i * 0.054;
+        coinPing(p, at, note, 0.54 - i * 0.04);
+        warmChime(p, at + 0.012, note, 0.32, 0.09);
+      });
+      p.chord(0.24, 0.52, midis('D5 F#5 A5'), 0.46, 2600);
+      p.echo(0.095, 0.28, 0.24);
+    },
+  },
+  // Cathedral bronze bell toll + rising golden defiance chord on Death Defiance Revival
+  revival: {
+    seconds: 1.65, gain: 0.42, cooldownSec: 0.8, priority: 4, tuned: true,
+    build: (p) => {
+      p.tone({ at: 0.003, dur: 0.68, hz: 146.8, hzEnd: 58, glide: 0.2, gain: 0.92, attack: 0.003, tau: 0.18 });
+      p.bell(0.005, hz('D4'), 0.62, 0.28);
+      metal(p, 0.006, 440, 0.4, 0.1);
+      p.chord(0.14, 0.96, midis('D4 A4 D5 F#5 A5'), 0.84, 3000);
+      (['D5', 'F#5', 'A5', 'D6'] as const).forEach((note, i) => {
+        warmChime(p, 0.18 + i * 0.068, note, 0.44 - i * 0.04, 0.16);
+      });
+      p.echo(0.11, 0.3, 0.24);
     },
   },
 
@@ -589,6 +632,35 @@ export const SFX_BANK: Readonly<Record<SfxId, SfxSpec>> = {
     build: (p) => {
       p.tone({ dur: 0.07, wave: 'warm', hz: hz('A4'), gain: 0.8, tau: 0.022 });
       p.tone({ at: 0.05, dur: 0.12, wave: 'warm', hz: hz('D4'), gain: 0.9, tau: 0.03 });
+    },
+  },
+  ui_armory_buy: {
+    seconds: 0.4, gain: 0.26, cooldownSec: 0.06, priority: 3,
+    build: (p) => {
+      metal(p, 0.002, 740, 0.36, 0.028);
+      p.tone({ at: 0.003, dur: 0.14, wave: 'warm', hz: hz('A4'), gain: 0.48, tau: 0.038 });
+      coinPing(p, 0.004, 'A5', 0.62);
+      coinPing(p, 0.064, 'E6', 0.82);
+    },
+  },
+  ui_armory_refund: {
+    seconds: 0.56, gain: 0.26, cooldownSec: 0.1, priority: 3,
+    build: (p) => {
+      p.tone({ at: 0.002, dur: 0.15, wave: 'warm', hz: hz('F5'), hzEnd: hz('D5'), glide: 0.08, gain: 0.52, tau: 0.04 });
+      metal(p, 0.014, 580, 0.26, 0.03);
+      (['D6', 'B5', 'A5', 'F#5'] as const).forEach((note, i) => {
+        coinPing(p, 0.005 + i * 0.062, note, 0.6 - i * 0.06);
+      });
+    },
+  },
+  ui_reroll: {
+    seconds: 0.36, gain: 0.24, cooldownSec: 0.08, priority: 3,
+    build: (p) => {
+      [0.002, 0.038, 0.074].forEach((at, i) => {
+        p.noise({ at, dur: 0.042, gain: 0.62 - i * 0.1, attack: 0.001, tau: 0.012, filter: 'bp', cutoff: 1400 + i * 380, q: 1.3 });
+      });
+      warmChime(p, 0.008, 'E5', 0.48, 0.045);
+      warmChime(p, 0.094, 'B5', 0.64, 0.062);
     },
   },
 };

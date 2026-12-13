@@ -120,3 +120,6 @@ auth.json
 # OS artifacts
 .DS_Store
 Thumbs.db
+
+# Windows headless Chromium DNS / crashpad logs
+debug.log

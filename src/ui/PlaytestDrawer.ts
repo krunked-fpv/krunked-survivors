@@ -18,6 +18,7 @@ export interface PlaytestTelemetry {
 
 export interface PlaytestDrawerCallbacks {
   readonly onCommand: (cmd: PlaytestCommand) => void;
+  readonly onAddMetaGold?: (amount: number) => void;
   readonly onCycleFpsCap: () => void;
   readonly onToggleMute: () => void;
   readonly onClose: () => void;
@@ -78,6 +79,11 @@ export function createPlaytestDrawer(
     <div class="pt-section">
       <button type="button" class="pt-btn pt-accent" data-action="max-pair">MAX WEAPON + PAIR RELIC</button>
       <button type="button" class="pt-btn pt-accent" data-action="evo-chest">SPAWN EVOLUTION CHEST</button>
+    </div>
+    <div class="pt-label">LOOT & ARMORY</div>
+    <div class="pt-row-2">
+      <button type="button" class="pt-btn pt-accent" data-action="add-meta-gold">+2500 GOLD</button>
+      <button type="button" class="pt-btn pt-accent" data-action="vacuum-fever">VACUUM / FEVER</button>
     </div>
     <div class="pt-label">SPAWN CHEST</div>
     <div class="pt-row-3">
@@ -149,6 +155,15 @@ export function createPlaytestDrawer(
       callbacks.onCommand({ type: 'max_weapon_and_relic' });
     } else if (action === 'evo-chest') {
       callbacks.onCommand({ type: 'spawn_evolution_chest', count: 3 });
+    } else if (action === 'add-meta-gold') {
+      // Exactly one destination: the host routes it to live run gold (banked once at run end) or straight into the vault.
+      if (callbacks.onAddMetaGold) {
+        callbacks.onAddMetaGold(2500);
+      } else {
+        callbacks.onCommand({ type: 'add_gold', amount: 2500 });
+      }
+    } else if (action === 'vacuum-fever') {
+      callbacks.onCommand({ type: 'trigger_vacuum_fever' });
     } else if (action === 'chest') {
       const countNum = Number(target.dataset['count']);
       const count: ChestItemCount = countNum === 5 ? 5 : countNum === 3 ? 3 : 1;

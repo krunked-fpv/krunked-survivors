@@ -74,6 +74,8 @@ export type SimAudioCue =
   | 'pickup_stopwatch'
   | 'pickup_rosary'
   | 'shrine_activate'
+  | 'gold_fever'
+  | 'revival'
   | 'boss'
   | 'boss_kill';
 
@@ -127,6 +129,15 @@ export interface PlayerState extends InterpolatedTransform {
   shrinePickupRadiusBonus: number;
   shrineMaxHpBonus: number;
   shrineMoveSpeedBonus: number;
+  metaMightBonus: number;
+  metaMaxHpBonus: number;
+  metaArmor: number;
+  metaMoveSpeedBonus: number;
+  metaCooldownDelta: number;
+  metaPickupRadiusBonus: number;
+  rerollsLeft: number;
+  revivalsLeft: number;
+  revivalsUsed: number;
   critChanceBonus: number;
   xpGainMul: number;
   goldGainMul: number;
@@ -433,6 +444,7 @@ export interface WaveTrackerState {
   scheduledEvents: ScheduledSwarmEvent[];
   periodicRingTimerSec: number;
   globalFreezeSec: number;
+  freezeClockSec: number;
   directorPhase: WaveDirectorPhase;
   directorPhaseTimerSec: number;
   directorPhaseDurationSec: number;
@@ -474,8 +486,15 @@ export interface SimState {
   godMode: boolean;
   screenShakeSec: number;
   screenShakeMag: number;
+  camKickX: number;
+  camKickY: number;
+  hurtVignetteSec: number;
+  revivalFlashSec: number;
   screenFlashSec: number;
   screenFlashColor: string;
+  goldFeverSec: number;
+  goldFeverDurationSec: number;
+  goldFeverCoinsEarned: number;
   weaponStats: Partial<Record<WeaponId, WeaponRunStats>>;
   /** Rosary purges, kept apart from the weapons so the run summary adds up to `kills`. */
   rosaryStats: WeaponRunStats;
@@ -494,6 +513,8 @@ export interface SimState {
   shrines: RunicShrineEntity[];
   damageNumbers: DamageNumberEntity[];
   particles: VfxParticleEntity[];
+  /** Dedicated cosmetic juice particles (death pops, pickup sparkles, fever/revival/vacuum rings) isolated from gameplay particle cap. */
+  juiceParticles: VfxParticleEntity[];
   perkOffers: PerkOffer[];
   shrineOffers: ShrineBlessingOffer[];
   chestReveal: ChestRevealState | null;
@@ -502,6 +523,9 @@ export interface SimState {
   audioCues: SimAudioCue[];
   /** Ticks of the latest weapon kills not yet spent on a `multi_kill` cue (audio only, outside the state hash). */
   recentKillTicks: number[];
+  /** Rolling multi-kill callout streak counter & decay timer (cosmetic, outside the state hash). */
+  multiKillStreak: number;
+  multiKillStreakTimerSec: number;
   lastStateHash: string;
   mergedGemEvents: number;
 }
@@ -519,4 +543,7 @@ export type PlaytestCommand =
   | { readonly type: 'max_weapon_and_relic'; readonly weaponId?: WeaponId }
   | { readonly type: 'spawn_evolution_chest'; readonly count?: ChestItemCount }
   | { readonly type: 'spawn_runic_shrine' }
-  | { readonly type: 'trigger_spike_wave'; readonly kind?: SpikeWaveEventKind };
+  | { readonly type: 'trigger_spike_wave'; readonly kind?: SpikeWaveEventKind }
+  | { readonly type: 'add_gold'; readonly amount: number }
+  | { readonly type: 'trigger_vacuum_fever' }
+  | { readonly type: 'trigger_freeze_clock' };

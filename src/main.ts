@@ -18,19 +18,31 @@ import {
   applyPerkChoice,
   applyPlaytestCommand,
   applyShrineBlessingChoice,
+  bankCompletedRun,
   createInitialState,
   createSeededRng,
   dismissChestReveal,
+  grantMetaGold,
   grantPassiveToPlayer,
   grantWeaponToPlayer,
+  loadMetaVault,
   openChestReveal,
+  purchaseArmoryUpgrade,
+  refundAllArmoryUpgrades,
+  readLatestMetaVault,
+  rerollPerkOffers,
+  commitMetaVault,
+  META_VAULT_STORAGE_KEY,
   setSimViewport,
   setTitleBiome,
   startRun,
   stepSim,
+  type ArmoryUpgradeId,
   type BiomeId,
   type GameMode,
   type HeroId,
+  type MetaVault,
+  type MetaVaultStorage,
   type PlaytestCommand,
   type SimState,
   type SpikeWaveEventKind,
@@ -40,6 +52,7 @@ import { createAudioControlRow } from './ui/audioControls.ts';
 import { createOverlayController } from './ui/overlays.ts';
 import { createPlaytestDrawer } from './ui/PlaytestDrawer.ts';
 import { installPixelTypeface } from './ui/pixelTypeface.ts';
+import { buildQaFullState, type QaButtonSnapshot, type QaFullStateSnapshot } from './ui/qaState.ts';
 import { installChrome } from './ui/uiChrome.ts';
 
 installPixelTypeface();
@@ -72,6 +85,72 @@ let atlas: LoadedAtlas = createEmptyLoadedAtlas();
 let rng = createSeededRng(20261210);
 let state: SimState = createInitialState('lantern_knight', rng.seed, 'ashwood_courtyard');
 let viewport: AdaptiveViewportMetrics = computeAdaptiveViewport(window.innerWidth || 1280, window.innerHeight || 720, window.devicePixelRatio || 1);
+
+function resolveMetaStorage(): MetaVaultStorage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+const metaStorage = resolveMetaStorage();
+let metaVault: MetaVault = loadMetaVault(metaStorage);
+let runBanked = false;
+
+/** Re-reads the latest persisted vault (another tab may have banked or spent Gold since boot). */
+function refreshMetaVault(): MetaVault {
+  metaVault = readLatestMetaVault(metaStorage, metaVault);
+  return metaVault;
+}
+
+/** Applies a vault delta on top of the latest persisted vault so concurrent tabs never overwrite each other. */
+function commitMeta(mutate: (latest: MetaVault) => MetaVault): MetaVault {
+  metaVault = commitMetaVault(metaStorage, metaVault, mutate);
+  return metaVault;
+}
+
+window.addEventListener('storage', (event) => {
+  if (event.key === null || event.key === META_VAULT_STORAGE_KEY) {
+    refreshMetaVault();
+    overlays.sync(state, atlas);
+  }
+});
+
+function bankCompletedRunIfNeeded(): void {
+  if (runBanked || (state.mode !== 'gameover' && state.mode !== 'victory')) {
+    return;
+  }
+  runBanked = true;
+  const summary = {
+    goldEarned: state.gold,
+    elapsedSec: state.elapsedSec,
+    kills: state.kills,
+    biomeId: state.biomeId,
+    victory: state.mode === 'victory',
+  } as const;
+  commitMeta((latest) => bankCompletedRun(latest, summary));
+}
+
+function buyArmoryUpgradeLatest(upgradeId: ArmoryUpgradeId): boolean {
+  let purchased = false;
+  commitMeta((latest) => {
+    const res = purchaseArmoryUpgrade(latest, upgradeId);
+    purchased = res.purchased;
+    return res.vault;
+  });
+  return purchased;
+}
+
+function refundArmoryLatest(): number {
+  let refundedGold = 0;
+  commitMeta((latest) => {
+    const res = refundAllArmoryUpgrades(latest);
+    refundedGold = res.refundedGold;
+    return res.vault;
+  });
+  return refundedGold;
+}
 let fpsCapIndex = FPS_CAP_LIST.indexOf(DISPLAY_CONTRACT.defaultFpsCap);
 if (fpsCapIndex < 0) fpsCapIndex = 1;
 
@@ -219,7 +298,9 @@ function launchHeroRun(heroId: HeroId, biomeId?: BiomeId, seed?: number): void {
   const chosenBiome = biomeId ?? overlays.getSelectedBiome();
   const nextSeed = seed ?? ((state.seed + 7919) >>> 0);
   rng = createSeededRng(nextSeed);
-  state = startRun(heroId, rng, chosenBiome, viewport.logicalWidth, viewport.logicalHeight);
+  runBanked = false;
+  overlays.setArmoryOpen(false);
+  state = startRun(heroId, rng, chosenBiome, viewport.logicalWidth, viewport.logicalHeight, refreshMetaVault().ranks);
   overlays.setSelectedHero(heroId);
   overlays.setSelectedBiome(chosenBiome);
   accumulatorSec = 0;
@@ -229,6 +310,11 @@ function launchHeroRun(heroId: HeroId, biomeId?: BiomeId, seed?: number): void {
 }
 
 function togglePause(): void {
+  if (overlays.isArmoryOpen()) {
+    overlays.setArmoryOpen(false);
+    audio.playSfx('ui_back');
+    return;
+  }
   if (state.mode === 'playing') {
     state.mode = 'paused';
     syncHudActionButtons();
@@ -255,6 +341,20 @@ const drawer = createPlaytestDrawer(document.body, {
     if (cmd.type === 'switch_biome') {
       overlays.setSelectedBiome(cmd.biomeId);
     }
+    bankCompletedRunIfNeeded();
+    syncHudActionButtons();
+    overlays.sync(state, atlas);
+    pushDrawerTelemetry();
+  },
+  onAddMetaGold(amount: number) {
+    const inLiveRun = !runBanked && state.mode !== 'title' && state.mode !== 'gameover' && state.mode !== 'victory';
+    if (inLiveRun) {
+      // Live run: credit run gold only; it is banked exactly once when the run ends.
+      withCues(() => applyPlaytestCommand(state, { type: 'add_gold', amount }, rng));
+    } else {
+      commitMeta((latest) => grantMetaGold(latest, amount));
+    }
+    audio.playSfx('ui_armory_buy');
     syncHudActionButtons();
     overlays.sync(state, atlas);
     pushDrawerTelemetry();
@@ -291,6 +391,14 @@ const overlays = createOverlayController(document.body, {
       overlays.sync(state, atlas);
     }
   },
+  onRerollPerks() {
+    const ok = rerollPerkOffers(state, rng);
+    if (ok) {
+      audio.playSfx('ui_reroll');
+      overlays.sync(state, atlas);
+    }
+    return ok;
+  },
   onChooseShrineBlessing(index) {
     if (withCues(() => applyShrineBlessingChoice(state, index, rng))) {
       inputManager.restoreAfterInterrupt();
@@ -317,13 +425,30 @@ const overlays = createOverlayController(document.body, {
     }
   },
   onReturnTitle() {
-    state = createInitialState(overlays.getSelectedHero(), rng.seed, overlays.getSelectedBiome());
+    overlays.setArmoryOpen(false);
+    runBanked = false;
+    state = createInitialState(overlays.getSelectedHero(), rng.seed, overlays.getSelectedBiome(), refreshMetaVault().ranks);
     resizeCanvas();
     overlays.sync(state, atlas);
   },
   onOpenDrawer() {
     drawer.setOpen(true);
     pushDrawerTelemetry();
+  },
+  getMetaVault: () => metaVault,
+  onBuyArmoryUpgrade(upgradeId: ArmoryUpgradeId) {
+    if (buyArmoryUpgradeLatest(upgradeId)) {
+      audio.playSfx('ui_armory_buy');
+      return true;
+    }
+    return false;
+  },
+  onRefundArmory() {
+    if (refundArmoryLatest() > 0) {
+      audio.playSfx('ui_armory_refund');
+      return true;
+    }
+    return false;
   },
   audioControls: pauseAudioRow.element,
 });
@@ -352,7 +477,9 @@ const inputManager = createInputManager(viewportEl, canvasElement, {
   },
   onMenuNav: (action) => {
     const moved = action === 'left' || action === 'right' || action === 'up' || action === 'down';
-    audio.playSfx(moved ? 'ui_hover' : action === 'cancel' ? 'ui_back' : 'ui_select');
+    if (action !== 'reroll') {
+      audio.playSfx(moved ? 'ui_hover' : action === 'cancel' ? 'ui_back' : 'ui_select');
+    }
     overlays.handleNav(action, state);
     syncHudActionButtons();
     overlays.sync(state, atlas);
@@ -413,7 +540,12 @@ document.addEventListener(
 document.addEventListener(
   'click',
   (event) => {
-    if (buttonUnder(event.target)) audio.playSfx('ui_select');
+    const btn = buttonUnder(event.target);
+    if (!btn) return;
+    if (btn.classList.contains('armory-card') || btn.id === 'btn-armory-refund' || btn.id === 'btn-reroll-perks') {
+      return;
+    }
+    audio.playSfx('ui_select');
   },
   { capture: true, passive: true },
 );
@@ -460,6 +592,7 @@ function pollInputNow(): InputSnapshot {
 function stepFixed(dtSec: number, countForTelemetry = true, prePolled?: InputSnapshot): void {
   const input = prePolled ?? pollInputNow();
   stepSim(state, input, dtSec, rng);
+  bankCompletedRunIfNeeded();
   if (state.audioCues.length > 0) {
     audio.playCues(state.audioCues);
   }
@@ -633,6 +766,12 @@ interface KrunkedDebugBridge {
   setVirtualTouch: (active: boolean, ox: number, oy: number, cx: number, cy: number) => void;
   grantWeapon: (weaponId: WeaponId, level?: number) => void;
   grantPassive: (passiveId: PassiveId, level?: number) => void;
+  openArmory: (open: boolean) => void;
+  getMetaVault: () => MetaVault;
+  grantMetaGold: (amount: number) => MetaVault;
+  buyArmoryUpgrade: (upgradeId: ArmoryUpgradeId) => boolean;
+  refundArmory: () => number;
+  rerollPerks: () => boolean;
 }
 
 const debugBridge: KrunkedDebugBridge = {
@@ -864,7 +1003,81 @@ const debugBridge: KrunkedDebugBridge = {
   grantPassive(passiveId, level = 1) {
     grantPassiveToPlayer(state, passiveId, level);
   },
+  openArmory(open) {
+    if (open) refreshMetaVault();
+    overlays.setArmoryOpen(open);
+    overlays.sync(state, atlas);
+  },
+  getMetaVault() {
+    return refreshMetaVault();
+  },
+  grantMetaGold(amount) {
+    commitMeta((latest) => grantMetaGold(latest, amount));
+    overlays.sync(state, atlas);
+    return metaVault;
+  },
+  buyArmoryUpgrade(upgradeId) {
+    const purchased = buyArmoryUpgradeLatest(upgradeId);
+    if (purchased) overlays.sync(state, atlas);
+    return purchased;
+  },
+  refundArmory() {
+    const refundedGold = refundArmoryLatest();
+    if (refundedGold > 0) overlays.sync(state, atlas);
+    return refundedGold;
+  },
+  rerollPerks() {
+    const ok = rerollPerkOffers(state, rng);
+    if (ok) {
+      overlays.sync(state, atlas);
+    }
+    return ok;
+  },
 };
+
+function selectorForButton(btn: HTMLButtonElement): string {
+  if (btn.id) return `#${btn.id}`;
+  const upgradeId = btn.dataset['upgradeId'];
+  if (upgradeId) return `button[data-upgrade-id="${upgradeId}"]`;
+  const perkIndex = btn.dataset['perkIndex'];
+  if (perkIndex !== undefined) return `button[data-perk-index="${perkIndex}"]`;
+  const shrineIndex = btn.dataset['shrineIndex'];
+  if (shrineIndex !== undefined) return `button[data-shrine-index="${shrineIndex}"]`;
+  const heroId = btn.dataset['heroId'];
+  if (heroId) return `button[data-hero-id="${heroId}"]`;
+  const biomeId = btn.dataset['biomeId'];
+  if (biomeId) return `button[data-biome-id="${biomeId}"]`;
+  const act = btn.dataset['act'];
+  if (act) return `button[data-act="${act}"]`;
+  const action = btn.dataset['action'];
+  if (action) return `button[data-action="${action}"]`;
+  return 'button';
+}
+
+function collectInteractiveButtons(): QaButtonSnapshot[] {
+  const buttons: QaButtonSnapshot[] = [];
+  const candidates = document.querySelectorAll<HTMLButtonElement>(
+    '#ui-overlay-layer.is-visible button, #hud-top-actions.is-visible button, #playtest-drawer:not([hidden]) button',
+  );
+  for (let i = 0; i < candidates.length; i += 1) {
+    const btn = candidates[i]!;
+    if (btn.disabled || btn.closest('[hidden]') || btn.closest('[aria-hidden="true"]')) {
+      continue;
+    }
+    const style = window.getComputedStyle(btn);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') {
+      continue;
+    }
+    const rect = btn.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      continue;
+    }
+    const rawLabel = (btn.getAttribute('aria-label') || btn.textContent || btn.dataset['act'] || btn.id || '').trim();
+    const label = rawLabel.replace(/\s+/g, ' ');
+    buttons.push({ selector: selectorForButton(btn), label });
+  }
+  return buttons;
+}
 
 interface KrunkedQaTelemetrySnapshot {
   readonly hp: number;
@@ -881,10 +1094,16 @@ interface KrunkedQaTelemetrySnapshot {
   readonly fps: number;
   readonly state: GameMode;
   readonly consoleErrors: number;
+  readonly getState: () => Readonly<QaFullStateSnapshot>;
+}
+
+function getQaFullState(): Readonly<QaFullStateSnapshot> {
+  const screen = overlays.isArmoryOpen() ? 'armory' : state.mode;
+  return buildQaFullState(state, screen, collectInteractiveButtons());
 }
 
 function getQaTelemetrySnapshot(): Readonly<KrunkedQaTelemetrySnapshot> {
-  return Object.freeze({
+  const snap = {
     hp: state.player.hp,
     maxHp: state.player.maxHp,
     level: state.player.level,
@@ -899,7 +1118,14 @@ function getQaTelemetrySnapshot(): Readonly<KrunkedQaTelemetrySnapshot> {
     fps: Math.round(measuredRenderFps),
     state: state.mode,
     consoleErrors: consoleErrorCount,
+  } as KrunkedQaTelemetrySnapshot;
+  Object.defineProperty(snap, 'getState', {
+    value: getQaFullState,
+    enumerable: false,
+    writable: false,
+    configurable: false,
   });
+  return Object.freeze(snap);
 }
 
 (window as Window & { __KRUNKED_DEBUG__?: KrunkedDebugBridge }).__KRUNKED_DEBUG__ = debugBridge;

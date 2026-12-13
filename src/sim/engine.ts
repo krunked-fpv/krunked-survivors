@@ -37,6 +37,7 @@ import {
   type BiomeId,
 } from './biomes.ts';
 import { getHeroById, type HeroId } from './heroes.ts';
+import { computeMetaBonuses, type ArmoryUpgradeId } from './meta.ts';
 import { createSeededRng, hashCoords2D } from './rng.ts';
 import {
   SHRINE_AMBUSH_BASE_PACK,
@@ -84,6 +85,7 @@ import type {
   SimAudioCue,
   SimState,
   SpikeWaveEventKind,
+  VfxParticleEntity,
   WeaponRunStats,
   WeaponSlotState,
   WorldPropEntity,
@@ -94,6 +96,7 @@ import { stepProjectiles, stepWeapons, type WeaponCombatHooks } from './weapons.
 
 const MAX_DAMAGE_NUMBERS = 96;
 const MAX_PARTICLES = 220;
+const MAX_JUICE_PARTICLES = 180;
 const SPATIAL_CELL_PX = 28;
 const DEFAULT_VIEW_WIDTH = 640;
 const DEFAULT_VIEW_HEIGHT = 360;
@@ -160,6 +163,34 @@ export const ROSARY_BASE_DROP_CHANCE = 0.04;
 export const ROSARY_MAX_DROP_CHANCE = 0.07;
 export const ROSARY_FLASH_SEC = 0.32;
 export const ROAST_HEAL_AMOUNT = 35;
+
+/** Snappy outward anticipation recoil duration before XP gems whip inward (~110 ms, synced with JUICE_CURVES). */
+export const XP_SLINGSHOT_HOP_SEC = JUICE_CURVES.magnet.anticipationHopDurationMs / 1000;
+/** Vacuum Magnet pull floor: speed >= captureDist / 1.45 so full-map gems land well inside 2.0 s (incl. the pop). */
+export const VACUUM_PULL_BUDGET_SEC = 1.45;
+/** Non-boss Freeze Clock duration and shatter crit bonus. */
+export const FREEZE_CLOCK_DURATION_SEC = 5.5;
+export const FREEZE_CLOCK_SHATTER_CRIT_BONUS = 0.35;
+/** Gold Fever casino burst duration and pouch multiplier. */
+export const GOLD_FEVER_DURATION_SEC = 7.0;
+export const GOLD_FEVER_POUCH_MUL = 2.0;
+/** Crimson hurt vignette duration on player damage. */
+export const HURT_VIGNETTE_DURATION_SEC = 0.38;
+/** Death Defiance Revival burst parameters. */
+export const REVIVAL_INVULN_SEC = 1.8;
+export const REVIVAL_HP_RESTORE_RATIO = 0.5;
+export const REVIVAL_SHOCKWAVE_RADIUS_PX = 148;
+export const REVIVAL_FLASH_SEC = 0.42;
+/**
+ * Budgeted 2-3 fixed-tick micro hit-stop durations (never used on swarmer kills). Every request is hard-capped
+ * at HIT_STOP_MAX_MS (3 ticks @ 60 Hz) so no event can queue the legacy 65-120 ms (4-7 tick) freezes.
+ */
+export const HIT_STOP_MAX_MS = 50;
+export const HIT_STOP_ELITE_KILL_MS = 35;
+export const HIT_STOP_BOSS_KILL_MS = 50;
+export const HIT_STOP_ROSARY_MS = 45;
+export const HIT_STOP_REVIVAL_MS = 50;
+export const HIT_STOP_EVOLUTION_MS = 50;
 
 export interface WaveOnboardingScaling {
   readonly speedMul: number;
@@ -392,6 +423,138 @@ function emitKillCues(state: SimState, enemy: EnemyEntity, wasCrit: boolean): vo
     recent.length = 0;
     emitCue(state, 'multi_kill');
   }
+  state.multiKillStreak += 1;
+  state.multiKillStreakTimerSec = 0.9;
+  const streak = state.multiKillStreak;
+  if (
+    streak === 5 ||
+    streak === 8 ||
+    streak === 12 ||
+    streak === 16 ||
+    streak === 20 ||
+    (streak >= 25 && streak % 5 === 0)
+  ) {
+    pushCosmeticCallout(state, enemy.x, enemy.y - enemy.radius - 6, `x${streak}!`, 'crit', true);
+  }
+}
+
+/** Deterministic cosmetic floating callout that consumes zero gameplay PRNG draws. */
+function pushCosmeticCallout(
+  state: SimState,
+  x: number,
+  y: number,
+  text: string,
+  tier: DamageNumberTier,
+  isStatus = true,
+): void {
+  if (state.damageNumbers.length >= MAX_DAMAGE_NUMBERS) {
+    state.damageNumbers.shift();
+  }
+  const h = hashCoords2D(state.tick, state.damageNumbers.length + 1, 919);
+  const jitterX = (((h & 15) / 15) * 2 - 1) * 4;
+  const spawnX = x + jitterX;
+  const spawnY = y - (isStatus ? 18 : 10);
+  const cosmeticId = -(state.tick * 128 + state.damageNumbers.length + 1);
+  state.damageNumbers.push({
+    id: cosmeticId,
+    entityId: 0,
+    isStatus,
+    prevX: spawnX,
+    prevY: spawnY,
+    x: spawnX,
+    y: spawnY,
+    vx: (((h >>> 4) & 7) - 3.5) * 2.4,
+    vy: -44,
+    text,
+    tier,
+    ageSec: 0,
+    lifetimeSec: 0.78,
+  });
+}
+
+function pushJuiceParticle(state: SimState, particle: VfxParticleEntity): void {
+  if (state.juiceParticles.length >= MAX_JUICE_PARTICLES) {
+    state.juiceParticles.shift();
+  }
+  state.juiceParticles.push(particle);
+}
+
+/** Deterministic cosmetic 1x pixel sparkle burst that consumes zero gameplay PRNG draws and never alters `state.particles.length`. */
+function pushDeterministicSparks(
+  state: SimState,
+  x: number,
+  y: number,
+  count: number,
+  colors: readonly string[],
+  speedMin: number,
+  speedMax: number,
+  lifetimeSec: number,
+  salt: number,
+): void {
+  for (let i = 0; i < count; i += 1) {
+    const h = hashCoords2D(state.tick + i * 17, Math.round(x) ^ Math.round(y), salt + i * 31);
+    const ang = ((h & 1023) / 1024) * Math.PI * 2;
+    const frac = ((h >>> 10) & 255) / 256;
+    const spd = speedMin + frac * (speedMax - speedMin);
+    const color = colors[i % colors.length] ?? PALETTE.textPrimary;
+    pushJuiceParticle(state, {
+      prevX: x,
+      prevY: y,
+      x,
+      y,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 12,
+      size: ((h >>> 18) & 3) === 0 ? 2 : 1,
+      color,
+      prevAgeSec: 0,
+      ageSec: 0,
+      lifetimeSec: lifetimeSec * (0.75 + (((h >>> 20) & 31) / 32) * 0.45),
+      kind: 'pixel',
+      spriteKey: null,
+      maxRadius: 0,
+    });
+  }
+}
+
+/**
+ * Shared kill-accounting hook for Gold Fever: every enemy kill path (weapon hits & DoTs, Rosary wipes,
+ * Revival shockwaves, debug kill-all) routes through here so active Fever always showers bonus Gold.
+ * Deterministic (zero PRNG draws).
+ */
+function awardGoldFeverKill(state: SimState, enemy: Readonly<EnemyEntity>): void {
+  if (state.goldFeverSec <= 0) {
+    return;
+  }
+  const rawFeverCoin = enemy.category === 'boss' ? 25 : enemy.isElite ? 8 : enemy.category === 'standard' ? 3 : 2;
+  const feverCoins = Math.max(1, scaleGoldGain(state, rawFeverCoin));
+  state.gold += feverCoins;
+  state.goldFeverCoinsEarned += feverCoins;
+  pushDeterministicSparks(
+    state,
+    enemy.x,
+    enemy.y - 6,
+    enemy.isElite ? 6 : 3,
+    ['#ffd166', PALETTE.accentAmberBright, PALETTE.accentAmber],
+    32,
+    92,
+    0.36,
+    701,
+  );
+}
+
+/** Quantized directional camera kick impulse (clamped to <= 4.5 logical px). */
+function applyCameraKick(state: SimState, dirX: number, dirY: number, magPx: number): void {
+  const len = Math.hypot(dirX, dirY);
+  const nx = len > 1e-4 ? dirX / len : -state.player.facingX || 1;
+  const ny = len > 1e-4 ? dirY / len : -state.player.facingY;
+  state.camKickX += nx * magPx;
+  state.camKickY += ny * magPx;
+  const curMag = Math.hypot(state.camKickX, state.camKickY);
+  if (curMag > 4.5) {
+    const clamp = 4.5 / curMag;
+    state.camKickX *= clamp;
+    state.camKickY *= clamp;
+  }
 }
 
 function classifyXpGem(value: number): { readonly tier: XpGemVisualTier; readonly spriteKey: string } {
@@ -444,8 +607,13 @@ function createInitialWeaponSlot(weaponId: WeaponId): WeaponSlotState {
   };
 }
 
-function createPlayer(heroId: HeroId): PlayerState {
+function createPlayer(
+  heroId: HeroId,
+  metaRanks?: Readonly<Partial<Record<ArmoryUpgradeId, number>>>,
+): PlayerState {
   const hero = getHeroById(heroId);
+  const meta = computeMetaBonuses(metaRanks);
+  const baseMaxHp = hero.maxHp + meta.maxHpBonus;
   return {
     prevX: 0,
     prevY: 0,
@@ -456,8 +624,8 @@ function createPlayer(heroId: HeroId): PlayerState {
     facingX: 1,
     facingY: 0,
     faceRight: true,
-    hp: hero.maxHp,
-    maxHp: hero.maxHp,
+    hp: baseMaxHp,
+    maxHp: baseMaxHp,
     xp: 0,
     xpToNext: computeRunXpToNext(1),
     level: 1,
@@ -466,9 +634,9 @@ function createPlayer(heroId: HeroId): PlayerState {
     walkPhase: 0,
     dustTimerSec: 0,
     regenAccum: 0,
-    moveSpeedMul: hero.speedMul,
-    mightMul: hero.mightMul,
-    cooldownMul: BASE_HERO_STATS.cooldownMul,
+    moveSpeedMul: hero.speedMul + meta.moveSpeedBonus,
+    mightMul: hero.mightMul + meta.mightBonus,
+    cooldownMul: computeCappedCooldownMul(meta.cooldownDelta),
     areaMul: BASE_HERO_STATS.areaMul,
     durationMul: BASE_HERO_STATS.durationMul,
     luckMul: hero.luckMul,
@@ -482,12 +650,21 @@ function createPlayer(heroId: HeroId): PlayerState {
     shrinePickupRadiusBonus: 0,
     shrineMaxHpBonus: 0,
     shrineMoveSpeedBonus: 0,
+    metaMightBonus: meta.mightBonus,
+    metaMaxHpBonus: meta.maxHpBonus,
+    metaArmor: meta.armorFlat,
+    metaMoveSpeedBonus: meta.moveSpeedBonus,
+    metaCooldownDelta: meta.cooldownDelta,
+    metaPickupRadiusBonus: meta.pickupRadiusBonus,
+    rerollsLeft: meta.rerollsPerRun,
+    revivalsLeft: meta.revivalsPerRun,
+    revivalsUsed: 0,
     critChanceBonus: 0,
     xpGainMul: 1,
     goldGainMul: 1,
     shrineBlessings: {},
     regenPerSec: BASE_HERO_STATS.baseRegenPerSec + PLAYER_BASE_REGEN_PER_SEC,
-    pickupRadius: PLAYER_BASE_PICKUP_RADIUS_PX,
+    pickupRadius: PLAYER_BASE_PICKUP_RADIUS_PX * (1 + meta.pickupRadiusBonus),
     cursedStrikes: hero.cursedStrikes,
     weapons: [createInitialWeaponSlot(hero.starterWeapon)],
     passives: [],
@@ -542,20 +719,20 @@ function recalcPassiveDerivedStats(state: SimState): void {
     }
   }
 
-  p.maxHp = Math.round(hero.maxHp * (1 + maxHpBonus)) + p.shrineMaxHpBonus;
+  p.maxHp = Math.round(hero.maxHp * (1 + maxHpBonus)) + p.shrineMaxHpBonus + p.metaMaxHpBonus;
   if (p.maxHp > oldMax) {
     p.hp = Math.min(p.maxHp, p.hp + (p.maxHp - oldMax));
   }
-  p.moveSpeedMul = hero.speedMul + p.shrineMoveSpeedBonus;
-  // Additive stat buckets prevent exponential compounding across Hero / Passive / Shrine / Gilded sources.
-  p.mightMul = hero.mightMul + p.gildedMightBonus + p.shrineMightBonus;
-  p.cooldownMul = computeCappedCooldownMul(cdDelta + p.shrineCooldownDelta);
+  p.moveSpeedMul = hero.speedMul + p.shrineMoveSpeedBonus + p.metaMoveSpeedBonus;
+  // Additive stat buckets prevent exponential compounding across Hero / Passive / Shrine / Gilded / Armory sources.
+  p.mightMul = hero.mightMul + p.gildedMightBonus + p.shrineMightBonus + p.metaMightBonus;
+  p.cooldownMul = computeCappedCooldownMul(cdDelta + p.shrineCooldownDelta + p.metaCooldownDelta);
   p.durationMul = 1 + durBonus;
   p.luckMul = hero.luckMul + luckBonus;
   p.bonusAmount = Math.round(amountBonus) + p.gildedAmountBonus;
   p.areaMul = 1 + areaBonus + p.gildedAreaBonus + p.shrineAreaBonus;
   p.regenPerSec = BASE_HERO_STATS.baseRegenPerSec + PLAYER_BASE_REGEN_PER_SEC + regenBonus;
-  p.pickupRadius = PLAYER_BASE_PICKUP_RADIUS_PX * (magnetMul + p.shrinePickupRadiusBonus);
+  p.pickupRadius = PLAYER_BASE_PICKUP_RADIUS_PX * (magnetMul + p.shrinePickupRadiusBonus + p.metaPickupRadiusBonus);
 }
 
 function scaleGoldGain(state: Readonly<Pick<SimState, 'player'>>, rawGold: number): number {
@@ -711,8 +888,8 @@ function requestHitStop(state: SimState, durationMs: number): void {
   if (budgetLeft < 8) {
     return;
   }
-  const appliedMs = Math.min(durationMs, budgetLeft);
-  hs.remainingSec = Math.max(hs.remainingSec, appliedMs / 1000);
+  const appliedMs = Math.min(durationMs, budgetLeft, HIT_STOP_MAX_MS);
+  hs.remainingSec = Math.min(HIT_STOP_MAX_MS / 1000, Math.max(hs.remainingSec, appliedMs / 1000));
   hs.windowUsedMs += appliedMs;
   hs.cooldownSec = cfg.minCooldownBetweenFreezesMs / 1000;
 }
@@ -1400,8 +1577,10 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
   const biome = getBiomeById(state.biomeId);
   const px = state.player.x;
   const py = state.player.y;
-  // Cull far-away props so active list stays lean across 640x360 and tall portrait viewports
-  state.props = state.props.filter((prop) => Math.hypot(prop.x - px, prop.y - py) < 580);
+  // Cull far-away props so active list stays lean across 640x360, ultrawide, and tall portrait viewports
+  const extraHalfW = Math.max(0, state.viewWidth * 0.5 - DEFAULT_VIEW_WIDTH * 0.5);
+  const propCullDist = 580 + extraHalfW;
+  state.props = state.props.filter((prop) => Math.hypot(prop.x - px, prop.y - py) < propCullDist);
 
   let breakableCount = 0;
   for (let i = 0; i < state.props.length; i += 1) {
@@ -1441,7 +1620,7 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
     state.wave.propSpawnTimerSec = DESTRUCTIBLE_SPAWN_ORACLE.intervalMs / 1000;
     if (breakableCount < DESTRUCTIBLE_SPAWN_ORACLE.maxActive) {
       const ang = rng.nextFloat() * Math.PI * 2;
-      const dist = 260 + rng.nextFloat() * 120;
+      const dist = 260 + extraHalfW + rng.nextFloat() * 120;
       const nx = Math.round(px + Math.cos(ang) * dist);
       const ny = Math.round(py + Math.sin(ang) * dist * 0.72);
       if (isShrineSpotClear(state.shrines, nx, ny, 28)) {
@@ -1464,7 +1643,7 @@ function maintainPerimeterProps(state: SimState, dtSec: number, rng: SeededRng):
     }
     if (state.props.length < 22) {
       const ang = rng.nextFloat() * Math.PI * 2;
-      const dist = 320 + rng.nextFloat() * 120;
+      const dist = 320 + extraHalfW + rng.nextFloat() * 120;
       const nx = Math.round(px + Math.cos(ang) * dist);
       const ny = Math.round(py + Math.sin(ang) * dist * 0.72);
       const chosen = biome.decorProps[rng.nextInt(0, biome.decorProps.length)]!;
@@ -1615,7 +1794,11 @@ function maybeGildPerkOffer(offer: PerkOffer, luckMul: number, rng: SeededRng): 
   };
 }
 
-export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
+export function rollPerkOffers(
+  state: SimState,
+  rng: SeededRng,
+  excludeIds?: ReadonlySet<string>,
+): PerkOffer[] {
   const p = state.player;
   const pool: { offer: PerkOffer; weight: number }[] = [];
 
@@ -1748,46 +1931,91 @@ export function rollPerkOffers(state: SimState, rng: SeededRng): PerkOffer[] {
     });
   }
 
-  const picked: PerkOffer[] = [];
-  while (picked.length < 3 && pool.length > 0) {
-    let totalW = 0;
-    for (let i = 0; i < pool.length; i += 1) {
-      totalW += pool[i]!.weight;
-    }
-    let roll = rng.nextFloat() * totalW;
-    let chosenIdx = 0;
-    for (let i = 0; i < pool.length; i += 1) {
-      roll -= pool[i]!.weight;
-      if (roll <= 0) {
-        chosenIdx = i;
-        break;
+  const drawFromPool = (source: { offer: PerkOffer; weight: number }[], picked: PerkOffer[], limit = 3): void => {
+    while (picked.length < limit && source.length > 0) {
+      let totalW = 0;
+      for (let i = 0; i < source.length; i += 1) {
+        totalW += source[i]!.weight;
       }
+      let roll = rng.nextFloat() * totalW;
+      let chosenIdx = 0;
+      for (let i = 0; i < source.length; i += 1) {
+        roll -= source[i]!.weight;
+        if (roll <= 0) {
+          chosenIdx = i;
+          break;
+        }
+      }
+      picked.push(maybeGildPerkOffer(source[chosenIdx]!.offer, p.luckMul, rng));
+      source.splice(chosenIdx, 1);
     }
-    picked.push(maybeGildPerkOffer(pool[chosenIdx]!.offer, p.luckMul, rng));
-    pool.splice(chosenIdx, 1);
+  };
+
+  const picked: PerkOffer[] = [];
+  if (excludeIds && excludeIds.size > 0) {
+    const freshPool = pool.filter((entry) => !excludeIds.has(entry.offer.id));
+    const fallbackPool = pool.filter((entry) => excludeIds.has(entry.offer.id));
+    drawFromPool(freshPool, picked);
+    // When nothing fresh was dealt, reserve at least one slot for a new supply card so a
+    // reroll can never hand back the identical 3-card set.
+    drawFromPool(fallbackPool, picked, picked.length === 0 ? 2 : 3);
+  } else {
+    drawFromPool(pool, picked);
   }
 
-  while (picked.length < 3) {
-    const isHeal = picked.length % 2 === 0;
-    picked.push({
-      id: `bonus:${picked.length}`,
-      kind: 'gold_heal',
-      targetId: isHeal ? 'roast' : 'gold',
-      title: isHeal ? 'Courtyard Roast' : 'Gilded Pouch',
-      badge: 'SUPPLY',
-      iconKey: isHeal ? 'icon.passive.vital_vessel' : 'icon.passive.gilded_die',
-      currentLevel: 0,
-      nextLevel: 1,
-      deltaLines: isHeal ? ['HEAL +30 HP', 'RESTORE VIGOR'] : ['GOLD +25', 'TREASURY SPOILS'],
-      accentHex: PALETTE.accentAmberBright,
-      synergyTag: null,
-      synergyIconKey: null,
-      gilded: false,
-      gildedBonus: null,
-    });
+  // Distinct supply fallbacks (never two identical cards per hand; reroll rotates to unseen supplies).
+  const usedIds = new Set(picked.map((offer) => offer.id));
+  const supplyOrder = [
+    ...SUPPLY_PERKS.filter((spec) => !excludeIds?.has(spec.id)),
+    ...SUPPLY_PERKS.filter((spec) => excludeIds?.has(spec.id)),
+  ];
+  for (let i = 0; i < supplyOrder.length && picked.length < 3; i += 1) {
+    const spec = supplyOrder[i]!;
+    if (usedIds.has(spec.id)) continue;
+    usedIds.add(spec.id);
+    picked.push(buildSupplyOffer(spec));
   }
 
   return picked;
+}
+
+interface SupplyPerkSpec {
+  readonly id: string;
+  readonly targetId: string;
+  readonly title: string;
+  readonly heal: number;
+  readonly gold: number;
+  readonly iconKey: string;
+  readonly deltaLines: readonly string[];
+}
+
+/** Ordered supply catalog for exhausted / fully upgraded builds (first entries keep the classic Roast / Pouch values). */
+export const SUPPLY_PERKS: readonly SupplyPerkSpec[] = Object.freeze([
+  { id: 'sup:roast', targetId: 'roast', title: 'Courtyard Roast', heal: 30, gold: 0, iconKey: 'icon.passive.vital_vessel', deltaLines: ['HEAL +30 HP', 'RESTORE VIGOR'] },
+  { id: 'sup:pouch', targetId: 'gold', title: 'Gilded Pouch', heal: 0, gold: 25, iconKey: 'icon.passive.gilded_die', deltaLines: ['GOLD +25', 'TREASURY SPOILS'] },
+  { id: 'sup:coffer', targetId: 'coffer', title: 'Reliquary Coffer', heal: 0, gold: 45, iconKey: 'icon.passive.gilded_die', deltaLines: ['GOLD +45', 'SEALED TITHE'] },
+  { id: 'sup:feast', targetId: 'feast', title: 'Abbey Feast', heal: 50, gold: 0, iconKey: 'icon.passive.ember_heart', deltaLines: ['HEAL +50 HP', 'HEARTY RATIONS'] },
+  { id: 'sup:tithe', targetId: 'tithe', title: 'Cathedral Tithe', heal: 0, gold: 70, iconKey: 'icon.passive.gilded_die', deltaLines: ['GOLD +70', 'OFFERING PLATE'] },
+  { id: 'sup:draught', targetId: 'draught', title: 'Moonwell Draught', heal: 20, gold: 20, iconKey: 'icon.passive.vital_vessel', deltaLines: ['HEAL +20 HP', 'GOLD +20'] },
+]);
+
+function buildSupplyOffer(spec: SupplyPerkSpec): PerkOffer {
+  return {
+    id: spec.id,
+    kind: 'gold_heal',
+    targetId: spec.targetId,
+    title: spec.title,
+    badge: 'SUPPLY',
+    iconKey: spec.iconKey,
+    currentLevel: 0,
+    nextLevel: 1,
+    deltaLines: spec.deltaLines,
+    accentHex: PALETTE.accentAmberBright,
+    synergyTag: null,
+    synergyIconKey: null,
+    gilded: false,
+    gildedBonus: null,
+  };
 }
 
 export function applyPerkChoice(state: SimState, index: number, rng: SeededRng): boolean {
@@ -1831,10 +2059,12 @@ export function applyPerkChoice(state: SimState, index: number, rng: SeededRng):
     }
     recalcPassiveDerivedStats(state);
   } else {
-    if (offer.targetId === 'roast') {
-      p.hp = Math.min(p.maxHp, p.hp + 30);
-    } else {
-      state.gold += scaleGoldGain(state, 25);
+    const supply = SUPPLY_PERKS.find((spec) => spec.targetId === offer.targetId) ?? SUPPLY_PERKS[1]!;
+    if (supply.heal > 0) {
+      p.hp = Math.min(p.maxHp, p.hp + supply.heal);
+    }
+    if (supply.gold > 0) {
+      state.gold += scaleGoldGain(state, supply.gold);
     }
   }
 
@@ -1854,6 +2084,19 @@ export function applyPerkChoice(state: SimState, index: number, rng: SeededRng):
   state.pendingLevelUps = Math.max(0, state.pendingLevelUps - 1);
   state.perkOffers = [];
   resumeNextOverlayOrPlay(state, rng);
+  state.rngState = rng.getState();
+  state.lastStateHash = computeStateHash(state);
+  return true;
+}
+
+/** Consumes 1 Level-Up Reroll to deal a fresh non-duplicate set of 3 perk cards (keeping Gilded eligibility). */
+export function rerollPerkOffers(state: SimState, rng: SeededRng): boolean {
+  if (state.mode !== 'level_up' || state.player.rerollsLeft <= 0) {
+    return false;
+  }
+  const previousIds = new Set(state.perkOffers.map((offer) => offer.id));
+  state.player.rerollsLeft -= 1;
+  state.perkOffers = rollPerkOffers(state, rng, previousIds);
   state.rngState = rng.getState();
   state.lastStateHash = computeStateHash(state);
   return true;
@@ -1916,7 +2159,24 @@ export function openChestReveal(
         isEvolution: true,
         evolutionFormula: `${core.name.toUpperCase()} LV.8 + ${passive.name.toUpperCase()}`,
       });
-      requestHitStop(state, JUICE_CURVES.hitStop.evolutionTriggerMs);
+      requestHitStop(state, HIT_STOP_EVOLUTION_MS);
+      applyCameraKick(state, state.player.facingX, state.player.facingY, 3);
+      pushJuiceParticle(state, {
+        prevX: state.player.x,
+        prevY: state.player.y - 6,
+        x: state.player.x,
+        y: state.player.y - 6,
+        vx: 0,
+        vy: 0,
+        size: 2,
+        color: PALETTE.accentAmberBright,
+        prevAgeSec: 0,
+        ageSec: 0,
+        lifetimeSec: 0.44,
+        kind: 'ring',
+        spriteKey: null,
+        maxRadius: 72,
+      });
       continue;
     }
 
@@ -2006,6 +2266,10 @@ export function openChestReveal(
 
   const hasEvolution = rewards.some((r) => r.isEvolution);
   state.gold += totalGold;
+  if (count >= 3) {
+    triggerGoldFever(state, rng, false);
+    state.goldFeverCoinsEarned += totalGold;
+  }
   const reveal: ChestRevealState = {
     tierSprite: hasEvolution ? 'chest.arcane' : chestSpriteForCount(count, canEvolve),
     count,
@@ -2090,8 +2354,14 @@ export function dismissChestReveal(state: SimState, rng: SeededRng): boolean {
   if (state.mode !== 'chest') {
     return false;
   }
+  const triggeredFever = (state.chestReveal?.count ?? 1) >= 3;
   state.chestReveal = null;
+  // The evolution/chest punch already landed while the modal was open; never replay it as a live-sim freeze.
+  state.hitStop.remainingSec = 0;
   resumeNextOverlayOrPlay(state, rng);
+  if (triggeredFever && state.goldFeverSec > 0) {
+    emitCue(state, 'gold_fever');
+  }
   state.rngState = rng.getState();
   state.lastStateHash = computeStateHash(state);
   return true;
@@ -2204,13 +2474,26 @@ const combatHooks: WeaponCombatHooks = {
     if (freezeSec > 0) {
       enemy.freezeSec = Math.max(enemy.freezeSec, freezeSec * (enemy.category === 'boss' ? 0.35 : 1));
     }
-    const effectiveCrit =
+    const freezeClockShatter =
+      state.wave.freezeClockSec > 0 &&
+      enemy.category !== 'boss' &&
+      (enemy.freezeSec > 0 || state.wave.freezeClockSec > 0);
+    const baseEffectiveCrit =
       rawDamage > 0
         ? Math.min(0.75, critChance * (0.85 + 0.15 * state.player.luckMul) + state.player.critChanceBonus)
         : 0;
-    const isCrit = rawDamage > 0 && effectiveCrit > 0 && rng.nextFloat() < effectiveCrit;
+    const baseIsCrit = rawDamage > 0 && baseEffectiveCrit > 0 && rng.nextFloat() < baseEffectiveCrit;
+    const shatterBonusCrit =
+      rawDamage > 0 &&
+      freezeClockShatter &&
+      !baseIsCrit &&
+      (hashCoords2D(state.tick, enemy.id, 977) % 1000) / 1000 < FREEZE_CLOCK_SHATTER_CRIT_BONUS;
+    const isCrit = baseIsCrit || shatterBonusCrit;
     const effectiveCritMul = critMul > 1 ? critMul : SHRINE_DEFAULT_CRIT_MULTIPLIER;
-    const finalDmg = Math.max(rawDamage > 0 ? 1 : 0, Math.round(rawDamage * (isCrit ? effectiveCritMul : 1)));
+    const finalDmg = Math.max(
+      rawDamage > 0 ? 1 : 0,
+      Math.round(rawDamage * (isCrit ? effectiveCritMul : 1)),
+    );
 
     enemy.hp -= finalDmg;
     const weaponEntry = ensureWeaponStats(state, weaponId);
@@ -2295,10 +2578,32 @@ const combatHooks: WeaponCombatHooks = {
       if (enemy.chestProfile) {
         spawnChestAt(state, enemy.x, enemy.y, enemy.chestProfile, null, rng);
       }
+      // Rare elite Vacuum Magnet drop from mid-run onward (deterministic hash; zero PRNG & zero nextEntityId perturbation)
+      if (
+        enemy.isElite &&
+        enemy.category === 'elite' &&
+        state.elapsedSec >= 180 &&
+        hashCoords2D(state.tick, enemy.id, 557) % 100 < 5
+      ) {
+        const bobOffset = ((hashCoords2D(enemy.id, state.tick, 563) & 1023) / 1024) * Math.PI * 2;
+        state.pickups.push({
+          id: -(state.tick * 16 + (enemy.id & 15) + 1),
+          kind: 'magnet',
+          spriteKey: 'pickup.magnet',
+          prevX: enemy.x - 8,
+          prevY: enemy.y + 3,
+          x: enemy.x - 8,
+          y: enemy.y + 3,
+          value: 1,
+          bobOffset,
+        });
+      }
+      awardGoldFeverKill(state, enemy);
       if (enemy.category === 'boss') {
-        requestHitStop(state, JUICE_CURVES.hitStop.bossKillMs);
-        state.screenShakeSec = 0.28;
-        state.screenShakeMag = 3;
+        requestHitStop(state, HIT_STOP_BOSS_KILL_MS);
+        applyCameraKick(state, kbX, kbY, 4.0);
+        state.screenShakeSec = Math.max(state.screenShakeSec, 0.28);
+        state.screenShakeMag = Math.max(state.screenShakeMag, 3);
         state.particles.push({
           prevX: enemy.x,
           prevY: enemy.y - 16,
@@ -2315,12 +2620,95 @@ const combatHooks: WeaponCombatHooks = {
           spriteKey: 'pickup.vfx_spark_gold',
           maxRadius: 24,
         });
+        pushJuiceParticle(state, {
+          prevX: enemy.x,
+          prevY: enemy.y - 8,
+          x: enemy.x,
+          y: enemy.y - 8,
+          vx: 0,
+          vy: 0,
+          size: 2,
+          color: PALETTE.accentEmber,
+          prevAgeSec: 0,
+          ageSec: 0,
+          lifetimeSec: 0.42,
+          kind: 'ring',
+          spriteKey: null,
+          maxRadius: 68,
+        });
+        pushJuiceParticle(state, {
+          prevX: enemy.x,
+          prevY: enemy.y - 8,
+          x: enemy.x,
+          y: enemy.y - 8,
+          vx: 0,
+          vy: 0,
+          size: 2,
+          color: PALETTE.accentAmberBright,
+          prevAgeSec: 0,
+          ageSec: 0,
+          lifetimeSec: 0.34,
+          kind: 'ring',
+          spriteKey: null,
+          maxRadius: 44,
+        });
         emitCue(state, 'boss_kill');
       } else if (enemy.isElite) {
-        requestHitStop(state, JUICE_CURVES.hitStop.eliteKillMs);
-        state.screenShakeSec = 0.14;
-        state.screenShakeMag = 2;
+        requestHitStop(state, HIT_STOP_ELITE_KILL_MS);
+        applyCameraKick(state, kbX, kbY, 2.2);
+        state.screenShakeSec = Math.max(state.screenShakeSec, 0.16);
+        state.screenShakeMag = Math.max(state.screenShakeMag, 2);
+        pushJuiceParticle(state, {
+          prevX: enemy.x,
+          prevY: enemy.y - 6,
+          x: enemy.x,
+          y: enemy.y - 6,
+          vx: 0,
+          vy: 0,
+          size: 2,
+          color: PALETTE.accentAmberBright,
+          prevAgeSec: 0,
+          ageSec: 0,
+          lifetimeSec: 0.3,
+          kind: 'ring',
+          spriteKey: null,
+          maxRadius: 34,
+        });
+        pushJuiceParticle(state, {
+          prevX: enemy.x,
+          prevY: enemy.y - 12,
+          x: enemy.x,
+          y: enemy.y - 12,
+          vx: 0,
+          vy: 0,
+          size: 20,
+          color: PALETTE.accentAmber,
+          prevAgeSec: 0,
+          ageSec: 0,
+          lifetimeSec: 0.28,
+          kind: 'sprite_burst',
+          spriteKey: 'pickup.vfx_spark_gold',
+          maxRadius: 20,
+        });
+      } else if (enemy.category === 'standard') {
+        pushJuiceParticle(state, {
+          prevX: enemy.x,
+          prevY: enemy.y - 5,
+          x: enemy.x,
+          y: enemy.y - 5,
+          vx: 0,
+          vy: 0,
+          size: 1,
+          color: PALETTE.accentAmber,
+          prevAgeSec: 0,
+          ageSec: 0,
+          lifetimeSec: 0.16,
+          kind: 'ring',
+          spriteKey: null,
+          maxRadius: 12,
+        });
       }
+      // Tier-scaled tactile 1x pixel ash/spark/ember death pop (swarmer < standard < elite < boss)
       pushPixelBurst(
         state,
         enemy.x,
@@ -2334,6 +2722,25 @@ const combatHooks: WeaponCombatHooks = {
         0.34,
         rng,
       );
+      const extraDeathSparks =
+        enemy.category === 'boss' ? 10 : enemy.isElite ? 10 : enemy.category === 'standard' ? 4 : 0;
+      if (extraDeathSparks > 0) {
+        pushDeterministicSparks(
+          state,
+          enemy.x,
+          enemy.y - 6,
+          extraDeathSparks,
+          enemy.category === 'boss'
+            ? [PALETTE.accentAmberBright, PALETTE.accentEmber, PALETTE.textPrimary]
+            : enemy.isElite
+              ? [PALETTE.accentAmberBright, PALETTE.accentEmber, PALETTE.accentArcane]
+              : [PALETTE.accentAmber, PALETTE.textMuted, PALETTE.accentEmber],
+          30,
+          enemy.category === 'boss' ? 140 : enemy.isElite ? 104 : 76,
+          0.36,
+          613,
+        );
+      }
       emitKillCues(state, enemy, isCrit);
     } else if (isCrit) {
       requestHitStop(state, JUICE_CURVES.hitStop.critHitMs);
@@ -2386,7 +2793,7 @@ const combatHooks: WeaponCombatHooks = {
         } else if (roll < rosaryChance + roastChance + 0.31) {
           spawnPickup(state, prop.x, prop.y, 'magnet', 1, rng);
         } else if (roll < rosaryChance + roastChance + 0.39) {
-          spawnPickup(state, prop.x, prop.y, 'stopwatch', 4, rng);
+          spawnPickup(state, prop.x, prop.y, 'stopwatch', FREEZE_CLOCK_DURATION_SEC, rng);
         } else {
           spawnXpGem(state, prop.x, prop.y, 6, rng);
         }
@@ -3021,21 +3428,162 @@ function stepSpawning(state: SimState, dtSec: number, rng: SeededRng): void {
   }
 }
 
+function triggerDeathDefianceRevival(state: SimState, rng: SeededRng): void {
+  const player = state.player;
+  player.revivalsLeft = Math.max(0, player.revivalsLeft - 1);
+  player.revivalsUsed += 1;
+  player.hp = Math.max(1, Math.round(player.maxHp * REVIVAL_HP_RESTORE_RATIO));
+  player.invulnSec = REVIVAL_INVULN_SEC;
+  player.hitFlashSec = 0.22;
+
+  const radiusSq = REVIVAL_SHOCKWAVE_RADIUS_PX * REVIVAL_SHOCKWAVE_RADIUS_PX;
+  const shockDmg = Math.max(35, Math.round(player.maxHp * 0.45));
+  const shockMaxKb = Math.max(MAX_KNOCKBACK_SPEED_PX, 440);
+  for (let i = 0; i < state.enemies.length; i += 1) {
+    const e = state.enemies[i]!;
+    if (e.hp <= 0) continue;
+    const dx = e.x - player.x;
+    const dy = e.y - player.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > radiusSq) continue;
+    const dist = Math.sqrt(d2);
+    const nx = dist > 1e-4 ? dx / dist : 1;
+    const ny = dist > 1e-4 ? dy / dist : 0;
+    const dealt = e.category === 'boss' ? Math.round(shockDmg * 0.5) : shockDmg;
+    e.hp -= dealt;
+    e.hitWhiteTicks = 2;
+    e.hitFlashSec = 0.14;
+    e.hitFlashCrit = true;
+    if (e.category !== 'boss') {
+      const falloff = 0.72 + 0.28 * (1 - dist / REVIVAL_SHOCKWAVE_RADIUS_PX);
+      const resistFactor = Math.max(0.55, 1 - e.knockbackRes);
+      const impulse = 440 * falloff * resistFactor;
+      e.kbVx += nx * impulse;
+      e.kbVy += ny * impulse;
+      const kbSpeed = Math.hypot(e.kbVx, e.kbVy);
+      if (kbSpeed > shockMaxKb) {
+        const clamp = shockMaxKb / kbSpeed;
+        e.kbVx *= clamp;
+        e.kbVy *= clamp;
+      }
+    }
+    if (e.hp <= 0) {
+      state.kills += 1;
+      state.rosaryStats.kills += 1;
+      state.rosaryStats.damage += dealt;
+      awardGoldFeverKill(state, e);
+      spawnXpGem(state, e.x, e.y, e.xpReward, rng);
+      if (e.chestProfile) {
+        spawnChestAt(state, e.x, e.y, e.chestProfile, null, rng);
+      }
+      pushDeterministicSparks(
+        state,
+        e.x,
+        e.y - 6,
+        8,
+        ['#ffd166', PALETTE.accentAmberBright, PALETTE.textPrimary],
+        34,
+        104,
+        0.36,
+        823,
+      );
+    }
+  }
+  state.enemyProjectiles = [];
+
+  requestHitStop(state, HIT_STOP_REVIVAL_MS);
+  applyCameraKick(state, 0, -1, 3.2);
+  state.screenShakeSec = Math.max(state.screenShakeSec, 0.3);
+  state.screenShakeMag = Math.max(state.screenShakeMag, 3);
+  state.screenFlashSec = REVIVAL_FLASH_SEC;
+  state.screenFlashColor = PALETTE.accentAmberBright;
+  state.revivalFlashSec = 0.78;
+  pushJuiceParticle(state, {
+    prevX: player.x,
+    prevY: player.y - 4,
+    x: player.x,
+    y: player.y - 4,
+    vx: 0,
+    vy: 0,
+    size: 2,
+    color: '#ffd166',
+    prevAgeSec: 0,
+    ageSec: 0,
+    lifetimeSec: 0.46,
+    kind: 'ring',
+    spriteKey: null,
+    maxRadius: REVIVAL_SHOCKWAVE_RADIUS_PX,
+  });
+  pushJuiceParticle(state, {
+    prevX: player.x,
+    prevY: player.y - 4,
+    x: player.x,
+    y: player.y - 4,
+    vx: 0,
+    vy: 0,
+    size: 2,
+    color: PALETTE.textPrimary,
+    prevAgeSec: 0,
+    ageSec: 0,
+    lifetimeSec: 0.34,
+    kind: 'ring',
+    spriteKey: null,
+    maxRadius: Math.round(REVIVAL_SHOCKWAVE_RADIUS_PX * 0.65),
+  });
+  pushJuiceParticle(state, {
+    prevX: player.x,
+    prevY: player.y - 12,
+    x: player.x,
+    y: player.y - 12,
+    vx: 0,
+    vy: -8,
+    size: 20,
+    color: PALETTE.accentAmberBright,
+    prevAgeSec: 0,
+    ageSec: 0,
+    lifetimeSec: 0.48,
+    kind: 'sprite_burst',
+    spriteKey: 'pickup.vfx_spark_gold',
+    maxRadius: 32,
+  });
+  pushDeterministicSparks(
+    state,
+    player.x,
+    player.y - 6,
+    26,
+    [PALETTE.textPrimary, '#ffd166', PALETTE.accentAmberBright, PALETTE.accentAmber],
+    46,
+    148,
+    0.52,
+    829,
+  );
+  pushCosmeticCallout(state, player.x, player.y - 16, 'REVIVED!', 'crit', true);
+  state.bannerText = 'DEATH DEFIED!';
+  state.bannerTimerSec = 2.0;
+  emitCue(state, 'revival');
+}
+
 function damagePlayer(state: SimState, rawDamage: number, rng: SeededRng): boolean {
   const player = state.player;
   if (state.godMode || player.invulnSec > 0 || player.hp <= 0) {
     return false;
   }
-  const dmg = Math.max(1, Math.round(rawDamage));
+  const dmg = Math.max(1, Math.round(rawDamage) - player.metaArmor);
   player.hp = Math.max(0, player.hp - dmg);
   player.invulnSec = PLAYER_CONTACT_INVULN_SEC;
   player.hitFlashSec = JUICE_CURVES.hitFlash.standardMs / 1000;
+  state.hurtVignetteSec = HURT_VIGNETTE_DURATION_SEC;
   state.screenShakeSec = 0.16;
   state.screenShakeMag = 2;
+  applyCameraKick(state, -player.facingX, -player.facingY, 2.0);
   emitCue(state, 'hurt');
   pushDamageNumber(state, player.x, player.y - 12, `-${dmg}`, 'crit', rng);
   if (player.hp <= 0) {
-    state.mode = 'gameover';
+    if (player.revivalsLeft > 0) {
+      triggerDeathDefianceRevival(state, rng);
+    } else {
+      state.mode = 'gameover';
+    }
   }
   return true;
 }
@@ -3134,7 +3682,8 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
       continue;
     }
 
-    const frozen = globalFrozen || e.freezeSec > 0;
+    const frozenByClock = state.wave.freezeClockSec > 0 && e.category !== 'boss';
+    const frozen = globalFrozen || frozenByClock || e.freezeSec > 0;
     if (!frozen) {
       let drawingBow = false;
       if (e.spriteKey === 'enemy.skeleton_archer') {
@@ -3220,6 +3769,10 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
 
   state.enemies = live;
 
+  // Freeze Clock / global stopwatch freezes lock enemies as statues: crowd separation never displaces them.
+  const isClockFrozen = (e: Readonly<EnemyEntity>): boolean =>
+    globalFrozen || (state.wave.freezeClockSec > 0 && e.category !== 'boss');
+
   // Fixed uniform spatial hash for fast O(n) crowd separation (300-enemy budget safe)
   const grid = new Map<number, EnemyEntity[]>();
   for (let i = 0; i < live.length; i += 1) {
@@ -3262,11 +3815,11 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
           const push = (minDist - d) * 0.36;
           const nx = dx / d;
           const ny = dy / d;
-          if (a.category !== 'boss') {
+          if (a.category !== 'boss' && !isClockFrozen(a)) {
             a.x -= nx * push;
             a.y -= ny * push;
           }
-          if (b.category !== 'boss') {
+          if (b.category !== 'boss' && !isClockFrozen(b)) {
             b.x += nx * push;
             b.y += ny * push;
           }
@@ -3275,7 +3828,8 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
     }
 
     // Contact damage check against player (no free radial pushback pulse)
-    if (!state.godMode && player.invulnSec <= 0 && a.hp > 0 && a.freezeSec <= 0 && !globalFrozen) {
+    const aFrozen = isClockFrozen(a) || a.freezeSec > 0;
+    if (!state.godMode && player.invulnSec <= 0 && a.hp > 0 && !aFrozen) {
       const pdx = player.x - a.x;
       const pdy = player.y - a.y;
       const pr = BASE_HERO_STATS.hitboxRadiusLogicalPx + a.radius - 2;
@@ -3307,6 +3861,7 @@ export function triggerRosaryWipe(state: SimState, rng: SeededRng): number {
       e.hp = 0;
       wiped += 1;
       state.kills += 1;
+      awardGoldFeverKill(state, e);
       spawnXpGem(state, e.x, e.y, e.xpReward, rng);
       if (e.chestProfile) {
         spawnChestAt(state, e.x, e.y, e.chestProfile, null, rng);
@@ -3322,6 +3877,8 @@ export function triggerRosaryWipe(state: SimState, rng: SeededRng): number {
     (proj) => Math.abs(proj.x - px) > halfW || Math.abs(proj.y - py) > halfH,
   );
   enforceFloorGemClusterMerge(state);
+  requestHitStop(state, HIT_STOP_ROSARY_MS);
+  applyCameraKick(state, state.player.facingX, state.player.facingY, 3.0);
   state.screenFlashSec = ROSARY_FLASH_SEC;
   state.screenFlashColor = PALETTE.textPrimary;
   state.screenShakeSec = Math.max(state.screenShakeSec, 0.22);
@@ -3351,17 +3908,167 @@ export function triggerRosaryWipe(state: SimState, rng: SeededRng): number {
   return wiped;
 }
 
+/** Pulls 100% of floor XP gems across the entire arena toward the hero in a rapid ~2s zipper cascade. */
+export function triggerVacuumMagnet(state: SimState, _rng?: SeededRng): number {
+  const player = state.player;
+  const mag = JUICE_CURVES.magnet;
+  let pulled = 0;
+  for (let i = 0; i < state.gems.length; i += 1) {
+    const gem = state.gems[i]!;
+    const dx = player.x - gem.x;
+    const dy = player.y - 4 - gem.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    // Distance-proportional speed floor: every gem (even 2,500+ px arena-edge gems) arrives
+    // inside VACUUM_PULL_BUDGET_SEC after its outward anticipation pop, accelerating from there.
+    const targetSpeed = Math.max(mag.screenVacuumPullSpeedPxPerSec, dist / VACUUM_PULL_BUDGET_SEC);
+    if (gem.magnetState === 'idle') {
+      gem.magnetState = 'hop';
+      gem.magnetTimerSec = XP_SLINGSHOT_HOP_SEC;
+      gem.hopDirX = dx / dist;
+      gem.hopDirY = dy / dist;
+    }
+    gem.pullSpeed = Math.max(gem.pullSpeed, targetSpeed);
+    pulled += 1;
+  }
+  pushJuiceParticle(state, {
+    prevX: player.x,
+    prevY: player.y - 4,
+    x: player.x,
+    y: player.y - 4,
+    vx: 0,
+    vy: 0,
+    size: 2,
+    color: PALETTE.accentFrost,
+    prevAgeSec: 0,
+    ageSec: 0,
+    lifetimeSec: 0.42,
+    kind: 'ring',
+    spriteKey: null,
+    maxRadius: 96,
+  });
+  pushDeterministicSparks(
+    state,
+    player.x,
+    player.y - 4,
+    14,
+    [PALETTE.accentFrost, PALETTE.accentAmberBright, PALETTE.textPrimary],
+    38,
+    108,
+    0.4,
+    739,
+  );
+  state.bannerText = 'MAGNET VACUUM!';
+  state.bannerTimerSec = 1.5;
+  emitCue(state, 'pickup_magnet');
+  return pulled;
+}
+
+/** Freezes all living non-boss enemies for 5.5s with icy-cyan tint & +35% shatter crit bonus. */
+export function triggerFreezeClock(
+  state: SimState,
+  _rng?: SeededRng,
+  durationSec = FREEZE_CLOCK_DURATION_SEC,
+): number {
+  const dur = Math.max(0.5, durationSec);
+  state.wave.freezeClockSec = Math.max(state.wave.freezeClockSec, dur);
+  let frozenCount = 0;
+  for (let i = 0; i < state.enemies.length; i += 1) {
+    const e = state.enemies[i]!;
+    if (e.hp <= 0 || e.category === 'boss') continue;
+    e.freezeSec = Math.max(e.freezeSec, dur);
+    frozenCount += 1;
+  }
+  pushJuiceParticle(state, {
+    prevX: state.player.x,
+    prevY: state.player.y - 4,
+    x: state.player.x,
+    y: state.player.y - 4,
+    vx: 0,
+    vy: 0,
+    size: 2,
+    color: PALETTE.accentFrost,
+    prevAgeSec: 0,
+    ageSec: 0,
+    lifetimeSec: 0.44,
+    kind: 'ring',
+    spriteKey: null,
+    maxRadius: 112,
+  });
+  pushDeterministicSparks(
+    state,
+    state.player.x,
+    state.player.y - 4,
+    16,
+    [PALETTE.accentFrost, '#bae6fd', PALETTE.textPrimary],
+    36,
+    112,
+    0.42,
+    751,
+  );
+  state.bannerText = 'TIME FROZEN!';
+  state.bannerTimerSec = 1.5;
+  emitCue(state, 'pickup_stopwatch');
+  return frozenCount;
+}
+
+/** Activates the 7s Gold Fever casino streak (animated HUD ticker + bonus kill coins). */
+export function triggerGoldFever(
+  state: SimState,
+  _rng?: SeededRng,
+  emitAudio = true,
+  durationSec = GOLD_FEVER_DURATION_SEC,
+): void {
+  const dur = Math.max(1, durationSec);
+  if (state.goldFeverSec <= 0) {
+    state.goldFeverCoinsEarned = 0;
+  }
+  state.goldFeverSec = Math.max(state.goldFeverSec, dur);
+  state.goldFeverDurationSec = Math.max(state.goldFeverDurationSec, dur);
+  pushJuiceParticle(state, {
+    prevX: state.player.x,
+    prevY: state.player.y - 4,
+    x: state.player.x,
+    y: state.player.y - 4,
+    vx: 0,
+    vy: 0,
+    size: 2,
+    color: '#ffd166',
+    prevAgeSec: 0,
+    ageSec: 0,
+    lifetimeSec: 0.36,
+    kind: 'ring',
+    spriteKey: null,
+    maxRadius: 58,
+  });
+  pushDeterministicSparks(
+    state,
+    state.player.x,
+    state.player.y - 6,
+    12,
+    ['#ffd166', PALETTE.accentAmberBright, PALETTE.accentAmber],
+    34,
+    98,
+    0.42,
+    769,
+  );
+  if (emitAudio) {
+    emitCue(state, 'gold_fever');
+  }
+}
+
 function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
   const player = state.player;
   const mag = JUICE_CURVES.magnet;
   const magnetRadiusSq = player.pickupRadius * player.pickupRadius;
   const snapSq = mag.collectSnapRadiusLogicalPx * mag.collectSnapRadiusLogicalPx;
-  const hopSec = mag.anticipationHopDurationMs / 1000;
+  const hopSec = XP_SLINGSHOT_HOP_SEC;
 
   let collectedXp = 0;
+  let collectedGemCount = 0;
   let richestTier: XpGemVisualTier = 'shard';
   const collect = (gem: Readonly<XpGemEntity>): void => {
     collectedXp += gem.value;
+    collectedGemCount += 1;
     if (XP_TIER_RANK[gem.tier] > XP_TIER_RANK[richestTier]) richestTier = gem.tier;
   };
   const remainingGems: XpGemEntity[] = [];
@@ -3394,7 +4101,8 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
       }
     } else if (g.magnetState === 'pull') {
       const d = Math.sqrt(d2) || 1;
-      g.pullSpeed = Math.min(mag.maxPullSpeedPxPerSec, g.pullSpeed + mag.pullAccelerationPxPerSec2 * dtSec);
+      const pullCap = Math.max(mag.maxPullSpeedPxPerSec, g.pullSpeed);
+      g.pullSpeed = Math.min(pullCap, g.pullSpeed + mag.pullAccelerationPxPerSec2 * dtSec);
       const stepDist = g.pullSpeed * dtSec;
       if (stepDist >= d) {
         collect(g);
@@ -3410,6 +4118,24 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
   enforceFloorGemClusterMerge(state);
 
   if (collectedXp > 0) {
+    const sparkPaletteByTier: Readonly<Record<XpGemVisualTier, readonly string[]>> = {
+      shard: [PALETTE.xpShard, PALETTE.accentFrost, PALETTE.textPrimary],
+      diamond: [PALETTE.xpDiamond, PALETTE.accentFrost, PALETTE.textPrimary],
+      prism: [PALETTE.accentAmberBright, PALETTE.accentArcane, PALETTE.textPrimary],
+      vault_cluster: ['#ffd166', PALETTE.accentEmber, PALETTE.textPrimary],
+    };
+    const sparkColors = sparkPaletteByTier[richestTier];
+    pushDeterministicSparks(
+      state,
+      player.x,
+      player.y - 6,
+      Math.min(6, 2 + Math.min(4, collectedGemCount)),
+      sparkColors,
+      24,
+      74,
+      0.26,
+      787,
+    );
     awardXp(state, collectedXp, XP_TIER_CUES[richestTier], rng);
   }
 
@@ -3423,29 +4149,20 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
     const d = Math.hypot(dx, dy);
     if (d <= 12) {
       if (item.kind === 'gold_pouch') {
-        const gainedGold = scaleGoldGain(state, item.value);
+        const feverMul = state.goldFeverSec > 0 ? GOLD_FEVER_POUCH_MUL : 1;
+        const gainedGold = scaleGoldGain(state, Math.round(item.value * feverMul));
         state.gold += gainedGold;
+        triggerGoldFever(state, rng, true);
+        state.goldFeverCoinsEarned += gainedGold;
         pushDamageNumber(state, item.x, item.y - 8, `+${gainedGold}G`, 'crit', rng);
         emitCue(state, 'pickup_gold');
       } else if (item.kind === 'roast') {
         combatHooks.healPlayer(state, item.value);
         emitCue(state, 'pickup_meat');
       } else if (item.kind === 'magnet') {
-        for (let gIdx = 0; gIdx < state.gems.length; gIdx += 1) {
-          const gem = state.gems[gIdx]!;
-          if (gem.magnetState === 'idle') {
-            gem.magnetState = 'pull';
-            gem.pullSpeed = mag.screenVacuumPullSpeedPxPerSec;
-          }
-        }
-        state.bannerText = 'MAGNET VACUUM!';
-        state.bannerTimerSec = 1.4;
-        emitCue(state, 'pickup_magnet');
+        triggerVacuumMagnet(state, rng);
       } else if (item.kind === 'stopwatch') {
-        state.wave.globalFreezeSec = Math.max(state.wave.globalFreezeSec, item.value);
-        state.bannerText = 'TIME FROZEN!';
-        state.bannerTimerSec = 1.4;
-        emitCue(state, 'pickup_stopwatch');
+        triggerFreezeClock(state, rng, Math.max(FREEZE_CLOCK_DURATION_SEC, item.value));
       } else if (item.kind === 'rosary') {
         triggerRosaryWipe(state, rng);
       }
@@ -3509,6 +4226,23 @@ function stepCosmetics(state: SimState, dtSec: number): void {
     keepFx.push(fx);
   }
   state.particles = keepFx;
+
+  const keepJuice = [];
+  for (let i = 0; i < state.juiceParticles.length; i += 1) {
+    const fx = state.juiceParticles[i]!;
+    snapshotPrevTransform(fx);
+    fx.prevAgeSec = fx.ageSec;
+    fx.ageSec += dtSec;
+    if (fx.ageSec >= fx.lifetimeSec) {
+      continue;
+    }
+    fx.x += fx.vx * dtSec;
+    fx.y += fx.vy * dtSec;
+    fx.vx *= 0.92;
+    fx.vy *= 0.92;
+    keepJuice.push(fx);
+  }
+  state.juiceParticles = keepJuice;
 }
 
 export function computeStateHash(state: Readonly<SimState>): string {
@@ -3562,6 +4296,10 @@ export function computeStateHash(state: Readonly<SimState>): string {
   mix(Math.round(state.player.goldGainMul * 100));
   mix(Math.round(state.enemySpeedMul * 100));
   mix(state.player.bonusAmount);
+  mix(state.player.rerollsLeft);
+  mix(state.player.revivalsLeft);
+  mix(Math.round(state.goldFeverSec * 100));
+  mix(Math.round(state.wave.freezeClockSec * 100));
   mix(state.chests.length);
   mix(state.shrines.length);
   mix(state.shrinesClaimed);
@@ -3634,6 +4372,7 @@ export function createInitialState(
   heroId: HeroId = 'lantern_knight',
   seed = 20261210,
   biomeId: BiomeId = 'ashwood_courtyard',
+  metaRanks?: Readonly<Partial<Record<ArmoryUpgradeId, number>>>,
 ): SimState {
   const state: SimState = {
     mode: 'title',
@@ -3657,14 +4396,21 @@ export function createInitialState(
     godMode: false,
     screenShakeSec: 0,
     screenShakeMag: 0,
+    camKickX: 0,
+    camKickY: 0,
+    hurtVignetteSec: 0,
+    revivalFlashSec: 0,
     screenFlashSec: 0,
     screenFlashColor: PALETTE.textPrimary,
+    goldFeverSec: 0,
+    goldFeverDurationSec: GOLD_FEVER_DURATION_SEC,
+    goldFeverCoinsEarned: 0,
     weaponStats: {},
     rosaryStats: { damage: 0, kills: 0 },
     bannerText: '',
     bannerTimerSec: 0,
     camera: { prevX: 0, prevY: 0, x: 0, y: 0 },
-    player: createPlayer(heroId),
+    player: createPlayer(heroId, metaRanks),
     enemies: [],
     projectiles: [],
     enemyProjectiles: [],
@@ -3676,6 +4422,7 @@ export function createInitialState(
     shrines: [],
     damageNumbers: [],
     particles: [],
+    juiceParticles: [],
     perkOffers: [],
     shrineOffers: [],
     chestReveal: null,
@@ -3688,6 +4435,7 @@ export function createInitialState(
       scheduledEvents: [],
       periodicRingTimerSec: PERIODIC_RING_DISABLED_SEC,
       globalFreezeSec: 0,
+      freezeClockSec: 0,
       directorPhase: 'breather',
       directorPhaseTimerSec: computeWaveDirectorCyclePlan(0, 0, getBiomeById(biomeId)).breatherSec,
       directorPhaseDurationSec: computeWaveDirectorCyclePlan(0, 0, getBiomeById(biomeId)).breatherSec,
@@ -3707,6 +4455,8 @@ export function createInitialState(
     },
     audioCues: [],
     recentKillTicks: [],
+    multiKillStreak: 0,
+    multiKillStreakTimerSec: 0,
     lastStateHash: '00000000',
     mergedGemEvents: 0,
   };
@@ -3725,8 +4475,9 @@ export function startRun(
   biomeId: BiomeId = 'ashwood_courtyard',
   viewWidth = DEFAULT_VIEW_WIDTH,
   viewHeight = DEFAULT_VIEW_HEIGHT,
+  metaRanks?: Readonly<Partial<Record<ArmoryUpgradeId, number>>>,
 ): SimState {
-  const state = createInitialState(heroId, rng.seed, biomeId);
+  const state = createInitialState(heroId, rng.seed, biomeId, metaRanks);
   setSimViewport(state, viewWidth, viewHeight);
   const biome = getBiomeById(biomeId);
   state.mode = 'playing';
@@ -3809,6 +4560,7 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
         e.hp = 0;
         if (e.category === 'boss') emitCue(state, 'boss_kill');
         state.kills += 1;
+        awardGoldFeverKill(state, e);
         spawnXpGem(state, e.x, e.y, e.xpReward, rng);
         pushPixelBurst(state, e.x, e.y - 6, 4, [PALETTE.accentFrost, PALETTE.textPrimary], 22, 60, 0.26, rng);
       }
@@ -3877,6 +4629,39 @@ export function applyPlaytestCommand(state: SimState, cmd: PlaytestCommand, rng:
         triggerSpikeWave(state, cmd.kind, rng);
       }
       break;
+    case 'add_gold': {
+      const gained = Math.max(0, Math.round(cmd.amount));
+      if (gained > 0) {
+        state.gold += gained;
+        emitCue(state, 'pickup_gold');
+      }
+      break;
+    }
+    case 'trigger_vacuum_fever':
+      if (state.mode === 'playing' || state.mode === 'paused') {
+        if (state.gems.length < 14) {
+          for (let i = 0; i < 16; i += 1) {
+            const ang = (Math.PI * 2 * i) / 16;
+            const dist = 78 + (i % 4) * 38;
+            const tierVal = i % 5 === 0 ? 12 : i % 2 === 0 ? 3 : 1;
+            spawnXpGem(
+              state,
+              state.player.x + Math.cos(ang) * dist,
+              state.player.y + Math.sin(ang) * dist * 0.72,
+              tierVal,
+              rng,
+            );
+          }
+        }
+        triggerVacuumMagnet(state, rng);
+        triggerGoldFever(state, rng, true);
+      }
+      break;
+    case 'trigger_freeze_clock':
+      if (state.mode === 'playing' || state.mode === 'paused') {
+        triggerFreezeClock(state, rng, FREEZE_CLOCK_DURATION_SEC);
+      }
+      break;
   }
   state.rngState = rng.getState();
   state.lastStateHash = computeStateHash(state);
@@ -3911,8 +4696,29 @@ export function stepSim(
   if (state.screenShakeSec > 0) {
     state.screenShakeSec = Math.max(0, state.screenShakeSec - dtSec);
   }
+  if (state.camKickX !== 0 || state.camKickY !== 0) {
+    const kickDecay = Math.exp(-26 * dtSec);
+    state.camKickX *= kickDecay;
+    state.camKickY *= kickDecay;
+    if (Math.hypot(state.camKickX, state.camKickY) < 0.08) {
+      state.camKickX = 0;
+      state.camKickY = 0;
+    }
+  }
+  if (state.hurtVignetteSec > 0) {
+    state.hurtVignetteSec = Math.max(0, state.hurtVignetteSec - dtSec);
+  }
+  if (state.revivalFlashSec > 0) {
+    state.revivalFlashSec = Math.max(0, state.revivalFlashSec - dtSec);
+  }
   if (state.screenFlashSec > 0) {
     state.screenFlashSec = Math.max(0, state.screenFlashSec - dtSec);
+  }
+  if (state.multiKillStreakTimerSec > 0) {
+    state.multiKillStreakTimerSec = Math.max(0, state.multiKillStreakTimerSec - dtSec);
+    if (state.multiKillStreakTimerSec <= 0) {
+      state.multiKillStreak = 0;
+    }
   }
 
   // Rolling 1-second hit-stop freeze budget
@@ -3926,7 +4732,10 @@ export function stepSim(
     hs.cooldownSec = Math.max(0, hs.cooldownSec - dtSec);
   }
   if (hs.remainingSec > 0) {
-    hs.remainingSec = Math.max(0, hs.remainingSec - dtSec);
+    // Round to the nearest whole fixed tick (half-tick epsilon): 35 ms -> 2 ticks, 45-50 ms -> 3 ticks, and float
+    // residue (e.g. 0.05 - 3 * (1/60)) can never leak an extra frozen tick.
+    const nextRemaining = hs.remainingSec - dtSec;
+    hs.remainingSec = nextRemaining <= dtSec * 0.5 ? 0 : nextRemaining;
     snapshotAllMovableTransforms(state);
     stepCosmetics(state, dtSec * 0.35);
     state.rngState = rng.getState();
@@ -3937,6 +4746,12 @@ export function stepSim(
   state.elapsedSec += dtSec;
   if (state.wave.globalFreezeSec > 0) {
     state.wave.globalFreezeSec = Math.max(0, state.wave.globalFreezeSec - dtSec);
+  }
+  if (state.wave.freezeClockSec > 0) {
+    state.wave.freezeClockSec = Math.max(0, state.wave.freezeClockSec - dtSec);
+  }
+  if (state.goldFeverSec > 0) {
+    state.goldFeverSec = Math.max(0, state.goldFeverSec - dtSec);
   }
 
   // Linear arcade acceleration and 2-3 sim-tick stop traction (zero exponential ice-skating drift)

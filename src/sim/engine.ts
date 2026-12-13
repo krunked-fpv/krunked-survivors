@@ -181,6 +181,8 @@ export const REVIVAL_INVULN_SEC = 1.8;
 export const REVIVAL_HP_RESTORE_RATIO = 0.5;
 export const REVIVAL_SHOCKWAVE_RADIUS_PX = 148;
 export const REVIVAL_FLASH_SEC = 0.42;
+/** World-px lift of the REVIVED! callout anchor above the hero (clears the 2x-popped lethal damage numeral). */
+const REVIVED_CALLOUT_LIFT_PX = 32;
 /**
  * Budgeted 2-3 fixed-tick micro hit-stop durations (never used on swarmer kills). Every request is hard-capped
  * at HIT_STOP_MAX_MS (3 ticks @ 60 Hz) so no event can queue the legacy 65-120 ms (4-7 tick) freezes.
@@ -302,7 +304,7 @@ export function stepCameraFollow(
   camera.y += (dy / dist) * step;
 }
 
-const MAX_KNOCKBACK_SPEED_PX =
+export const MAX_KNOCKBACK_SPEED_PX =
   JUICE_CURVES.knockback.maxDisplacementLogicalPx * JUICE_CURVES.knockback.decayRatePerSec;
 const RECOIL_DECAY_PER_SEC = 48;
 
@@ -2505,6 +2507,8 @@ const combatHooks: WeaponCombatHooks = {
     enemy.hitWhiteTicks = 2;
     enemy.hitFlashSec = (isCrit ? JUICE_CURVES.hitFlash.heavyCritMs : JUICE_CURVES.hitFlash.standardMs) / 1000;
 
+    // Freeze Clock statues still bank weapon knockback (clamped below); stepEnemies holds them in place and
+    // releases the stored impulse the moment time resumes, so the lock never erases crowd-control space.
     const kbFactor = Math.max(0, 1 - enemy.knockbackRes);
     if (kbFactor > 0 && kbStrength > 0) {
       enemy.kbVx += kbX * kbStrength * kbFactor;
@@ -3557,7 +3561,9 @@ function triggerDeathDefianceRevival(state: SimState, rng: SeededRng): void {
     0.52,
     829,
   );
-  pushCosmeticCallout(state, player.x, player.y - 16, 'REVIVED!', 'crit', true);
+  // Anchor REVIVED! a full popped-numeral height (2x scale = 14px + lift) above the lethal `-N` that damagePlayer
+  // spawns at player.y - 22, so the two outlined labels never butt together into "-2REVIVED!". Zero PRNG draws.
+  pushCosmeticCallout(state, player.x, player.y - REVIVED_CALLOUT_LIFT_PX, 'REVIVED!', 'crit', true);
   state.bannerText = 'DEATH DEFIED!';
   state.bannerTimerSec = 2.0;
   emitCue(state, 'revival');
@@ -3593,16 +3599,17 @@ function stepEnemyProjectiles(state: SimState, dtSec: number, rng: SeededRng): v
     return;
   }
   const player = state.player;
-  const globalFrozen = state.wave.globalFreezeSec > 0;
+  const timeFrozen = state.wave.globalFreezeSec > 0 || state.wave.freezeClockSec > 0;
   const keep: EnemyProjectileEntity[] = [];
 
   for (let i = 0; i < state.enemyProjectiles.length; i += 1) {
     const proj = state.enemyProjectiles[i]!;
-    proj.ageSec += dtSec;
-    if (proj.ageSec >= proj.lifetimeSec) {
-      continue;
-    }
-    if (!globalFrozen) {
+    // Suspended arrows are fully time-stopped: neither position nor lifetime advances while frozen.
+    if (!timeFrozen) {
+      proj.ageSec += dtSec;
+      if (proj.ageSec >= proj.lifetimeSec) {
+        continue;
+      }
       proj.x += proj.vx * dtSec;
       proj.y += proj.vy * dtSec;
     }
@@ -3757,12 +3764,15 @@ function stepEnemies(state: SimState, dtSec: number, rng: SeededRng): void {
       }
     }
 
-    e.x += e.kbVx * dtSec;
-    e.y += e.kbVy * dtSec;
-    e.kbVx *= decay;
-    e.kbVy *= decay;
-    if (Math.abs(e.kbVx) < 0.5) e.kbVx = 0;
-    if (Math.abs(e.kbVy) < 0.5) e.kbVy = 0;
+    // Time-stopped statues never slide: knockback velocity is banked (no integration, no decay) and released on thaw.
+    if (!globalFrozen && !frozenByClock) {
+      e.x += e.kbVx * dtSec;
+      e.y += e.kbVy * dtSec;
+      e.kbVx *= decay;
+      e.kbVy *= decay;
+      if (Math.abs(e.kbVx) < 0.5) e.kbVx = 0;
+      if (Math.abs(e.kbVy) < 0.5) e.kbVy = 0;
+    }
 
     live.push(e);
   }
@@ -4149,11 +4159,14 @@ function stepLoot(state: SimState, dtSec: number, rng: SeededRng): void {
     const d = Math.hypot(dx, dy);
     if (d <= 12) {
       if (item.kind === 'gold_pouch') {
-        const feverMul = state.goldFeverSec > 0 ? GOLD_FEVER_POUCH_MUL : 1;
-        const gainedGold = scaleGoldGain(state, Math.round(item.value * feverMul));
+        // Common pouches only pay out (x2 while a chest-earned Fever is already live); GOLD FEVER! itself is
+        // reserved for 3-/5-item Treasure Chests so it stays a genuine jackpot moment.
+        const feverActive = state.goldFeverSec > 0;
+        const gainedGold = scaleGoldGain(state, Math.round(item.value * (feverActive ? GOLD_FEVER_POUCH_MUL : 1)));
         state.gold += gainedGold;
-        triggerGoldFever(state, rng, true);
-        state.goldFeverCoinsEarned += gainedGold;
+        if (feverActive) {
+          state.goldFeverCoinsEarned += gainedGold;
+        }
         pushDamageNumber(state, item.x, item.y - 8, `+${gainedGold}G`, 'crit', rng);
         emitCue(state, 'pickup_gold');
       } else if (item.kind === 'roast') {

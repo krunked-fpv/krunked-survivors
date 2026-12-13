@@ -8,7 +8,28 @@ import {
   computeAdaptiveViewport,
 } from './viewport.ts';
 import { layoutDamageNumbers, quantizeToBackingGrid } from './renderer.ts';
-import { computeOffscreenSpawnPoint, type DamageNumberEntity } from '../sim/index.ts';
+import {
+  DEFAULT_ARMORY_RANKS,
+  computeOffscreenSpawnPoint,
+  createSeededRng,
+  startRun,
+  stepSim,
+  type DamageNumberEntity,
+} from '../sim/index.ts';
+import { INITIAL_GAMEPAD_BASELINE, INITIAL_TOUCH_THUMBSTICK, type InputSnapshot } from '../contracts/index.ts';
+
+const IDLE_INPUT: InputSnapshot = {
+  moveX: 0,
+  moveY: 0,
+  facingX: 1,
+  facingY: 0,
+  source: 'none',
+  pausePressed: false,
+  confirmPressed: false,
+  heldKeys: [],
+  thumbstick: INITIAL_TOUCH_THUMBSTICK,
+  gamepadBaseline: INITIAL_GAMEPAD_BASELINE,
+};
 
 const DESKTOPS = [[800, 450], [1280, 720], [1920, 800], [1920, 1080], [2560, 1080], [3440, 1440], [3840, 2160], [5120, 1440]] as const;
 const TOUCH_SCREENS = [[320, 568], [360, 740], [390, 844], [844, 390], [568, 320], [1200, 800], [1920, 1200]] as const;
@@ -238,5 +259,40 @@ describe('Adaptive full-bleed 1x pixel viewport math', () => {
       assert.ok(item.x >= 8 && item.x + item.width <= 640 - 8, `${item.text} escaped horizontal margins`);
       assert.ok(item.y >= 48 && item.y <= 360 - 14, `${item.text} escaped vertical margins`);
     }
+  });
+
+  it('floats REVIVED! clearly above the lethal damage numeral for its whole lifetime (no "-2REVIVED!" merge)', () => {
+    const rng = createSeededRng(10005);
+    const state = startRun('lantern_knight', rng, 'ashwood_courtyard', 640, 360, {
+      ...DEFAULT_ARMORY_RANKS,
+      death_defiance: 1,
+    });
+    state.player.weapons = [];
+    state.player.hp = 5;
+    state.damageNumbers = [];
+    const killer = { ...state.enemies[0]!, id: 99999, category: 'standard' as const, hp: 500, maxHp: 500 };
+    killer.x = killer.prevX = state.player.x;
+    killer.y = killer.prevY = state.player.y;
+    killer.contactDamage = 23;
+    state.enemies = [killer];
+
+    // 1px dark outlines on both runs need >= 4px of box clearance to leave a visible gap between glyphs.
+    const MIN_VISIBLE_GAP_PX = 4;
+    let framesChecked = 0;
+    for (let t = 0; t < 48; t += 1) {
+      stepSim(state, IDLE_INPUT, 1 / 60, rng);
+      const placed = layoutDamageNumbers(state.damageNumbers, 1, state.player.x - 320, state.player.y - 180, 48, 640, 360, 0);
+      const numeral = placed.find((p) => p.text === '-23');
+      const revived = placed.find((p) => p.text === 'REVIVED!');
+      if (t === 0) {
+        assert.equal(state.player.revivalsUsed, 1, 'lethal contact must trigger Death Defiance');
+        assert.ok(numeral && revived, 'both the lethal numeral and REVIVED! must render on the revival frame');
+      }
+      if (!numeral || !revived) continue;
+      framesChecked += 1;
+      const gap = numeral.y - (revived.y + revived.height);
+      assert.ok(gap >= MIN_VISIBLE_GAP_PX, `tick ${t}: REVIVED! sits ${gap}px above -23 (needs >= ${MIN_VISIBLE_GAP_PX}px)`);
+    }
+    assert.ok(framesChecked >= 30, `expected both labels across most of their lifetime, saw ${framesChecked} frames`);
   });
 });

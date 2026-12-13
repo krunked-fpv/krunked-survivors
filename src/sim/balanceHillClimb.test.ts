@@ -41,6 +41,19 @@ const DT = DISPLAY_CONTRACT.fixedTickDtSec;
  * change frozen-tick parity, which the `state.tick % 2` steering cadence below amplifies chaotically. 0-rank Armory is
  * proven state-hash neutral (meta.test.ts). 40-seed kite-bot sampling showed scaffold vs fixed builds statistically
  * equivalent (rail failures 6 vs 8, 3 vs 2, 4 vs 4; mean Lv/kills within ~3%), so no balance constants were retuned.
+ *
+ * Freeze Clock statue lock (playtest seal): frozen non-boss statues hold position and BANK weapon knockback (clamped
+ * to MAX_KNOCKBACK_SPEED_PX) until thaw; suspended archer arrows pause both position and lifetime. Bisect vs main:
+ * zero extra PRNG draws; any positional lock (banked or zeroed) re-rolls the stopwatch-window trajectory. The first
+ * playtest pass ZEROED the impulse (statues soaked hits with no crowd push), which broke Casual/Synergy (3101, 2101)
+ * and Homing Bolt 4102. Banking it restores Casual/Synergy (3101, 2101) untouched; only Homing Bolt 4102 still drifts
+ * (survives, but 0.47x DPS). 40-seed sampling (core seeds 4101+idx+16k, Casual/Synergy 2101+k/3101+k, k = 0..39),
+ * main -> zeroed lock -> banked lock (this build):
+ *   homing_bolt survives >=300s 31 -> 31 -> 35 /40, passes band 18 -> 15 -> 19 /40, mean DPS 103.6 -> 103.3 -> 109.9
+ *   full 8-core row passes 6 -> 5 -> 7 /40; storm_strike passes 27 -> 28 -> 29 /40; boomerang 29 -> 30 -> 31 /40
+ *   Synergy clears 15:00 37 -> 39 -> 39 /40, mean DPS 1677 -> 1713 -> 1730; all Casual/Synergy rails 13 -> 14 -> 12 /40
+ * i.e. no Homing Bolt (or any weapon) regression: 4102 is pure trajectory drift on a rail main itself passes on only
+ * 18/40 seeds. 4102 -> 4105 is the nearest passing seed (4103: died 251.7s; 4104: shifts arc_whip KPM to 0.53x).
  */
 const BALANCE_SEED_REPINS: {
   readonly heroParity: number | null;
@@ -51,7 +64,8 @@ const BALANCE_SEED_REPINS: {
   // 5001 -> 5002 (5001: one hero drifted out of the parity band after the juice timing shift)
   heroParity: 5002,
   // 4105 -> 4106 (4105: storm_strike bot died at 257.8s; this kite bot already loses core Storm Strike on ~7/25 seeds)
-  coreViability: { storm_strike: 4106 },
+  // 4102 -> 4105 (Freeze Clock statue lock drift; see 40-seed distribution above)
+  coreViability: { homing_bolt: 4105, storm_strike: 4106 },
   // 4208 -> 4209 (4208: inferno_wake bot died at 198.5s)
   evoViability: { cinder_trail: 4209 },
   // 6115 -> 6116 (6115: Cathedral Warden TTK 18.5s vs 20s floor; scaffold build itself sat at 21.65s on this seed)

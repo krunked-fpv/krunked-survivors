@@ -104,6 +104,54 @@
 
 /* ------------------------------------------------------------ Overlay layer */
 
+/* Non-blocking vault notice: crimson-on-ink stepped plate, never intercepts input */
+.ui-notice {
+  position: fixed;
+  top: calc(64px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px - var(--safe-left) - var(--safe-right));
+  padding: 6px 10px 4px;
+  background: #1a0b0d;
+  color: var(--bone);
+  border-left: 4px solid var(--crimson);
+  box-shadow:
+    0 -2px var(--brass),
+    0 2px var(--brass),
+    -2px 0 var(--brass),
+    2px 0 var(--brass),
+    0 6px 0 var(--ink);
+  font-family: var(--pixel-stack);
+  font-size: 16px;
+  line-height: 16px;
+  text-align: center;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  z-index: 48;
+}
+
+.ui-notice[hidden] {
+  display: none;
+}
+
+.ui-notice.is-live {
+  animation: ui-notice-drop 160ms steps(2, end);
+}
+
+@keyframes ui-notice-drop {
+  from {
+    transform: translate(-50%, -8px);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-notice.is-live {
+    animation: none;
+  }
+}
+
 /* Own compositor layers get grayscale text: ClearType's color fringes would smear the pixels */
 .ui-overlay-layer.is-visible,
 .ui-overlay-layer button,
@@ -492,8 +540,8 @@
 
 .biome-clear-crest {
   padding: 2px 4px;
-  font-size: 10px;
-  line-height: 12px;
+  font-size: 8px;
+  line-height: 10px;
   background: #f0a34a;
   color: #2d110a;
   box-shadow: 0 -2px var(--brass-hi), 0 2px #92451f;
@@ -665,8 +713,8 @@
   opacity: 0.78;
 }
 
-.armory-card.is-maxed {
-  border-image: var(--frame-hot);
+.armory-card.is-maxed:not(.is-selected) {
+  box-shadow: inset 0 0 0 2px var(--brass);
 }
 
 .armory-card-top {
@@ -695,8 +743,8 @@
 
 .armory-card-effect {
   color: var(--tone);
-  font-size: 14px;
-  line-height: 16px;
+  font-size: 16px;
+  line-height: 18px;
 }
 
 .armory-pips {
@@ -720,7 +768,7 @@
 .armory-rank-num {
   margin-left: auto;
   color: var(--ash);
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .armory-cost-bar {
@@ -1910,12 +1958,16 @@
     --ds: 2px;
   }
 
+  /* Label over a compact banked-Gold readout: two 16px lines exactly fill the 52px button's 32px inner box */
   .armory-open-btn {
     min-width: 0;
     min-height: 52px;
-    padding: 2px 6px;
-    gap: 4px;
-    font-size: 14px;
+    padding: 0 6px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    font-size: 16px;
+    line-height: 16px;
   }
 
   .armory-btn-coin {
@@ -1923,16 +1975,25 @@
   }
 
   .armory-btn-gold {
-    display: none;
+    padding: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--brass-hi);
+    line-height: 16px;
   }
 
   /* Armory phone layout: 2 cols x 4 rows */
   .armory-shell {
-    gap: 6px;
+    gap: 2px;
   }
 
+  .armory-records {
+    gap: 2px;
+  }
+
+  /* Integer 2px display scale (as on landscape phones) keeps title + gold plaque on one row, buying the icon rows */
   .armory-title {
-    --ds: 3px;
+    --ds: 2px;
   }
 
   .armory-vault-gold {
@@ -1941,8 +2002,8 @@
   }
 
   .armory-vault-gold strong {
-    font-size: 18px;
-    line-height: 18px;
+    font-size: 16px;
+    line-height: 16px;
   }
 
   .armory-grid {
@@ -1950,24 +2011,71 @@
     gap: 4px;
   }
 
+  /*
+   * Phone card: the crisp 2x icon heads the card beside its rank + pips, and the name / effect get the full card
+   * width below it (a side-by-side icon would leave ~77px and clip 9-letter names like SWIFTNESS at 16px).
+   */
   .armory-card {
-    min-height: 98px;
-    gap: 4px;
-    padding: 2px 4px;
+    min-height: 84px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      'icon pips'
+      'name name'
+      'effect effect'
+      'cost cost';
+    align-content: space-between;
+    gap: 0 6px;
+    padding: 0 4px;
   }
 
+  .armory-card-top,
+  .armory-card-meta {
+    display: contents;
+  }
+
+  /* Lean stepped 2px frame instead of the 8px well, so the 40px icon keeps the header row compact */
   .armory-icon-box {
-    display: none;
+    grid-area: icon;
+    border: 0;
+    padding: 0;
+    margin: 2px;
+    background: #0a0b12;
+    box-shadow: 0 -2px #2e3347, 0 2px #2e3347, -2px 0 #2e3347, 2px 0 #2e3347;
   }
 
   .armory-card-name {
-    font-size: 14px;
+    grid-area: name;
+    font-size: 16px;
     line-height: 16px;
   }
 
   .armory-card-effect {
-    font-size: 12px;
-    line-height: 14px;
+    grid-area: effect;
+    font-size: 16px;
+    line-height: 16px;
+  }
+
+  .armory-pips {
+    grid-area: pips;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-content: center;
+    gap: 6px 4px;
+  }
+
+  .armory-rank-num {
+    order: -1;
+    flex-basis: 100%;
+    margin-left: 0;
+    text-align: right;
+    line-height: 16px;
+  }
+
+  .armory-cost-bar {
+    grid-area: cost;
+    padding: 2px 6px;
+    line-height: 16px;
   }
 
   .armory-pips i {

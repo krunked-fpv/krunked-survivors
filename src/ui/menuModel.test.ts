@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  ARMORY_SWIFTNESS_ICON_KEY,
   GILDED_DIE_ICON_GRID,
   GILDED_DIE_ICON_PALETTE,
   getPassiveIconKey,
@@ -19,6 +20,7 @@ import {
   type WeaponId,
 } from '../contracts/index.ts';
 import {
+  ARMORY_UPGRADES,
   HERO_ROSTER,
   applyShrineBlessing,
   createSeededRng,
@@ -269,5 +271,38 @@ describe('relic icons & shrine blessing chips', () => {
         ['cursed_bargain', 'CURSED BARGAIN', 1, true],
       ],
     );
+  });
+
+  it('gives every Armory upgrade a unique, valid 20x20 icon including the winged boot for Swiftness', () => {
+    const manifestPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/art/manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as AtlasManifest;
+    const seen = new Set<string>();
+    const byId = new Map(ARMORY_UPGRADES.map((u) => [u.id, u]));
+    assert.equal(byId.get('swiftness')?.iconKey, ARMORY_SWIFTNESS_ICON_KEY);
+    assert.equal(byId.get('might')?.iconKey, 'icon.evo.aegis_gyre');
+    // The 20x20 winged boot source cell lives at icon.passive.gilded_die before runtime patching.
+    const bootSource = manifest.sprites['icon.passive.gilded_die']?.frame;
+    assert.deepEqual(bootSource ? [bootSource.w, bootSource.h] : null, [20, 20]);
+
+    for (const spec of ARMORY_UPGRADES) {
+      assert.equal(seen.has(spec.iconKey), false, `duplicate armory icon key ${spec.iconKey}`);
+      seen.add(spec.iconKey);
+      if (spec.iconKey !== ARMORY_SWIFTNESS_ICON_KEY) {
+        assert.equal(hasSprite(manifest, spec.iconKey, 'icon'), true, `invalid armory icon ${spec.iconKey}`);
+      }
+    }
+  });
+
+  it('keeps every menus.css font-size strictly aligned to the 8px bitmap typeface grid', () => {
+    const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), './menus.css');
+    const css = readFileSync(cssPath, 'utf8');
+    const bad: string[] = [];
+    for (const match of css.matchAll(/font-size\s*:\s*(\d+(?:\.\d+)?)px/g)) {
+      const px = Number(match[1]);
+      if (!Number.isInteger(px) || px % 8 !== 0) {
+        bad.push(`${match[0]}`);
+      }
+    }
+    assert.deepEqual(bad, [], `non-8px font-size rules found in menus.css: ${bad.join(', ')}`);
   });
 });

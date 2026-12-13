@@ -75,7 +75,7 @@ export const ARMORY_UPGRADES: readonly ArmoryUpgradeSpec[] = deepFreeze([
     perRankLabel: '+5% MIGHT / RANK',
     maxRank: 5,
     costs: [120, 260, 480, 820, 1300],
-    iconKey: 'icon.weapon.arc_whip',
+    iconKey: 'icon.evo.aegis_gyre',
     accentHex: '#f4a259',
   },
   {
@@ -105,7 +105,7 @@ export const ARMORY_UPGRADES: readonly ArmoryUpgradeSpec[] = deepFreeze([
     perRankLabel: '+5% MOVE SPD / RANK',
     maxRank: 3,
     costs: [150, 360, 720],
-    iconKey: 'icon.weapon.boomerang_cleaver',
+    iconKey: 'icon.armory.swiftness',
     accentHex: '#7ec8e3',
   },
   {
@@ -401,28 +401,74 @@ export function readLatestMetaVault(storage: MetaVaultStorage | null, cached: Re
   return raw === null ? cached : parseMetaVault(raw);
 }
 
+/** Why a vault write did not reach persistent storage. */
+export type MetaVaultWriteError =
+  /** `localStorage` is inaccessible (sandboxed iframe / disabled storage): progress lives for this session only. */
+  | 'storage_unavailable'
+  /** `QuotaExceededError` (storage full, or Safari private mode's 0-byte quota). */
+  | 'quota_exceeded'
+  /** `SecurityError`: the browser refused storage access. */
+  | 'storage_blocked'
+  /** Any other `setItem` exception. */
+  | 'write_failed';
+
+/**
+ * Explicit persistence outcome. `ok` is true only when the vault is durably stored (or nothing needed writing).
+ * `vault` is the copy callers must adopt: on a rejected write it is the last persisted vault (the change is rolled
+ * back, never silently pretended), and with no storage at all it is the session-only in-memory result.
+ */
+export interface MetaVaultWriteResult {
+  readonly ok: boolean;
+  readonly vault: MetaVault;
+  readonly error: MetaVaultWriteError | null;
+}
+
+function classifyStorageWriteError(err: unknown): MetaVaultWriteError {
+  const name = typeof err === 'object' && err !== null && 'name' in err ? String((err as { name: unknown }).name) : '';
+  const code = typeof err === 'object' && err !== null && 'code' in err ? (err as { code: unknown }).code : undefined;
+  // 22 = legacy QUOTA_EXCEEDED_ERR, 1014 = Firefox NS_ERROR_DOM_QUOTA_REACHED
+  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || code === 22 || code === 1014) {
+    return 'quota_exceeded';
+  }
+  if (name === 'SecurityError' || code === 18) {
+    return 'storage_blocked';
+  }
+  return 'write_failed';
+}
+
 /**
  * Read-modify-write against the latest persisted vault so additive deltas (banked run Gold, records,
  * Armory purchases / refunds) from multiple open tabs merge instead of a stale tab overwriting newer data.
  * `mutate` must express its change relative to `latest` (e.g. `bankCompletedRun(latest, summary)`).
+ *
+ * If storage rejects the write, the result rolls back to `latest` (what is actually persisted) with `ok: false`,
+ * so a Gold credit, purchase or refund is never reported as saved when it was not.
  */
 export function commitMetaVault(
   storage: MetaVaultStorage | null,
   cached: Readonly<MetaVault>,
   mutate: (latest: Readonly<MetaVault>) => MetaVault,
-): MetaVault {
+): MetaVaultWriteResult {
   const latest = readLatestMetaVault(storage, cached);
   const next = mutate(latest);
-  if (next !== latest) {
-    saveMetaVault(storage, next);
+  if (next === latest) {
+    return { ok: true, vault: latest, error: null };
   }
-  return next;
+  const written = saveMetaVault(storage, next);
+  if (written.ok || written.error === 'storage_unavailable') {
+    return written;
+  }
+  return { ok: false, vault: latest, error: written.error };
 }
 
-export function saveMetaVault(storage: MetaVaultStorage | null, vault: Readonly<MetaVault>): void {
+export function saveMetaVault(storage: MetaVaultStorage | null, vault: Readonly<MetaVault>): MetaVaultWriteResult {
+  if (!storage) {
+    return { ok: false, vault, error: 'storage_unavailable' };
+  }
   try {
-    storage?.setItem(META_VAULT_STORAGE_KEY, serializeMetaVault(vault));
-  } catch {
-    // Private browsing or quota limits: vault stays in memory for this session.
+    storage.setItem(META_VAULT_STORAGE_KEY, serializeMetaVault(vault));
+    return { ok: true, vault, error: null };
+  } catch (err) {
+    return { ok: false, vault, error: classifyStorageWriteError(err) };
   }
 }

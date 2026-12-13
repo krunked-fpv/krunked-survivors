@@ -17,6 +17,9 @@ export type SpriteVariant =
   | 'tile_ember'
   | 'tile_moor';
 
+/** Canonical runtime-extracted `20x20` winged-boot icon key for the Armory Swiftness upgrade. */
+export const ARMORY_SWIFTNESS_ICON_KEY = 'icon.armory.swiftness';
+
 /** Canonical distinct `20x20` atlas icon key per passive relic. */
 export const PASSIVE_ICON_KEYS: Readonly<Record<PassiveId, string>> = Object.freeze({
   vital_vessel: 'icon.passive.vital_vessel',
@@ -91,6 +94,7 @@ export interface LoadedAtlas {
   readonly ready: boolean;
   readonly spriteCount: number;
   readonly variants: Readonly<Record<SpriteVariant, HTMLCanvasElement | null>>;
+  readonly customIcons: Readonly<Record<string, HTMLCanvasElement>>;
 }
 
 export function createEmptyLoadedAtlas(): LoadedAtlas {
@@ -108,6 +112,7 @@ export function createEmptyLoadedAtlas(): LoadedAtlas {
       tile_ember: null,
       tile_moor: null,
     },
+    customIcons: Object.freeze({}),
   };
 }
 
@@ -397,8 +402,23 @@ export async function loadRuntimeAtlas(basePath = './art'): Promise<LoadedAtlas>
 
   const { canvas: baseCanvas, ctx: baseCtx } = makeCanvas(img.naturalWidth, img.naturalHeight);
   baseCtx.drawImage(img, 0, 0);
+  const customIcons: Record<string, HTMLCanvasElement> = {};
   const gildedEntry = orderedSprites[PASSIVE_ICON_KEYS.gilded_die];
   if (gildedEntry && gildedEntry.frame.w === 20 && gildedEntry.frame.h === 20) {
+    // Preserve the packed 20x20 winged-boot icon for Armory Swiftness before patching Gilded Die.
+    const { canvas: bootCanvas, ctx: bootCtx } = makeCanvas(20, 20);
+    bootCtx.drawImage(
+      baseCanvas,
+      gildedEntry.frame.x,
+      gildedEntry.frame.y,
+      20,
+      20,
+      0,
+      0,
+      20,
+      20,
+    );
+    customIcons[ARMORY_SWIFTNESS_ICON_KEY] = bootCanvas;
     paintGildedDieIcon(baseCtx, gildedEntry.frame.x, gildedEntry.frame.y);
   }
   const pixels = baseCtx.getImageData(0, 0, img.naturalWidth, img.naturalHeight);
@@ -418,6 +438,7 @@ export async function loadRuntimeAtlas(basePath = './art'): Promise<LoadedAtlas>
       tile_ember: bakeBiomeTileVariant(pixels, entries, 'ember'),
       tile_moor: bakeBiomeTileVariant(pixels, entries, 'moor'),
     },
+    customIcons: Object.freeze(customIcons),
   };
 }
 
@@ -441,6 +462,35 @@ export function drawAtlasSprite(
   y: number,
   options: DrawSpriteOptions = {},
 ): boolean {
+  const customIcon = expectedCategory === 'icon' ? atlas.customIcons[key] : undefined;
+  if (customIcon) {
+    const w = customIcon.width;
+    const h = customIcon.height;
+    const q = options.backingScale && options.backingScale > 1 ? Math.round(options.backingScale) : 1;
+    const rx = Math.round(x * q) / q;
+    const ry = Math.round(y * q) / q;
+    const ox = Math.round(w * 0.5);
+    const oy = Math.round(h * 0.5);
+    const turns = options.quarterTurns ?? 0;
+
+    ctx.imageSmoothingEnabled = false;
+    if (!options.flipX && turns === 0) {
+      ctx.drawImage(customIcon, 0, 0, w, h, rx - ox, ry - oy, w, h);
+      return true;
+    }
+
+    ctx.save();
+    ctx.translate(rx, ry);
+    if (turns !== 0) {
+      ctx.rotate((turns * Math.PI) / 2);
+    }
+    if (options.flipX) {
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(customIcon, 0, 0, w, h, -ox, -oy, w, h);
+    ctx.restore();
+    return true;
+  }
   if (!hasSprite(atlas.manifest, key, expectedCategory)) {
     return false;
   }
@@ -488,6 +538,23 @@ export function blitAtlasEntryToCanvas(
   expectedCategory: AtlasCategory,
   cropTopPx = 0,
 ): boolean {
+  const customIcon = expectedCategory === 'icon' ? atlas.customIcons[key] : undefined;
+  if (customIcon) {
+    const w = customIcon.width;
+    const h = customIcon.height;
+    const sy = Math.max(0, Math.min(h - 1, cropTopPx));
+    const sh = h - sy;
+    canvas.width = w;
+    canvas.height = sh;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return false;
+    }
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, w, sh);
+    ctx.drawImage(customIcon, 0, sy, w, sh, 0, 0, w, sh);
+    return true;
+  }
   if (!hasSprite(atlas.manifest, key, expectedCategory)) {
     return false;
   }

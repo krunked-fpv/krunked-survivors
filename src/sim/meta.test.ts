@@ -20,6 +20,7 @@ import {
   HIT_STOP_MAX_MS,
   HIT_STOP_REVIVAL_MS,
   HIT_STOP_ROSARY_MS,
+  MAX_KNOCKBACK_SPEED_PX,
   META_VAULT_STORAGE_KEY,
   applyPerkChoice,
   applyPlaytestCommand,
@@ -489,6 +490,46 @@ describe('Floor-loot cascades: XP slingshot, Vacuum Magnet, Freeze Clock, Gold F
     assert.ok(state.gold > goldBefore, 'Gold Fever kills must shower bonus gold into run gold');
     assert.ok(state.goldFeverCoinsEarned > 0);
   });
+
+  it('common gold_pouch drops pay crisp bonus Gold + coin clink but never start GOLD FEVER! (chests only)', () => {
+    const rng = createSeededRng(607);
+    const state = startRun('lantern_knight', rng, 'ashwood_courtyard');
+    state.enemies = [];
+    state.player.weapons = [];
+    const dropPouch = (value: number): void => {
+      state.pickups.push({
+        id: state.nextEntityId++,
+        prevX: state.player.x,
+        prevY: state.player.y - 4,
+        x: state.player.x,
+        y: state.player.y - 4,
+        kind: 'gold_pouch',
+        spriteKey: 'pickup.gold_pouch',
+        value,
+        bobOffset: 0,
+      });
+    };
+
+    dropPouch(10);
+    const goldBefore = state.gold;
+    stepSim(state, makeIdleInput(), 1 / 60, rng);
+    assert.equal(state.gold - goldBefore, 10, 'pouch pays its face value outside Fever');
+    assert.equal(state.goldFeverSec, 0, 'a common pouch must NOT trigger Gold Fever');
+    assert.ok(state.audioCues.includes('pickup_gold'), 'pouch still plays its coin clink');
+    assert.ok(!state.audioCues.includes('gold_fever'));
+    assert.equal(state.goldFeverCoinsEarned, 0);
+
+    // A 3-item Treasure Chest is the jackpot that lights Fever; pouches grabbed during it pay double.
+    openChestReveal(state, 'standard_late', 3, rng);
+    dismissChestReveal(state, rng);
+    assert.ok(state.goldFeverSec > 0, '3-item chest must start Gold Fever');
+    const feverEarnedBefore = state.goldFeverCoinsEarned;
+    const goldDuringFever = state.gold;
+    dropPouch(10);
+    stepSim(state, makeIdleInput(), 1 / 60, rng);
+    assert.equal(state.gold - goldDuringFever, 20, 'pouch pays x2 while a chest-earned Fever is live');
+    assert.equal(state.goldFeverCoinsEarned - feverEarnedBefore, 20);
+  });
 });
 
 function stepIdle(state: ReturnType<typeof startRun>, rng: ReturnType<typeof createSeededRng>, ticks: number): void {
@@ -519,12 +560,12 @@ describe('Codex Sniper Audit regressions', () => {
     const tabB = loadMetaVault(storage);
     const run = { elapsedSec: 120, kills: 50, biomeId: 'ashwood_courtyard' as const, victory: false };
 
-    const afterA = commitMetaVault(storage, tabA, (latest) => bankCompletedRun(latest, { ...run, goldEarned: 100 }));
+    const afterA = commitMetaVault(storage, tabA, (latest) => bankCompletedRun(latest, { ...run, goldEarned: 100 })).vault;
     assert.equal(afterA.gold, 100);
     // Tab B still holds its stale boot snapshot (gold 0) but must merge onto the persisted vault.
     const afterB = commitMetaVault(storage, tabB, (latest) =>
       bankCompletedRun(latest, { ...run, goldEarned: 50, elapsedSec: 300, kills: 20, victory: true }),
-    );
+    ).vault;
     assert.equal(afterB.gold, 150, 'both tabs gold must be preserved');
     const persisted = loadMetaVault(storage);
     assert.equal(persisted.gold, 150);
@@ -534,19 +575,87 @@ describe('Codex Sniper Audit regressions', () => {
     assert.deepEqual(persisted.records.clearedBiomes, ['ashwood_courtyard']);
 
     // Armory purchase from stale tab A spends against the latest 150 Gold, not its cached 100.
-    const bought = commitMetaVault(storage, afterA, (latest) => purchaseArmoryUpgrade(latest, 'might').vault);
+    const bought = commitMetaVault(storage, afterA, (latest) => purchaseArmoryUpgrade(latest, 'might').vault).vault;
     assert.equal(bought.gold, 150 - getNextArmoryUpgradeCost('might', 0)!);
     assert.equal(bought.records.totalRuns, 2, 'purchase must not roll back records banked by another tab');
     // Refund from stale tab B refunds what is actually owned in storage (no negative-gold / double-refund exploit).
-    const refunded = commitMetaVault(storage, afterB, (latest) => refundAllArmoryUpgrades(latest).vault);
+    const refunded = commitMetaVault(storage, afterB, (latest) => refundAllArmoryUpgrades(latest).vault).vault;
     assert.equal(refunded.gold, 150);
     assert.deepEqual(refunded.ranks, DEFAULT_ARMORY_RANKS);
-    const again = commitMetaVault(storage, afterB, (latest) => refundAllArmoryUpgrades(latest).vault);
+    const again = commitMetaVault(storage, afterB, (latest) => refundAllArmoryUpgrades(latest).vault).vault;
     assert.equal(again.gold, 150, 'second refund must be a no-op');
 
     // Storage unavailable: falls back to the in-memory cached vault.
     const offline = commitMetaVault(null, refunded, (latest) => grantMetaGold(latest, 5));
-    assert.equal(offline.gold, 155);
+    assert.equal(offline.vault.gold, 155);
+    assert.equal(offline.ok, false, 'no storage means nothing was saved: report it, never pretend');
+    assert.equal(offline.error, 'storage_unavailable');
+  });
+
+  it('vault write failure (QuotaExceededError) on an existing save is reported truthfully and rolls back to the persisted vault', () => {
+    const storage = makeMemoryStorage();
+    let rejectWrites = false;
+    const flaky: MetaVaultStorage = {
+      getItem: (key) => storage.getItem(key),
+      setItem: (key, value) => {
+        if (rejectWrites) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        storage.setItem(key, value);
+      },
+    };
+
+    // Existing save: 600 Gold + Might rank 1.
+    const seeded = saveMetaVault(flaky, grantMetaGold(createDefaultMetaVault(), 600));
+    assert.deepEqual([seeded.ok, seeded.error], [true, null]);
+    const owned = commitMetaVault(flaky, seeded.vault, (latest) => purchaseArmoryUpgrade(latest, 'might').vault);
+    assert.equal(owned.ok, true);
+    const persistedRaw = storage.map.get(META_VAULT_STORAGE_KEY);
+    const persistedGold = owned.vault.gold;
+
+    rejectWrites = true;
+    const tab = loadMetaVault(flaky);
+    const run = { elapsedSec: 300, kills: 900, biomeId: 'ashwood_courtyard', victory: false } as const;
+
+    // 1. Banking run Gold
+    const banked = commitMetaVault(flaky, tab, (latest) => bankCompletedRun(latest, { ...run, goldEarned: 250 }));
+    assert.equal(banked.ok, false, 'banking must not claim success when localStorage rejected the write');
+    assert.equal(banked.error, 'quota_exceeded');
+    assert.equal(banked.vault.gold, persistedGold, 'failed bank rolls back to the persisted Gold');
+    assert.equal(banked.vault.records.totalRuns, 0);
+
+    // 2. Buying an upgrade
+    const bought = commitMetaVault(flaky, banked.vault, (latest) => purchaseArmoryUpgrade(latest, 'swiftness').vault);
+    assert.equal(bought.ok, false);
+    assert.equal(bought.error, 'quota_exceeded');
+    assert.equal(bought.vault.ranks.swiftness, 0, 'unsaved purchase must not grant the rank');
+    assert.equal(bought.vault.gold, persistedGold, 'unsaved purchase must not spend Gold');
+
+    // 3. Refunding
+    const refund = commitMetaVault(flaky, bought.vault, (latest) => refundAllArmoryUpgrades(latest).vault);
+    assert.equal(refund.ok, false);
+    assert.equal(refund.vault.ranks.might, 1, 'unsaved refund keeps the owned rank');
+    assert.equal(refund.vault.gold, persistedGold);
+
+    // 4. Direct save + untouched storage
+    const direct = saveMetaVault(flaky, grantMetaGold(tab, 1));
+    assert.deepEqual([direct.ok, direct.error], [false, 'quota_exceeded']);
+    assert.equal(storage.map.get(META_VAULT_STORAGE_KEY), persistedRaw, 'the existing save is never corrupted');
+
+    // No-op commits (nothing to write) stay ok even while storage is full.
+    const noop = commitMetaVault(flaky, tab, (latest) => grantMetaGold(latest, 0));
+    assert.equal(noop.ok, true);
+
+    // Security / generic write errors are classified too.
+    const blocked = saveMetaVault(
+      { getItem: () => null, setItem: () => { throw new DOMException('denied', 'SecurityError'); } },
+      tab,
+    );
+    assert.equal(blocked.error, 'storage_blocked');
+
+    // Storage recovers: the very next commit persists for real.
+    rejectWrites = false;
+    const retried = commitMetaVault(flaky, refund.vault, (latest) => bankCompletedRun(latest, { ...run, goldEarned: 250 }));
+    assert.deepEqual([retried.ok, retried.error], [true, null]);
+    assert.equal(loadMetaVault(flaky).gold, persistedGold + 250);
   });
 
   it('fully maxed build: rerolls never repeat the identical supply set and never deal duplicate cards', () => {
@@ -739,5 +848,113 @@ describe('Codex Sniper Audit regressions', () => {
       }
       assert.equal(sa.lastStateHash, sb.lastStateHash);
     }
+  });
+
+  it('Freeze Clock locks non-boss statues in place, banks weapon knockback for thaw, and fully suspends archer arrows (seed 10001)', () => {
+    const rng = createSeededRng(10001);
+    const state = startRun('lantern_knight', rng, 'ashwood_courtyard', 640, 360, DEFAULT_ARMORY_RANKS);
+    const statue = makeEnemy({
+      id: 5001,
+      x: state.player.x + 32,
+      y: state.player.y,
+      hp: 500,
+      maxHp: 500,
+      knockbackRes: 0,
+      kbVx: 140,
+      kbVy: -45,
+    });
+    state.enemies = [statue];
+    state.enemyProjectiles = [
+      {
+        id: 5002,
+        prevX: 90,
+        prevY: 40,
+        x: 90,
+        y: 40,
+        vx: -118,
+        vy: 0,
+        angle: Math.PI,
+        radius: 3,
+        damage: 8,
+        ageSec: 0,
+        lifetimeSec: 2.6,
+      },
+    ];
+
+    triggerFreezeClock(state, rng, 5.5);
+    // Pre-existing slide is banked, not destroyed: the statue resumes it when time restarts.
+    assert.equal(statue.kbVx, 140);
+    assert.equal(statue.kbVy, -45);
+
+    const startX = statue.x;
+    const startY = statue.y;
+    let hitsLanded = 0;
+    let lastHp = statue.hp;
+    let sawVisualRecoil = false;
+    // 3.0s frozen: longer than the 2.6s arrow lifetime, so a decaying-lifetime arrow would have vanished mid-air.
+    for (let t = 0; t < 180; t += 1) {
+      stepSim(state, makeIdleInput(), 1 / 60, rng);
+      if (statue.hp < lastHp) {
+        hitsLanded += 1;
+        lastHp = statue.hp;
+      }
+      if (Math.hypot(statue.recoilX, statue.recoilY) > 0.1) {
+        sawVisualRecoil = true;
+      }
+      assert.equal(statue.x, startX, `frozen statue slid on X at tick ${t}: ${statue.x} !== ${startX}`);
+      assert.equal(statue.y, startY, `frozen statue slid on Y at tick ${t}: ${statue.y} !== ${startY}`);
+      assert.ok(Math.hypot(statue.kbVx, statue.kbVy) <= MAX_KNOCKBACK_SPEED_PX + 1e-9, 'banked knockback stays clamped');
+    }
+    assert.ok(state.wave.freezeClockSec > 0, 'Freeze Clock must still be running for the suspension assertions');
+    assert.ok(hitsLanded >= 1, `expected Arc Whip to strike frozen statue, got ${hitsLanded} hits`);
+    assert.equal(sawVisualRecoil, true, 'striking frozen statue must still trigger tactile visual recoil rattle');
+    assert.ok(statue.kbVx > 0, `Arc Whip knockback must be banked on the statue (kbVx=${statue.kbVx})`);
+
+    const arrow = state.enemyProjectiles.find((ep) => ep.id === 5002);
+    assert.ok(arrow, 'suspended archer arrow must not expire mid-air while Freeze Clock is active');
+    assert.equal(arrow.x, 90, 'archer arrow must remain suspended mid-air during Freeze Clock');
+    assert.equal(arrow.y, 40);
+    assert.equal(arrow.ageSec, 0, 'arrow lifetime must be paused (no ageSec decay) while frozen');
+
+    // Thaw: statue releases its banked impulse (slides away from the hero) and the arrow resumes flight.
+    state.wave.freezeClockSec = 0;
+    statue.freezeSec = 0;
+    state.player.weapons = [];
+    stepSim(state, makeIdleInput(), 1 / 60, rng);
+    assert.ok(statue.x > startX, `banked knockback must release on thaw (x ${statue.x} vs ${startX})`);
+    const flying = state.enemyProjectiles.find((ep) => ep.id === 5002);
+    assert.ok(flying && flying.x < 90 && flying.ageSec > 0, 'arrow resumes flight and ageing once time restarts');
+  });
+
+  it('Death Defiance Revival ends cleanly on second lethal hit after hit-stop and invuln expire (seed 10005)', () => {
+    const rng = createSeededRng(10005);
+    const state = startRun('lantern_knight', rng, 'ashwood_courtyard', 640, 360, {
+      ...DEFAULT_ARMORY_RANKS,
+      death_defiance: 1,
+    });
+    state.player.weapons = [];
+    state.player.hp = 5;
+    state.enemies = [
+      makeEnemy({ id: 99999, x: state.player.x, y: state.player.y, hp: 500, maxHp: 500, contactDamage: 30 }),
+    ];
+    stepSim(state, makeIdleInput(), 1 / 60, rng);
+    assert.equal(state.mode, 'playing');
+    assert.equal(state.player.revivalsLeft, 0);
+    assert.equal(state.player.revivalsUsed, 1);
+    assert.ok(state.hitStop.remainingSec > 0);
+
+    // Let revival hit-stop finish naturally (<= 4 ticks), then clear invuln & place lethal contact
+    for (let t = 0; t < 4 && state.hitStop.remainingSec > 0; t += 1) {
+      stepSim(state, makeIdleInput(), 1 / 60, rng);
+    }
+    assert.equal(state.hitStop.remainingSec, 0);
+    state.player.invulnSec = 0;
+    state.player.hp = 1;
+    state.enemies = [
+      makeEnemy({ id: 99998, x: state.player.x, y: state.player.y, hp: 500, maxHp: 500, contactDamage: 50 }),
+    ];
+    stepSim(state, makeIdleInput(), 1 / 60, rng);
+    assert.equal(state.mode, 'gameover');
+    assert.equal(state.player.hp, 0);
   });
 });

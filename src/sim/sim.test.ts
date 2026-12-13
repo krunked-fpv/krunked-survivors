@@ -1635,9 +1635,11 @@ describe('Wave 1 deterministic simulation', () => {
     // (Draw & Juice: Freeze Clock 5.5s non-boss statues, <=3-tick hit-stop, Vacuum pop, Rosary hit-stop). 0-rank Armory
     // is proven state-hash neutral by meta.test.ts. Evidence at re-derivation: across seeds 1-60, the <40s AFK death
     // assertion held on 40/40 qualifying seeds (13 LK / 9 DG / 12 PA / 6 HR), every one dying ~17.7s after 02:30.
+    // Freeze Clock statue lock (banked knockback + time-stopped archer arrows) re-derivation, seeds 1-60: AFK death <40s
+    // held on 39/39 qualifying seeds (12 LK / 7 DG / 13 PA / 7 HR) in 10.5-18.0s; only DG moved (17, 18 -> 14, 17).
     const naturalSoupSeeds: Readonly<Record<(typeof HERO_ROSTER)[number]['id'], readonly number[]>> = {
       lantern_knight: [3, 6],
-      dusk_gunslinger: [17, 18],
+      dusk_gunslinger: [14, 17],
       plague_alchemist: [3, 6],
       hollow_reaper: [16, 21],
     };

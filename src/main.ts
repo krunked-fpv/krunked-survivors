@@ -42,6 +42,8 @@ import {
   type GameMode,
   type HeroId,
   type MetaVault,
+  type MetaVaultWriteError,
+  type MetaVaultWriteResult,
   type MetaVaultStorage,
   type PlaytestCommand,
   type SimState,
@@ -104,10 +106,48 @@ function refreshMetaVault(): MetaVault {
   return metaVault;
 }
 
-/** Applies a vault delta on top of the latest persisted vault so concurrent tabs never overwrite each other. */
-function commitMeta(mutate: (latest: MetaVault) => MetaVault): MetaVault {
-  metaVault = commitMetaVault(metaStorage, metaVault, mutate);
-  return metaVault;
+type VaultWriteAction = 'bank' | 'buy' | 'refund' | 'gold';
+
+const VAULT_WRITE_ACTION_TEXT: Readonly<Record<VaultWriteAction, string>> = {
+  bank: 'RUN GOLD NOT BANKED',
+  buy: 'UPGRADE NOT SAVED',
+  refund: 'REFUND NOT SAVED',
+  gold: 'GOLD NOT SAVED',
+};
+
+const VAULT_WRITE_ERROR_TEXT: Readonly<Record<MetaVaultWriteError, string>> = {
+  quota_exceeded: 'STORAGE FULL',
+  storage_blocked: 'STORAGE BLOCKED',
+  write_failed: 'SAVE FAILED',
+  storage_unavailable: 'NO SAVE SLOT',
+};
+
+let sessionOnlyNoticeShown = false;
+
+/**
+ * Applies a vault delta on top of the latest persisted vault so concurrent tabs never overwrite each other.
+ * A rejected localStorage write is rolled back to the persisted vault and surfaced as a non-blocking notice;
+ * with no storage at all the change lives for this session only (announced once).
+ */
+function commitMeta(action: VaultWriteAction, mutate: (latest: MetaVault) => MetaVault): MetaVaultWriteResult {
+  const result = commitMetaVault(metaStorage, metaVault, mutate);
+  metaVault = result.vault;
+  if (!result.ok && result.error) {
+    if (result.error === 'storage_unavailable') {
+      if (!sessionOnlyNoticeShown) {
+        sessionOnlyNoticeShown = true;
+        overlays.showNotice('NO SAVE SLOT - PROGRESS LASTS THIS SESSION');
+      }
+    } else {
+      overlays.showNotice(`${VAULT_WRITE_ERROR_TEXT[result.error]} - ${VAULT_WRITE_ACTION_TEXT[action]}`);
+    }
+  }
+  return result;
+}
+
+/** True when the vault change actually took effect (durably saved, or session-only because storage is absent). */
+function vaultChangeApplied(result: MetaVaultWriteResult): boolean {
+  return result.ok || result.error === 'storage_unavailable';
 }
 
 window.addEventListener('storage', (event) => {
@@ -129,27 +169,27 @@ function bankCompletedRunIfNeeded(): void {
     biomeId: state.biomeId,
     victory: state.mode === 'victory',
   } as const;
-  commitMeta((latest) => bankCompletedRun(latest, summary));
+  commitMeta('bank', (latest) => bankCompletedRun(latest, summary));
 }
 
 function buyArmoryUpgradeLatest(upgradeId: ArmoryUpgradeId): boolean {
   let purchased = false;
-  commitMeta((latest) => {
+  const result = commitMeta('buy', (latest) => {
     const res = purchaseArmoryUpgrade(latest, upgradeId);
     purchased = res.purchased;
     return res.vault;
   });
-  return purchased;
+  return purchased && vaultChangeApplied(result);
 }
 
 function refundArmoryLatest(): number {
   let refundedGold = 0;
-  commitMeta((latest) => {
+  const result = commitMeta('refund', (latest) => {
     const res = refundAllArmoryUpgrades(latest);
     refundedGold = res.refundedGold;
     return res.vault;
   });
-  return refundedGold;
+  return vaultChangeApplied(result) ? refundedGold : 0;
 }
 let fpsCapIndex = FPS_CAP_LIST.indexOf(DISPLAY_CONTRACT.defaultFpsCap);
 if (fpsCapIndex < 0) fpsCapIndex = 1;
@@ -352,7 +392,7 @@ const drawer = createPlaytestDrawer(document.body, {
       // Live run: credit run gold only; it is banked exactly once when the run ends.
       withCues(() => applyPlaytestCommand(state, { type: 'add_gold', amount }, rng));
     } else {
-      commitMeta((latest) => grantMetaGold(latest, amount));
+      commitMeta('gold', (latest) => grantMetaGold(latest, amount));
     }
     audio.playSfx('ui_armory_buy');
     syncHudActionButtons();
@@ -1012,7 +1052,7 @@ const debugBridge: KrunkedDebugBridge = {
     return refreshMetaVault();
   },
   grantMetaGold(amount) {
-    commitMeta((latest) => grantMetaGold(latest, amount));
+    commitMeta('gold', (latest) => grantMetaGold(latest, amount));
     overlays.sync(state, atlas);
     return metaVault;
   },

@@ -1730,8 +1730,8 @@ export function drawBiomeForegroundAtmosphere(
 }
 
 /**
- * Unmistakable pulsing golden edge-of-screen chevron + mini chest pip pointing
- * toward every unopened off-screen Boss/Elite Treasure Chest.
+ * Unmistakable pulsing golden edge-of-screen gothic chest medallion + solid pixel chevron
+ * pointing toward every unopened off-screen Boss/Elite Treasure Chest.
  */
 export function drawOffscreenChestBeacons(
   ctx: CanvasRenderingContext2D,
@@ -1750,10 +1750,10 @@ export function drawOffscreenChestBeacons(
 
   const cx = viewW * 0.5;
   const cy = viewH * 0.5;
-  const minX = safeLeft + 15;
-  const maxX = Math.max(minX + 6, viewW - safeRight - 15);
-  const minY = safeTop + 20;
-  const maxY = Math.max(minY + 6, viewH - safeBottom - 16);
+  const minX = safeLeft + 18;
+  const maxX = Math.max(minX + 8, viewW - safeRight - 18);
+  const minY = safeTop + 26;
+  const maxY = Math.max(minY + 8, viewH - safeBottom - 18);
   const prev = ctx.globalAlpha;
 
   for (let i = 0; i < state.chests.length; i += 1) {
@@ -1778,70 +1778,85 @@ export function drawOffscreenChestBeacons(
     const by = Math.max(minY, Math.min(maxY, Math.round(cy + uy * t)));
 
     const pal = getChestPalette(chest.spriteKey);
+    const isGrand = chest.spriteKey === 'chest.royal' || chest.spriteKey === 'chest.arcane';
     const pulseStep = Math.floor((tick + chest.id * 7) / 8) & 3;
-    const pulseBoost = pulseStep === 1 ? 1 : 0;
-    const alpha = pulseStep === 3 ? 0.78 : 0.98;
+    const pulseBoost = pulseStep === 1 || pulseStep === 2 ? 2 : 0;
+    const alpha = pulseStep === 3 ? 0.88 : 1;
     const perpX = -uy;
     const perpY = ux;
 
-    const tipX = Math.round(bx + ux * (5 + pulseBoost));
-    const tipY = Math.round(by + uy * (5 + pulseBoost));
-    const wingLX = Math.round(bx - ux * 2 + perpX * 5);
-    const wingLY = Math.round(by - uy * 2 + perpY * 5);
-    const wingRX = Math.round(bx - ux * 2 - perpX * 5);
-    const wingRY = Math.round(by - uy * 2 - perpY * 5);
-    const midLX = Math.round(bx + ux * 1.5 + perpX * 2.5);
-    const midLY = Math.round(by + uy * 1.5 + perpY * 2.5);
-    const midRX = Math.round(bx + ux * 1.5 - perpX * 2.5);
-    const midRY = Math.round(by + uy * 1.5 - perpY * 2.5);
-    const tailX = Math.round(bx - ux * 4);
-    const tailY = Math.round(by - uy * 4);
-
     ctx.globalAlpha = prev * alpha;
-    // Crisp dark obsidian cradle around chevron + mini chest medallion
+
+    // 1. Bold chamfered gothic medallion tucked inward behind the outward chevron
+    const mx = Math.max(safeLeft + 12, Math.min(viewW - safeRight - 12, Math.round(bx - ux * 8)));
+    const my = Math.max(safeTop + 20, Math.min(viewH - safeBottom - 12, Math.round(by - uy * 8)));
+
+    // Obsidian chamfered backing
     ctx.fillStyle = '#090b13';
-    const pts: readonly (readonly [number, number])[] = [
-      [tipX, tipY],
-      [midLX, midLY],
-      [midRX, midRY],
-      [wingLX, wingLY],
-      [wingRX, wingRY],
-      [bx, by],
-      [tailX, tailY],
-    ];
-    for (let pIdx = 0; pIdx < pts.length; pIdx += 1) {
-      const pt = pts[pIdx]!;
-      ctx.fillRect(pt[0] - 1, pt[1] - 1, 3, 3);
+    ctx.fillRect(mx - 7, my - 6, 14, 12);
+    ctx.fillRect(mx - 8, my - 5, 16, 10);
+
+    // Pulsing golden/tier-matched bevel frame + dark inner well
+    ctx.fillStyle = pulseStep === 1 ? pal.core : pal.inner;
+    ctx.fillRect(mx - 6, my - 6, 12, 1);
+    ctx.fillRect(mx - 6, my + 5, 12, 1);
+    ctx.fillStyle = pal.outer;
+    ctx.fillRect(mx - 7, my - 5, 1, 10);
+    ctx.fillRect(mx + 6, my - 5, 1, 10);
+    ctx.fillStyle = '#14111c';
+    ctx.fillRect(mx - 6, my - 5, 12, 10);
+
+    // Miniature 10x8 gothic treasure chest emblem centered inside the medallion
+    ctx.fillStyle = '#090b13';
+    ctx.fillRect(mx - 5, my - 4, 10, 8);
+    ctx.fillStyle = pal.inner;
+    ctx.fillRect(mx - 4, my - 4, 8, 1);
+    ctx.fillStyle = pal.outer;
+    ctx.fillRect(mx - 5, my - 3, 10, 3);
+    ctx.fillStyle = pal.core;
+    ctx.fillRect(mx - 3, my - 3, 3, 1);
+    ctx.fillStyle = chest.spriteKey === 'chest.arcane' ? '#4a2966' : PALETTE.accentAmberDeep;
+    ctx.fillRect(mx - 5, my, 10, 4);
+    ctx.fillStyle = pal.inner;
+    ctx.fillRect(mx - 4, my - 3, 1, 7);
+    ctx.fillRect(mx + 3, my - 3, 1, 7);
+    ctx.fillStyle = '#090b13';
+    ctx.fillRect(mx - 5, my, 10, 1);
+    ctx.fillStyle = pal.core;
+    ctx.fillRect(mx - 1, my - 1, 2, 3);
+
+    // 2. Solid connected filled pixel chevron arrow pointing outward (zero disconnected dots)
+    const arrowBase = 2 + pulseBoost;
+    ctx.fillStyle = '#090b13';
+    for (let s = 0; s <= 6; s += 1) {
+      const halfW = Math.round((6 - s) * 0.72);
+      const ax = bx + ux * (arrowBase + s);
+      const ay = by + uy * (arrowBase + s);
+      for (let w = -halfW; w <= halfW; w += 1) {
+        const px = Math.round(ax + perpX * w);
+        const py = Math.round(ay + perpY * w);
+        ctx.fillRect(px - 1, py - 1, 3, 3);
+      }
+    }
+    for (let s = 0; s <= 6; s += 1) {
+      const halfW = Math.round((6 - s) * 0.72);
+      const ax = bx + ux * (arrowBase + s);
+      const ay = by + uy * (arrowBase + s);
+      ctx.fillStyle = s >= 5 ? pal.core : s >= 3 ? pal.inner : pal.outer;
+      for (let w = -halfW; w <= halfW; w += 1) {
+        const px = Math.round(ax + perpX * w);
+        const py = Math.round(ay + perpY * w);
+        ctx.fillRect(px, py, 2, 2);
+      }
     }
 
-    // Mini gothic chest box tucked slightly inward behind arrow shaft
-    const boxX = Math.round(bx - ux * 6);
-    const boxY = Math.round(by - uy * 6);
-    ctx.fillStyle = '#090b13';
-    ctx.fillRect(boxX - 4, boxY - 3, 8, 6);
-    ctx.fillStyle = PALETTE.accentAmberDeep;
-    ctx.fillRect(boxX - 3, boxY - 2, 6, 4);
-    ctx.fillStyle = pal.outer;
-    ctx.fillRect(boxX - 3, boxY - 2, 6, 2);
-    ctx.fillStyle = pal.inner;
-    ctx.fillRect(boxX - 2, boxY - 2, 4, 1);
-    ctx.fillStyle = pal.core;
-    ctx.fillRect(boxX - 1, boxY - 1, 2, 2);
-
-    // Golden pixel chevron arrow
-    ctx.fillStyle = pal.outer;
-    ctx.fillRect(wingLX, wingLY, 2, 2);
-    ctx.fillRect(wingRX, wingRY, 2, 2);
-    ctx.fillRect(tailX, tailY, 2, 2);
-    ctx.fillStyle = pal.inner;
-    ctx.fillRect(midLX, midLY, 2, 2);
-    ctx.fillRect(midRX, midRY, 2, 2);
-    ctx.fillRect(bx, by, 2, 2);
-    ctx.fillStyle = pal.core;
-    ctx.fillRect(tipX, tipY, 2, 2);
-
-    if (pulseStep === 1) {
-      drawSparkleGlint(ctx, tipX, tipY, 2, pal.inner, pal.core, 0.95);
+    const tipX = Math.round(bx + ux * (arrowBase + 7));
+    const tipY = Math.round(by + uy * (arrowBase + 7));
+    if (pulseStep === 1 || isGrand) {
+      drawSparkleGlint(ctx, tipX, tipY, pulseStep === 1 ? 3 : 2, pal.inner, pal.core, 0.96);
+    }
+    if (isGrand && (pulseStep === 0 || pulseStep === 2)) {
+      drawSparkleGlint(ctx, mx - 6, my - 5, 2, pal.inner, pal.core, 0.92);
     }
   }
 
@@ -1924,13 +1939,13 @@ export function drawFreezeClockBorder(
     }
   };
 
-  drawBand(0, b1, '#4ea8b8', 0.34 * fade);
-  drawBand(b1, b2 - b1, PALETTE.accentFrost, 0.14 * fade);
+  drawBand(0, b1, '#4ea8b8', 0.44 * fade);
+  drawBand(b1, b2 - b1, PALETTE.accentFrost, 0.2 * fade);
 
   // Corner pixel frost crystals
-  const crystal = compact ? 10 : 14;
+  const crystal = compact ? 12 : 16;
   ctx.fillStyle = '#e0f6ff';
-  ctx.globalAlpha = prev * 0.42 * fade;
+  ctx.globalAlpha = prev * 0.68 * fade;
   for (let s = 0; s < 3; s += 1) {
     const w = crystal - s * 4;
     const h = 2;

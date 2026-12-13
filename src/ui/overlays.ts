@@ -54,7 +54,11 @@ export interface OverlayController {
   getSelectedBiome(): BiomeId;
   isArmoryOpen(): boolean;
   setArmoryOpen(open: boolean): void;
+  /** Non-blocking gothic notice strip (e.g. vault save failures); never steals focus or input. */
+  showNotice(text: string): void;
 }
+
+const NOTICE_VISIBLE_MS = 3600;
 
 type Screen = 'title' | 'armory' | 'levelup' | 'shrine' | 'chest' | 'pause' | 'end';
 
@@ -212,6 +216,14 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
   layer.id = 'ui-overlay-layer';
   layer.className = 'ui-overlay-layer';
   mount.appendChild(layer);
+
+  // Lives outside the rebuilt layer so screen syncs never wipe an in-flight notice.
+  const notice = el('div', 'ui-notice');
+  notice.setAttribute('role', 'status');
+  notice.setAttribute('aria-live', 'polite');
+  notice.hidden = true;
+  mount.appendChild(notice);
+  let noticeTimer: number | undefined;
 
   let selectedHeroIndex = 0;
   let selectedBiomeIndex = 0;
@@ -448,7 +460,7 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
 
   // ---------------------------------------------------------------- Armory (PowerUps)
 
-  function buildArmoryCard(atlas: LoadedAtlas, spec: ArmoryUpgradeSpec, vault: MetaVault): HTMLButtonElement {
+  function buildArmoryCard(atlas: LoadedAtlas, spec: ArmoryUpgradeSpec, vault: MetaVault, index: number): HTMLButtonElement {
     const rank = vault.ranks[spec.id] ?? 0;
     const nextCost = getNextArmoryUpgradeCost(spec.id, rank);
     const maxed = nextCost === null;
@@ -456,8 +468,11 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     const card = button(
       `armory-card k-card${maxed ? ' is-maxed' : affordable ? ' is-affordable' : ' is-locked'}`,
       () => {
+        navIndex = index;
         if (callbacks.onBuyArmoryUpgrade(spec.id) && lastState && lastAtlas) {
-          syncNow(lastState, lastAtlas, navIndex);
+          syncNow(lastState, lastAtlas, index);
+        } else {
+          paintSelection();
         }
       },
     );
@@ -518,7 +533,7 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
       records.append(crest);
     }
 
-    const cards = ARMORY_UPGRADES.map((spec) => buildArmoryCard(atlas, spec, vault));
+    const cards = ARMORY_UPGRADES.map((spec, index) => buildArmoryCard(atlas, spec, vault, index));
     const grid = group('armory-grid', ...cards);
 
     const refundLabel = spent > 0 ? `REFUND ALL (+${formatCount(spent)}G)` : 'REFUND ALL';
@@ -1102,5 +1117,18 @@ export function createOverlayController(mount: HTMLElement, callbacks: OverlayCa
     getSelectedBiome,
     isArmoryOpen: () => armoryOpen,
     setArmoryOpen,
+    showNotice(text) {
+      notice.textContent = text;
+      notice.hidden = false;
+      // Restart the drop-in step animation for back-to-back notices
+      notice.classList.remove('is-live');
+      void notice.offsetWidth;
+      notice.classList.add('is-live');
+      window.clearTimeout(noticeTimer);
+      noticeTimer = window.setTimeout(() => {
+        notice.hidden = true;
+        notice.classList.remove('is-live');
+      }, NOTICE_VISIBLE_MS);
+    },
   };
 }

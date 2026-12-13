@@ -8,6 +8,8 @@ import {
 } from '../contracts/index.ts';
 import { drawAtlasSprite, getPassiveIconKey, type LoadedAtlas, type SpriteVariant } from '../assets/atlas.ts';
 import {
+  FREEZE_CLOCK_DURATION_SEC,
+  REVIVAL_FLASH_SEC,
   ROSARY_FLASH_SEC,
   WALKABLE_TILE_SIZE,
   computeEffectiveWeaponAreaMul,
@@ -233,6 +235,16 @@ function drawMicroCoin(ctx: CanvasRenderingContext2D, x: number, y: number): voi
   ctx.fillRect(x + 1, y + 1, 3, 3);
   ctx.fillStyle = PALETTE.accentAmberBright;
   ctx.fillRect(x + 1, y + 1, 1, 2);
+}
+
+function drawMicroFrost(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  ctx.fillStyle = '#4ea8b8';
+  ctx.fillRect(x + 2, y, 1, 5);
+  ctx.fillRect(x, y + 2, 5, 1);
+  ctx.fillStyle = PALETTE.accentFrost;
+  ctx.fillRect(x + 1, y + 1, 3, 3);
+  ctx.fillStyle = '#eef0f7';
+  ctx.fillRect(x + 2, y + 2, 1, 1);
 }
 
 function drawGroundFloor(
@@ -1045,9 +1057,11 @@ function computeHudTopSafe(state: Readonly<SimState>, viewport: AdaptiveViewport
     state.wave.activeSpike !== null && state.wave.activeSpike.bannerTimerSec > 0 && state.mode === 'playing';
   const hasBanner = hasSpikeBanner || (state.bannerTimerSec > 0 && Boolean(state.bannerText) && state.mode === 'playing');
   const feverExtra = state.goldFeverSec > 0 && state.mode === 'playing' ? 17 : 0;
-  if (hasBoss && hasBanner) return safeTop + 68 + feverExtra;
-  if (hasBoss || hasBanner) return Math.max(safeTop + 52, bannerTop(safeTop + HUD_TOP_LOGICAL, viewport) + 19) + feverExtra;
-  return safeTop + 44 + feverExtra;
+  const freezeExtra = state.wave.freezeClockSec > 0 && state.mode === 'playing' ? 17 : 0;
+  const statusExtra = feverExtra + freezeExtra;
+  if (hasBoss && hasBanner) return safeTop + 68 + statusExtra;
+  if (hasBoss || hasBanner) return Math.max(safeTop + 52, bannerTop(safeTop + HUD_TOP_LOGICAL, viewport) + 19) + statusExtra;
+  return safeTop + 44 + statusExtra;
 }
 
 function drawHud(
@@ -1344,6 +1358,51 @@ function drawHud(
     drawMicroCoin(ctx, fx + fw - 9, fy + 3);
     drawPixelText(ctx, feverLabel, HALF_W, fy + 3, {
       color: feverPulse ? '#fff7e0' : PALETTE.accentAmberBright,
+      scale: 1,
+      align: 'center',
+      outlineColor: '#070910',
+    });
+    hudTopSafe = fy + fh + 2;
+  }
+
+  // 7b. Crisp icy-cyan Freeze Clock countdown bar with thaw warning flash (< 1.1s)
+  const freezeActive = state.wave.freezeClockSec > 0 && state.mode === 'playing';
+  if (freezeActive) {
+    const freezeRatio = Math.max(0, Math.min(1, state.wave.freezeClockSec / FREEZE_CLOCK_DURATION_SEC));
+    const thawWarn = state.wave.freezeClockSec < 1.1;
+    const freezePulse = thawWarn ? (Math.floor(state.tick / 4) & 1) === 0 : (Math.floor(state.tick / 8) & 1) === 0;
+    const freezeLabel = compact
+      ? `FROZEN ${state.wave.freezeClockSec.toFixed(1)}S`
+      : `TIME FROZEN ${state.wave.freezeClockSec.toFixed(1)}S`;
+    const fw = Math.min(compact ? W - 16 : 188, Math.max(122, measurePixelText(freezeLabel, 1) + 28));
+    const fh = 15;
+    const fx = Math.round(HALF_W - fw / 2);
+    const fy = Math.max(
+      hudTopSafe + 2,
+      compact ? Math.max(leftBottom + hpBarH + 4, goldY + 16, bannerTop(topY, viewport)) : topY + 23,
+    );
+    const borderCol = thawWarn
+      ? freezePulse
+        ? PALETTE.accentAmberBright
+        : PALETTE.accentFrost
+      : freezePulse
+        ? '#e0f6ff'
+        : PALETTE.accentFrost;
+    drawPanelPatch(ctx, fx, fy, fw, fh, borderCol, 'rgba(10, 20, 32, 0.92)');
+    const innerW = Math.max(0, fw - 4);
+    const fillW = Math.round(innerW * freezeRatio);
+    ctx.fillStyle = '#0d2233';
+    ctx.fillRect(fx + 2, fy + fh - 4, innerW, 2);
+    if (fillW > 0) {
+      ctx.fillStyle = '#4ea8b8';
+      ctx.fillRect(fx + 2, fy + fh - 4, fillW, 2);
+      ctx.fillStyle = thawWarn && freezePulse ? PALETTE.accentAmberBright : '#e0f6ff';
+      ctx.fillRect(fx + 2, fy + fh - 4, fillW, 1);
+    }
+    drawMicroFrost(ctx, fx + 4, fy + 3);
+    drawMicroFrost(ctx, fx + fw - 9, fy + 3);
+    drawPixelText(ctx, freezeLabel, HALF_W, fy + 3, {
+      color: thawWarn && freezePulse ? PALETTE.accentAmberBright : '#e0f6ff',
       scale: 1,
       align: 'center',
       outlineColor: '#070910',
@@ -1770,8 +1829,11 @@ export function renderFrame(
 
   if (state.screenFlashSec > 0) {
     const prevAlpha = ctx.globalAlpha;
-    const ratio = Math.min(1, state.screenFlashSec / ROSARY_FLASH_SEC);
-    ctx.globalAlpha = ratio * 0.72;
+    const isRosaryWhite = state.screenFlashColor === PALETTE.textPrimary;
+    const flashDur = isRosaryWhite ? ROSARY_FLASH_SEC : REVIVAL_FLASH_SEC;
+    const maxAlpha = isRosaryWhite ? 0.72 : 0.32;
+    const ratio = Math.min(1, state.screenFlashSec / Math.max(0.01, flashDur));
+    ctx.globalAlpha = ratio * maxAlpha;
     ctx.fillStyle = state.screenFlashColor;
     ctx.fillRect(0, 0, W, H);
     ctx.globalAlpha = prevAlpha;
